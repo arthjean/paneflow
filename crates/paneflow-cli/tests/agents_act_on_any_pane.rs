@@ -114,7 +114,7 @@ impl Machine {
         view["tabs"][0]["panes"][0].clone()
     }
 
-    fn agent_runs(&self, sandbox: bool, args: &[&str]) {
+    fn agent_runs(&self, args: &[&str]) {
         let created = self.call(
             "session.create",
             json!({
@@ -124,7 +124,6 @@ impl Machine {
                 "cwd": self.folder.path(),
                 "cols": 240,
                 "rows": 60,
-                "sandbox": sandbox,
             }),
         );
         let session = created["session"].as_str().unwrap();
@@ -137,18 +136,6 @@ impl Machine {
             0,
             "paneflow {args:?}: {ended} {}",
             self.text(session)
-        );
-    }
-
-    fn needs_sandboxed_panes(&self) {
-        self.call(
-            "session.create",
-            json!({
-                "shell": crate::paneflow_executable(),
-                "args": ["--version"],
-                "cwd": self.folder.path(),
-                "sandbox": true,
-            }),
         );
     }
 }
@@ -200,23 +187,15 @@ fn acts_on(machine: &Machine, target: &Target, act: impl Fn(&str, Value)) {
     assert!(!layout.contains(&target.session), "{layout}");
 }
 
-fn acts_through_the_cli_and_lua(sandbox: bool) {
+#[test]
+fn an_agent_acts_on_any_pane_through_the_cli_and_lua() {
     let machine = Machine::start();
-    if sandbox {
-        machine.needs_sandboxed_panes();
-    }
     let folder = tempfile::tempdir().unwrap();
 
     let by_name = machine.open_target("by-the-cli", folder.path());
     acts_on(&machine, &by_name, |action, params| match action {
-        "type" => machine.agent_runs(
-            sandbox,
-            &["send", "by-the-cli", params.as_str().unwrap(), "--submit"],
-        ),
-        method => machine.agent_runs(
-            sandbox,
-            &["api", "call", method, "--args", &params.to_string()],
-        ),
+        "type" => machine.agent_runs(&["send", "by-the-cli", params.as_str().unwrap(), "--submit"]),
+        method => machine.agent_runs(&["api", "call", method, "--args", &params.to_string()]),
     });
 
     let by_lua = machine.open_target("by-lua", folder.path());
@@ -230,16 +209,6 @@ fn acts_through_the_cli_and_lua(sandbox: bool) {
         };
         let chunk =
             format!("assert(paneflow.call('{method}', paneflow.json.decode([==[{params}]==])))");
-        machine.agent_runs(sandbox, &["do", "-e", &chunk]);
+        machine.agent_runs(&["do", "-e", &chunk]);
     });
-}
-
-#[test]
-fn an_ordinary_agent_acts_on_any_pane_through_the_cli_and_lua() {
-    acts_through_the_cli_and_lua(false);
-}
-
-#[test]
-fn a_sandboxed_agent_acts_on_any_pane_through_the_cli_and_lua() {
-    acts_through_the_cli_and_lua(true);
 }

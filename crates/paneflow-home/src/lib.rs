@@ -4,24 +4,16 @@ use std::sync::OnceLock;
 #[cfg(all(test, windows))]
 #[path = "../../test_support/administrator_files.rs"]
 mod administrator_files;
-mod claims;
 mod endpoint;
 pub mod held;
-mod left_behind;
 pub mod links;
 mod pane;
 mod places;
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../../paneflow-peer/src/process_list.rs"]
-mod process_list;
 mod read;
 mod refused;
 mod rights;
-mod sandboxed;
 mod write;
 
-pub use claims::{ClaimError, Claimant, FolderClaim, claim_folders_placed_by};
 #[cfg(target_os = "linux")]
 pub use endpoint::runtime_dirs_of_this_user;
 pub use endpoint::{
@@ -32,18 +24,8 @@ pub use endpoint::{
 #[cfg(unix)]
 pub use endpoint::{RUNTIME_DIR_ENV, runtime_dir};
 
-pub use left_behind::{
-    EarlierPrograms, LeftBehind, Program, program_of_a_sandboxed_folder, this_boot,
-};
-pub use pane::{
-    PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SID_PREFIX,
-    folder_sandbox_sid, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
-    pane_endpoint_from, pane_endpoint_path, pane_sandbox_sid, panes_dir_in,
-};
-pub use places::{
-    FolderIdentity, FolderPlace, folder_holds, folders_overlap, is_spelled_inside,
-    is_the_same_folder, strip_verbatim_prefix,
-};
+pub use pane::PANE_CONTEXT_ENV;
+pub use places::{FolderIdentity, strip_verbatim_prefix};
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_lock_file,
     open_regular_for_reading, read_regular_capped, read_regular_string_capped, secure_home_dir,
@@ -53,13 +35,9 @@ pub use refused::{NoStateHome, RefusedHome, refused_after, refused_home, state_h
 pub use rights::{
     MissingRights, Remedy, explained, make_writable, missing_rights, same_in_every_shell,
 };
-pub use sandboxed::{
-    keep_sandboxed_folder, record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in,
-    sandboxed_folders_path_in, trust_sandboxed_folder,
-};
 pub use write::{
-    StagedWrite, delete_unfinished_writes, fill_temporary, resolve_write_target, stage_write,
-    temporary_name_for, write_atomically, writer_of_a_temporary,
+    StagedWrite, delete_unfinished_writes, resolve_write_target, stage_write, temporary_name_for,
+    write_atomically, writer_of_a_temporary,
 };
 
 pub const HOME_DIR_NAME: &str = if cfg!(debug_assertions) {
@@ -116,54 +94,16 @@ pub fn requested_config() -> Result<Option<PathBuf>, String> {
     }
 }
 
-pub fn protected_config(home: &Path, chosen: &Path) -> Result<PathBuf, String> {
-    let refused = |why: &str| {
-        format!(
-            "cannot load {}: {why}, so a sandboxed pane could change it. Put the file directly in {} or in its {LUA_DIR_NAME} folder",
-            chosen.display(),
-            home.display()
-        )
-    };
+pub fn readable_config(chosen: &Path) -> Result<PathBuf, String> {
     let unread = |error: std::io::Error| format!("cannot load {}: {error}", chosen.display());
     let file = std::fs::canonicalize(chosen).map_err(unread)?;
-    let kept = std::fs::canonicalize(home).map_err(unread)?;
-    let below = file
-        .strip_prefix(&kept)
-        .map_err(|_| refused("it is outside the state home"))?;
-    let directly = below.components().count() == 1;
-    if !directly && !below.starts_with(LUA_DIR_NAME) {
-        return Err(refused("this folder of the state home is not protected"));
-    }
-    let opened = std::fs::File::open(&file).map_err(unread)?;
-    if !opened.metadata().map_err(unread)?.is_file() {
+    if !std::fs::metadata(&file).map_err(unread)?.is_file() {
         return Err(format!(
             "cannot load {}: it is not a file",
             chosen.display()
         ));
     }
-    if names_of(&opened).map_err(unread)? != 1 {
-        return Err(refused("the file has another name elsewhere (a hard link)"));
-    }
     Ok(file)
-}
-
-#[cfg(unix)]
-fn names_of(file: &std::fs::File) -> std::io::Result<u64> {
-    use std::os::unix::fs::MetadataExt as _;
-    Ok(file.metadata()?.nlink())
-}
-
-#[cfg(windows)]
-fn names_of(file: &std::fs::File) -> std::io::Result<u64> {
-    use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-    let mut facts: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut facts) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(u64::from(facts.nNumberOfLinks))
 }
 
 pub fn serve_config(home: &Path, init_lua: &Path) {
@@ -419,10 +359,6 @@ pub fn host_dir_in(home: &Path) -> PathBuf {
     home.join(HOST_DIR_NAME)
 }
 
-pub fn saved_sessions_dir_in(home: &Path) -> PathBuf {
-    host_dir_in(home).join(HOST_SESSIONS_DIR_NAME)
-}
-
 fn sessions_root_in(home: &Path) -> PathBuf {
     chosen_for(&UNSAVED_SESSIONS, home).unwrap_or_else(|| host_dir_in(home))
 }
@@ -492,8 +428,7 @@ pub fn host_endpoint_path(home: &Path) -> PathBuf {
 }
 
 pub fn host_endpoint_path_for_current_home() -> Option<PathBuf> {
-    pane_endpoint_for_current_home()
-        .or_else(|| paneflow_home().map(|home| host_endpoint_path(&home)))
+    paneflow_home().map(|home| host_endpoint_path(&home))
 }
 
 pub fn reserved_host_endpoint() -> Option<PathBuf> {
@@ -577,7 +512,7 @@ pub fn init_lua_path_in(home: &Path) -> PathBuf {
 
 pub fn init_lua_to_load(home: &Path) -> Result<PathBuf, String> {
     match chosen_for(&CONFIG_OF_THIS_PROCESS, home) {
-        Some(chosen) => protected_config(home, &chosen),
+        Some(chosen) => readable_config(&chosen),
         None => Ok(home.join(INIT_LUA_FILE_NAME)),
     }
 }

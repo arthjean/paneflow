@@ -872,7 +872,6 @@ impl Connection {
         crate::registry::registry()
             .and_then(|registry| {
                 registry.authorize_stream(
-                    &worker,
                     "events.follow",
                     &json!({"types":["surface.renamed"]}),
                     &caller.principal,

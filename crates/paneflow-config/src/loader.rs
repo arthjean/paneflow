@@ -165,9 +165,6 @@ pub fn try_parse_and_validate(json: &str) -> Result<PaneFlowConfig, ConfigError>
     }
 
     let mut config: PaneFlowConfig = serde_json::from_value(Value::Object(root))?;
-    for error in config.agent_sandbox_profiles().errors() {
-        warn!("{error}");
-    }
     for error in config.program_resume_settings().errors() {
         warn!("{error}");
     }

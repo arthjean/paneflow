@@ -230,13 +230,12 @@ pub fn in_a_terminal(
     loop {
         asked.begin_attempt();
         let askpass = AskpassServer::start(Arc::clone(&asked))?;
-        let mut command = login.command(&askpass)?;
-        command
+        let mut child = login
+            .command(&askpass)?
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        paneflow_process::vet(&mut command)?;
-        let mut child = command.spawn()?;
+            .stderr(Stdio::piped())
+            .spawn()?;
         let _ = askpass.trust(child.id());
         let (chunk, chunks) = sync_channel(CHUNKS_WAITING);
         if let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) {

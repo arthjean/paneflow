@@ -18,7 +18,6 @@ which.workspace = true
 dirs.workspace = true
 anyhow.workspace = true
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
-paneflow-git.workspace = true
 paneflow-home.workspace = true
 sha2 = "0.10"
 

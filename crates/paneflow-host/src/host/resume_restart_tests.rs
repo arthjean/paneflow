@@ -203,9 +203,8 @@ impl Pane {
         pane
     }
 
-    pub(crate) fn beside_a_pane(&self, sandboxed: bool) -> SessionId {
-        let session = self
-            .host()
+    pub(crate) fn beside_a_pane(&self) -> SessionId {
+        self.host()
             .create(CreateSession {
                 shell: Some(tool()),
                 cwd: Some(self.home.path().display().to_string()),
@@ -213,14 +212,7 @@ impl Pane {
             })
             .unwrap()
             .manifest
-            .session;
-        self.host().lock_sessions()[&session]
-            .manifest
-            .lock()
-            .unwrap()
-            .launch
-            .sandbox = sandboxed;
-        session
+            .session
     }
 
     pub(crate) fn host(&self) -> &Arc<SessionHost> {
@@ -322,7 +314,6 @@ impl Pane {
                 path: folder.clone(),
                 source: CwdSource::Owner,
             },
-            sandbox: None,
             facts: OwnerFacts {
                 executable: Fact::Known(tool()),
                 argv: Fact::Known(argv(word)),
@@ -775,6 +766,30 @@ fn a_host_lost_while_a_restart_waits_for_the_disk_leaves_the_program_to_the_next
             .launch_settles(&pane.session, Instant::now() + OUTCOME_DEADLINE)
     );
     assert!(pane.summary().live);
+    assert_eq!(pane.command_the_launcher_receives(), command("first"));
+}
+
+#[test]
+fn a_saved_session_with_fields_this_server_does_not_know_restarts_where_it_was() {
+    let mut pane = Pane::that_ran("first");
+    let path = crate::manifest::manifest_path(pane.home.path(), &pane.session);
+    pane.host.take().unwrap().request_shutdown(true).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["launch"]["held_to_a_folder"] = true.into();
+    saved["launch"]["folder"] = "elsewhere".into();
+    let records = saved["program_resume"]["records"].as_array_mut().unwrap();
+    assert_eq!(records.len(), 1);
+    records[0]["held_to"] = serde_json::json!({"cwd": "elsewhere"});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    pane.host = Some(open_host(pane.home.path(), pane.timings));
+
+    let restarted = pane.restart().unwrap();
+    assert_eq!(
+        Path::new(&restarted.manifest.cwd),
+        pane.home.path(),
+        "{restarted:?}"
+    );
     assert_eq!(pane.command_the_launcher_receives(), command("first"));
 }
 

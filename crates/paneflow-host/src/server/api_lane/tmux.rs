@@ -233,7 +233,6 @@ impl HostApi {
         caller: &Caller,
         params: &Value,
     ) -> Result<Value, ApiError> {
-        let sandbox = self.host.sandbox_inherited_from(&caller.principal);
         let request = request_of(params)?;
         let panes = live_panes(&self.host);
         let calling = match &caller.principal {
@@ -284,14 +283,7 @@ impl HostApi {
                 cwd,
                 command,
                 printed,
-            } => Ok(self.start_team_pane(
-                (caller, sandbox),
-                &request.team,
-                local,
-                cwd,
-                &command,
-                printed,
-            )),
+            } => Ok(self.start_team_pane(caller, &request.team, local, cwd, &command, printed)),
             Step::Rename { surface, title } => {
                 if let Some(lane) = self.host.worker_lane() {
                     lane.team_rename(surface, &title)
@@ -328,7 +320,7 @@ impl HostApi {
 
     fn start_team_pane(
         &self,
-        (caller, sandbox): (&Caller, Option<crate::host::InheritedSandbox>),
+        caller: &Caller,
         token: &str,
         local: u32,
         cwd: Option<String>,
@@ -373,7 +365,6 @@ impl HostApi {
         };
         let split = lane.team_split(TeamSplit {
             leader: &caller.principal,
-            leader_sandbox: sandbox,
             anchor,
             side_by_side,
             command: wrapped,

@@ -8,6 +8,7 @@ mod client_scripts;
 mod client_server_names;
 mod data_streams;
 mod detached_surfaces;
+mod dropped_flags;
 mod embedded_tailscale;
 mod empty_workspace;
 mod event_schemas;
@@ -62,7 +63,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = held_notifications::REVISION;
+pub const API_REVISION: u32 = dropped_flags::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const TERMINAL_LAUNCH_OPTIONS_REVISION: u32 = terminal_launch_options::REVISION;
@@ -282,7 +283,7 @@ impl History {
             base: 1,
             revisions: vec![
                 Revision {
-                    added_methods: &["sandbox.trust_folder", "client.keys"],
+                    added_methods: &["client.keys"],
                     requires: uses_floating_panes,
                     ..Revision::new(FLOATING_PANES_REVISION)
                 },
@@ -348,6 +349,7 @@ impl History {
                 pending_launches::revision(),
                 aimed_input::revision(),
                 held_notifications::revision(),
+                dropped_flags::revision(),
             ],
         }
     }

@@ -2297,7 +2297,7 @@ impl paneflow_serve::surface_types::SurfaceDriver for Counter {
     fn describe(&self) -> paneflow_api::methods::surface_type::SurfaceType {
         serde_json::from_value(json!({
             "name": "counter", "title": "Counter", "description": "", "process": false,
-            "sandbox": false, "features": [], "api": {"methods": {}, "events": {}},
+            "features": [], "api": {"methods": {}, "events": {}},
             "variants": [{"name": "plain", "variant": "counter.plain", "title": "Plain",
                 "description": "", "options_schema": null, "ui": ["abacus"], "drag": [],
                 "drop": [], "open": []}],

@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::snapshot::{
@@ -36,13 +36,10 @@ impl Seed {
     pub(crate) fn read(
         checkout: &Path,
         committed: &Files,
-        left_out: &[String],
-        restricted: bool,
         patience: Duration,
     ) -> Result<Self, String> {
         let index = IndexSnapshot::take(checkout, Instant::now() + patience)?;
         let mut seed = Self::default();
-        let mut inside = Inside::of(checkout, left_out, restricted)?;
         for entry in one_per_path(index.entries()) {
             let listed = Listed {
                 mode: entry.mode,
@@ -50,9 +47,6 @@ impl Seed {
             };
             if matches!(entry.stage, 0 | 2) && !entry.intent_to_add() {
                 seed.staged.insert(entry.path.clone(), listed.clone());
-            }
-            if !inside.holds(&entry.path)? {
-                continue;
             }
             if entry.skips_worktree() && !is_on_disk(checkout, &entry.path)? {
                 seed.absent_by_choice.push(entry.path.clone());
@@ -67,7 +61,6 @@ impl Seed {
         for (path, listed) in committed {
             if names_a_place_outside(path)
                 || known.contains(&name_to_compare(path))
-                || !inside.holds(path)?
                 || !is_on_disk(checkout, path)?
             {
                 continue;
@@ -95,13 +88,11 @@ impl Seed {
             let is_a_folder = is_on_disk(checkout, path)?
                 && folder
                     .symlink_metadata()
-                    .map_err(|error| crate::work_tree::unreadable(&folder, &error))?
+                    .map_err(|error| crate::pointers::cannot_read(&folder, &error))?
                     .is_dir();
             if !is_a_folder {
                 listed.mode = REGULAR_FILE;
-            } else if let Some(commit) =
-                crate::submodules::checked_out_commit(checkout, &folder, deadline)?
-            {
+            } else if let Some(commit) = crate::submodules::checked_out_commit(&folder, deadline)? {
                 listed.oid = commit;
             }
         }
@@ -156,7 +147,6 @@ fn is_on_disk(checkout: &Path, path: &[u8]) -> Result<bool, String> {
 
 pub(crate) fn refuse_a_repository_of_its_own(checkout: &Path, path: &[u8]) -> Result<(), String> {
     let folder = checkout.join(path_from_bytes(path));
-    crate::pointers::refuse_a_way_to_a_share(&folder)?;
     let is_empty = std::fs::read_dir(&folder).is_ok_and(|mut inside| inside.next().is_none());
     if is_empty {
         return Ok(());
@@ -166,70 +156,6 @@ pub(crate) fn refuse_a_repository_of_its_own(checkout: &Path, path: &[u8]) -> Re
          worktree or delete it, then try again",
         String::from_utf8_lossy(path)
     ))
-}
-
-pub(crate) struct Inside<'a> {
-    checkout: &'a Path,
-    left_out: &'a [String],
-    real_root: Option<PathBuf>,
-    folders: HashMap<PathBuf, bool>,
-}
-
-impl<'a> Inside<'a> {
-    pub(crate) fn of(
-        checkout: &'a Path,
-        left_out: &'a [String],
-        restricted: bool,
-    ) -> Result<Self, String> {
-        let real_root = restricted
-            .then(|| std::fs::canonicalize(checkout))
-            .transpose()
-            .map_err(|error| crate::work_tree::unreadable(checkout, &error))?;
-        Ok(Self {
-            checkout,
-            left_out,
-            real_root,
-            folders: HashMap::new(),
-        })
-    }
-
-    pub(crate) fn holds(&mut self, path: &[u8]) -> Result<bool, String> {
-        let behind = |link: &String| {
-            path.strip_prefix(link.as_bytes())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
-        };
-        if self.left_out.iter().any(behind) {
-            return Ok(false);
-        }
-        let Some(real_root) = &self.real_root else {
-            return Ok(true);
-        };
-        let relative = path_from_bytes(path);
-        let folder = relative.parent().unwrap_or(Path::new("")).to_path_buf();
-        if let Some(known) = self.folders.get(&folder) {
-            return Ok(*known);
-        }
-        let named = self.checkout.join(&folder);
-        if let Some(hidden) = crate::work_tree::Way::to(&named).hidden {
-            return Err(hidden.refusal());
-        }
-        let leads_to_a_share = crate::pointers::refuse_a_way_to_a_share(&named).is_err();
-        let is_inside = !leads_to_a_share
-            && match std::fs::canonicalize(&named) {
-                Ok(real) => real.starts_with(real_root),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    true
-                }
-                Err(error) => return Err(crate::work_tree::unreadable(&named, &error)),
-            };
-        self.folders.insert(folder, is_inside);
-        Ok(is_inside)
-    }
 }
 
 pub(crate) fn index_records(files: &Files) -> Vec<u8> {
@@ -272,17 +198,12 @@ pub(crate) fn hides_files_from_status(checkout: &Path, patience: Duration) -> Re
 
 pub(crate) fn hides_files(index: &IndexSnapshot) -> Result<bool, String> {
     let toplevel = &index.location().toplevel;
-    let mut hidden = index
+    let hidden = index
         .entries()
         .iter()
-        .filter(|entry| entry.skips_worktree() || entry.assumed_unchanged())
-        .peekable();
-    if hidden.peek().is_none() {
-        return Ok(false);
-    }
-    let mut inside = Inside::of(toplevel, &[], crate::hardening::a_sandbox_reaches(toplevel))?;
+        .filter(|entry| entry.skips_worktree() || entry.assumed_unchanged());
     for entry in hidden {
-        if !inside.holds(&entry.path)? || is_on_disk(toplevel, &entry.path)? {
+        if is_on_disk(toplevel, &entry.path)? {
             return Ok(true);
         }
     }

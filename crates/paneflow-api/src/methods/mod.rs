@@ -382,7 +382,6 @@ pub fn host_protocol_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::SessionText>(),
         Descriptor::of::<session::SessionAttach>(),
         Descriptor::of::<session::SessionOutput>(),
-        Descriptor::of::<session::SandboxTrustFolder>(),
         Descriptor::of::<session::AgentEvent>(),
     ]
 }

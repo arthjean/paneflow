@@ -78,7 +78,7 @@ fn machine() -> Option<String> {
 
 #[cfg(windows)]
 fn account() -> Option<String> {
-    crate::sandbox::current_user_sid().ok()
+    paneflow_process::rights::user_of_this_process().ok()
 }
 
 #[cfg(target_os = "macos")]

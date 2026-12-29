@@ -842,9 +842,6 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     .into_iter()
                     .map(|op| serde_json::Value::Object(op.0))
                     .collect();
-                for op in &ops {
-                    call.authority.refuse_launching_op(op)?;
-                }
                 let outcome = worker.apply_layout_batch(requester, ops)?;
                 for (created, typed) in outcome.to_type {
                     crate::typing::type_when_settled(worker.core.clone(), created, typed);
@@ -867,7 +864,6 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 return Err(ServeError::invalid_params("layout.apply needs op or ops"));
             };
             let op = serde_json::Value::Object(op.0);
-            call.authority.refuse_launching_op(&op)?;
             let outcome = worker.apply_layout_op(requester, op, call.params.ids_from)?;
             match outcome.launch_error {
                 Some(error) => Err(error),

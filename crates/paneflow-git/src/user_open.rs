@@ -1,11 +1,11 @@
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use crate::pointers::{is_absent, is_on_a_share};
-use crate::shares::{SharesRefused, refuse_indirect_shares};
-use crate::work_tree::{
+use crate::paths::{
     MOST_LINKS, first_readable_link_in, is_a_plain_name, without_substituted_drives,
 };
+use crate::pointers::{is_absent, is_on_a_share};
+use crate::shares::{SharesRefused, refuse_indirect_shares};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenRefused {
@@ -140,9 +140,7 @@ fn end_of_links(path: &Path) -> std::result::Result<EndOfLinks, OpenRefused> {
         if names_another_computer(&at) {
             return Err(OpenRefused::LeadsToAShare);
         }
-        let found = first_readable_link_in(&at)
-            .map_err(|hidden| OpenRefused::CannotBeChecked(hidden.refusal()))?;
-        let Some((link, target, below)) = found else {
+        let Some((link, target, below)) = first_readable_link_in(&at) else {
             return Ok(EndOfLinks { at, follows_a_link });
         };
         let target = link.parent().unwrap_or(&link).join(target);

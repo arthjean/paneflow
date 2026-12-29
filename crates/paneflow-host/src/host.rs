@@ -421,10 +421,8 @@ pub struct SessionHost {
     helper_dir: Option<PathBuf>,
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
     control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
-    pane_endpoints: crate::pane_endpoint::PaneEndpoints,
     agent_sockets: crate::agent_socket::Agents,
     genuine_callers: crate::genuine::GenuineCallers,
-    sandbox_helper: Mutex<Option<PathBuf>>,
     submit_paste_delay: std::time::Duration,
     spawn_settings: Mutex<SpawnSettings>,
     elevated: AtomicBool,
@@ -457,15 +455,6 @@ pub const INACTIVE_ROWS_PER_WORKSPACE: usize = 5;
 pub(crate) const FINISHED_RECORD_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 
 const INTERRUPTED_RECORD_MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-
-const ENDING_PROGRAMS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
-
-fn sandboxed_pane_is_open_in(folder: &Path) -> String {
-    format!(
-        "a sandboxed pane is open in {}; close it first",
-        folder.display()
-    )
-}
 
 fn record_max_age_ms(lifecycle: &SessionLifecycle) -> Option<u64> {
     match lifecycle {
@@ -660,10 +649,8 @@ impl SessionHost {
             helper_dir,
             worker_lane: std::sync::OnceLock::new(),
             control_shared: std::sync::OnceLock::new(),
-            pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
             agent_sockets: crate::agent_socket::Agents::new(),
             genuine_callers: crate::genuine::GenuineCallers::for_home(home),
-            sandbox_helper: Mutex::new(None),
             submit_paste_delay,
             spawn_settings: Mutex::new(SpawnSettings::default()),
             elevated: AtomicBool::new(elevated),
@@ -686,9 +673,7 @@ impl SessionHost {
             weak: weak.clone(),
             owner,
         });
-        crate::pane_endpoint::remove_stale_pane_dirs(home);
         host.adopt_previous_records(host.opens_by);
-        crate::sandbox::close_folders_soon(home, true);
         host.trim_terminated_records();
         host.write_instance_record(host.opens_by)?;
         crate::viewport_scan::spawn(&host);
@@ -749,37 +734,17 @@ impl SessionHost {
     }
 
     pub fn run_maintenance(&self) {
-        crate::sandbox::close_folders_soon(&self.home, false);
         self.trim_terminated_records();
         if let Some(shared) = self.control_shared.get() {
             shared.sweep_streams();
         }
-        let evicted = crate::cold_text::enforce_budget(
-            &self.home,
-            crate::cold_text::COLD_TEXT_BUDGET_BYTES,
-            |session| self.is_a_pane_without_a_sandbox(session),
-        );
+        let evicted =
+            crate::cold_text::enforce_budget(&self.home, crate::cold_text::COLD_TEXT_BUDGET_BYTES);
         if evicted > 0 {
             log::info!(
                 "paneflow-host: evicted {evicted} final output file(s) past the cold budget"
             );
         }
-    }
-
-    pub(crate) fn is_a_pane_without_a_sandbox(&self, session: &std::ffi::OsStr) -> bool {
-        session
-            .to_str()
-            .and_then(|name| SessionId::parse(name).ok())
-            .and_then(|session| {
-                let sessions = self.lock_sessions();
-                let manifest = Arc::clone(&sessions.get(&session)?.manifest);
-                drop(sessions);
-                let manifest = manifest
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                Some(!manifest.launch.sandbox)
-            })
-            .unwrap_or(false)
     }
 
     pub fn wake_followers(&self) {
@@ -1154,61 +1119,10 @@ impl SessionHost {
         }
     }
 
-    pub fn trust_folder(&self, folder: &Path) -> Result<(), HostError> {
-        Self::refuse_while_a_sandboxed_pane_is_open_in(folder, &self.lock_sessions())?;
-        let _no_pane_starts_there = crate::folder_claims::claim_folders(
-            &self.home,
-            paneflow_home::Claimant::GitAction,
-            &[folder.to_path_buf()],
-            ENDING_PROGRAMS_PATIENCE,
-        )
-        .map_err(|error| {
-            HostError::InvalidRequest(match error {
-                paneflow_home::ClaimError::Held(opened) => sandboxed_pane_is_open_in(&opened),
-                paneflow_home::ClaimError::LeftBehind(left) => left.to_string(),
-                paneflow_home::ClaimError::Io(error) => error.to_string(),
-            })
-        })?;
-        let sessions = self.lock_sessions();
-        Self::refuse_while_a_sandboxed_pane_is_open_in(folder, &sessions)?;
-        paneflow_home::trust_sandboxed_folder(&self.home, folder)
-            .map_err(|error| HostError::InvalidRequest(error.to_string()))
-    }
-
-    fn refuse_while_a_sandboxed_pane_is_open_in(
-        folder: &Path,
-        sessions: &BTreeMap<SessionId, SessionRecord>,
-    ) -> Result<(), HostError> {
-        for record in sessions.values().filter(|record| record.owns_process()) {
-            let launch = record
-                .manifest
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .launch
-                .clone();
-            if !launch.sandbox {
-                continue;
-            }
-            if record.launch.is_some() {
-                return Err(HostError::InvalidRequest(
-                    "a sandboxed pane is starting; try again once it is open".into(),
-                ));
-            }
-            let elsewhere = launch
-                .sandbox_folder
-                .is_some_and(|opened| !crate::folder_claims::folders_overlap(folder, &opened));
-            if !elsewhere {
-                return Err(HostError::InvalidRequest(sandboxed_pane_is_open_in(folder)));
-            }
-        }
-        Ok(())
-    }
-
     fn take_over_record(
         &self,
         manifest: &mut SessionManifest,
     ) -> (bool, Vec<resume::UntakenAttempt>) {
-        crate::manifest::keep_folder_of_a_sandboxed_pane(&self.home, manifest);
         let mut rewrite = false;
         if manifest.lifecycle.holds_ownership() {
             manifest.lifecycle = SessionLifecycle::Lost;
@@ -1231,12 +1145,6 @@ impl SessionHost {
     }
 
     fn adopt_previous_records(&self, serve_by: Instant) {
-        let saved = paneflow_home::saved_sessions_dir_in(&self.home);
-        if paneflow_home::host_sessions_dir_in(&self.home) != saved
-            && let Err(error) = crate::manifest::keep_folders_of_saved_sandboxed_panes(&self.home)
-        {
-            log::warn!("paneflow-host: cannot read {}: {error}", saved.display());
-        }
         let paths = match crate::manifest::list_manifest_paths(&self.home) {
             Ok(paths) => paths,
             Err(error) => {
@@ -1628,7 +1536,6 @@ impl SessionHost {
                     None => without_launch_environment(summary),
                 };
                 let [output_changed_at_ms, bell_at_ms, input_at_ms] = terminal_signals;
-                let sandboxed = summary.manifest.launch.sandbox;
                 let program_feed = only
                     .is_none()
                     .then(|| self.program_feed(&summary.manifest.session))
@@ -1637,8 +1544,6 @@ impl SessionHost {
                 AgentSnapshotEntry {
                     read_order,
                     terminal,
-                    sandboxed,
-                    sandbox_unix_scope: sandboxed && summary.manifest.launch.sandbox_unix_scope,
                     output_changed_at_ms,
                     bell_at_ms,
                     input_at_ms,
@@ -1678,7 +1583,6 @@ impl SessionHost {
         generation: SessionGeneration,
         workspace: Option<&WorkspaceId>,
         user: &BTreeMap<String, String>,
-        sandbox: bool,
     ) -> BTreeMap<String, String> {
         let mut env = launch_env(
             session,
@@ -1689,28 +1593,24 @@ impl SessionHost {
             self.helper_dir.as_deref(),
             user,
         );
-        if sandbox {
-            sandbox_env(&mut env, &self.home, session);
-        } else {
-            env.insert("TERM".into(), crate::terminfo::terminal_name());
-            if workspace.is_some() && !user.contains_key("SSH_AUTH_SOCK") {
-                let weak = self.weak.clone();
-                let tracked = session.clone();
-                let path = self
-                    .agent_sockets
-                    .ensure(&self.home, session, generation, move || {
-                        let host = weak.upgrade()?;
-                        let sessions = host.lock_sessions();
-                        let manifest = sessions
-                            .get(&tracked)?
-                            .manifest
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        host.agent_sockets.target(manifest.workspace.as_ref())
-                    });
-                if let Ok(path) = path {
-                    env.insert("SSH_AUTH_SOCK".into(), path.to_string_lossy().into_owned());
-                }
+        env.insert("TERM".into(), crate::terminfo::terminal_name());
+        if workspace.is_some() && !user.contains_key("SSH_AUTH_SOCK") {
+            let weak = self.weak.clone();
+            let tracked = session.clone();
+            let path = self
+                .agent_sockets
+                .ensure(&self.home, session, generation, move || {
+                    let host = weak.upgrade()?;
+                    let sessions = host.lock_sessions();
+                    let manifest = sessions
+                        .get(&tracked)?
+                        .manifest
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    host.agent_sockets.target(manifest.workspace.as_ref())
+                });
+            if let Ok(path) = path {
+                env.insert("SSH_AUTH_SOCK".into(), path.to_string_lossy().into_owned());
             }
         }
         env
@@ -1726,180 +1626,6 @@ impl SessionHost {
             .map(|forwarded| ForwardedSshAgent {
                 _forwarded: forwarded,
             })
-    }
-
-    fn sandbox_plan(
-        &self,
-        session: &SessionId,
-        cwd: &Path,
-        user: &BTreeMap<String, String>,
-    ) -> crate::sandbox::SandboxPlan {
-        let mut plan = crate::sandbox::SandboxPlan::new(
-            &self.home,
-            session.as_str(),
-            cwd,
-            [PathBuf::from(&self.identity.endpoint)],
-        );
-        if let Some(sid) = test_sandbox_sid(user) {
-            plan.pane_sid.clone_from(sid);
-        }
-        if let Some(helper) = self
-            .sandbox_helper
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
-            plan.helper = Ok(helper);
-        }
-        plan
-    }
-
-    pub fn sandbox_inherited_from(
-        &self,
-        caller: &paneflow_api::Principal,
-    ) -> Option<InheritedSandbox> {
-        let paneflow_api::Principal::Pane { session, .. } = caller else {
-            return None;
-        };
-        Self::sandbox_of_pane(&self.lock_sessions(), session)
-    }
-
-    fn sandbox_of_pane(
-        sessions: &BTreeMap<SessionId, SessionRecord>,
-        session: &str,
-    ) -> Option<InheritedSandbox> {
-        let strictest = InheritedSandbox {
-            profile: paneflow_config::schema::ProfileSandbox { unix_scope: true },
-            folder: None,
-        };
-        let Some(record) = SessionId::parse(session)
-            .ok()
-            .and_then(|session| sessions.get(&session))
-        else {
-            return Some(strictest);
-        };
-        let manifest = record
-            .manifest
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        InheritedSandbox::of(&manifest.launch)
-    }
-
-    pub fn sandboxes_of(&self, sessions: &[SessionId]) -> HashMap<SessionId, InheritedSandbox> {
-        let known = self.lock_sessions();
-        sessions
-            .iter()
-            .filter_map(|session| {
-                let manifest = known
-                    .get(session)?
-                    .manifest
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let launch = &manifest.launch;
-                launch.sandbox.then(|| {
-                    let opened = || {
-                        (manifest.lifecycle != SessionLifecycle::Starting)
-                            .then(|| PathBuf::from(&manifest.cwd))
-                    };
-                    let sandbox = InheritedSandbox {
-                        profile: paneflow_config::schema::ProfileSandbox {
-                            unix_scope: launch.sandbox_unix_scope,
-                        },
-                        folder: launch.sandbox_folder.clone().or_else(opened),
-                    };
-                    (session.clone(), sandbox)
-                })
-            })
-            .collect()
-    }
-
-    pub fn confined_as(
-        &self,
-        caller: &paneflow_api::Principal,
-        mut request: CreateSession,
-    ) -> CreateSession {
-        if let Some(inherited) = self.sandbox_inherited_from(caller) {
-            request.sandbox = true;
-            request.sandbox_unix_scope |= inherited.profile.unix_scope;
-            if request
-                .cwd
-                .as_deref()
-                .is_none_or(|cwd| cwd.trim().is_empty())
-            {
-                request.cwd = inherited.default_cwd();
-            }
-            request.env.insert(
-                paneflow_config::schema::SANDBOX_FOLDER_ENV.into(),
-                inherited.folder_request(),
-            );
-        }
-        request
-    }
-
-    pub fn create_for(
-        &self,
-        caller: &paneflow_api::Principal,
-        request: CreateSession,
-    ) -> Result<SessionSummary, HostError> {
-        self.create(self.confined_as(caller, request))
-    }
-
-    pub fn restart_for(
-        &self,
-        caller: &paneflow_api::Principal,
-        session: &SessionId,
-        generation: Option<SessionGeneration>,
-        resume: Option<&ResumeRequest>,
-    ) -> Result<SessionSummary, HostError> {
-        let asked_from = self
-            .sandbox_inherited_from(caller)
-            .map(|inherited| PathBuf::from(inherited.folder_request()));
-        self.restart_staying_in(session, generation, resume, asked_from, None, None)
-    }
-
-    pub fn use_sandbox_helper(&self, helper: PathBuf) {
-        *self
-            .sandbox_helper
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(helper);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn share_one_pane_endpoint(&self, endpoint: PathBuf) {
-        self.pane_endpoints.share_one_endpoint(endpoint);
-    }
-
-    pub(crate) fn open_pane_endpoint(
-        &self,
-        session: &SessionId,
-        workspace: Option<&WorkspaceId>,
-        operation: OperationId,
-    ) -> std::io::Result<()> {
-        let weak = self.weak_self();
-        let serve: crate::pane_endpoint::ServeConnection =
-            std::sync::Arc::new(move |connection, principal| {
-                if let Some(host) = weak.upgrade() {
-                    crate::server::serve_pane_connection(host, connection, principal);
-                }
-            });
-        self.pane_endpoints.ensure(
-            &self.home,
-            crate::pane_endpoint::PaneIdentity {
-                session: session.to_string(),
-                workspace: workspace.map(ToString::to_string),
-            },
-            operation,
-            &serve,
-        )
-    }
-
-    pub fn close_pane_endpoint(&self, session: &SessionId) {
-        self.pane_endpoints.close(session.as_str());
-        self.agent_sockets.close(session);
-    }
-
-    pub fn pane_endpoint_open(&self, session: &SessionId) -> bool {
-        self.pane_endpoints.is_open(session.as_str())
     }
 
     pub fn attribute_agent_tool(&self, params: &Value) -> Result<Value, &'static str> {
@@ -2325,25 +2051,6 @@ impl SessionHost {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
         let write_by = requested + self.timings.launch_write_window();
-        if let Some(asked) = request
-            .env
-            .remove(paneflow_config::schema::SANDBOX_REQUEST_ENV)
-        {
-            let Some(sandbox) = paneflow_config::schema::ProfileSandbox::from_request(&asked)
-            else {
-                return Err(HostError::InvalidRequest(format!(
-                    "{} names an unknown sandbox {asked:?}; the pane does not start unsandboxed",
-                    paneflow_config::schema::SANDBOX_REQUEST_ENV
-                )));
-            };
-            request.sandbox = true;
-            request.sandbox_unix_scope |= sandbox.unix_scope;
-        }
-        let sandbox_folder = request
-            .env
-            .remove(paneflow_config::schema::SANDBOX_FOLDER_ENV)
-            .map(PathBuf::from)
-            .filter(|_| request.sandbox);
         if request.args.len() > MAX_LAUNCH_ARGS {
             return Err(HostError::InvalidRequest(format!(
                 "at most {MAX_LAUNCH_ARGS} launch arguments are accepted"
@@ -2376,7 +2083,7 @@ impl SessionHost {
             return Err(HostError::ShuttingDown);
         }
         let session = request.session.clone().unwrap_or_default();
-        let cwd = launch_cwd(request.cwd.as_deref(), request.sandbox);
+        let cwd = resolve_cwd(request.cwd.as_deref());
         if let Some(program) = &drawn {
             request.shell = Some(program.name.clone());
             request.args.clear();
@@ -2406,13 +2113,7 @@ impl SessionHost {
             SessionGeneration::FIRST,
             request.workspace.as_ref(),
             &request.env,
-            request.sandbox,
         );
-        let sandbox = request.sandbox.then(|| {
-            self.sandbox_plan(&session, &cwd, &request.env)
-                .with_pathname_unix_scope(request.sandbox_unix_scope)
-                .staying_in(sandbox_folder.clone())
-        });
         let launch = SessionLaunch {
             shell: shell.clone(),
             args: request.args.clone(),
@@ -2426,9 +2127,6 @@ impl SessionHost {
             unset_env: request.unset_env.clone(),
             cols,
             rows,
-            sandbox: request.sandbox,
-            sandbox_unix_scope: request.sandbox && request.sandbox_unix_scope,
-            sandbox_folder,
             drawn: drawn.is_some(),
             host: far.as_ref().map(|far| far.record().to_owned()),
             profile: request.profile,
@@ -2583,9 +2281,7 @@ impl SessionHost {
                         &mut env,
                     );
                     files.leave_to_the_launcher();
-                    if sandbox.is_none()
-                        && let Some(resumed) = plan.shell_cwd.clone()
-                    {
+                    if let Some(resumed) = plan.shell_cwd.clone() {
                         manifest
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2617,7 +2313,6 @@ impl SessionHost {
             cell: request.cell,
             xt_checksum: settings.xt_checksum,
             session: Some(session.clone()),
-            sandbox,
             program_resume: None,
             drawn: drawn.clone(),
             far,
@@ -2686,7 +2381,7 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         resume: Option<&ResumeRequest>,
     ) -> Result<SessionSummary, HostError> {
-        self.restart_staying_in(session, generation, resume, None, None, None)
+        self.restart_session(session, generation, resume, None, None)
     }
 
     fn launch_to_restart(&self, session: &SessionId, ran: &SessionLaunch) -> SessionLaunch {
@@ -2702,12 +2397,11 @@ impl SessionHost {
             .unwrap_or_else(|| crate::resume_launch::as_a_shell(ran, default_shell))
     }
 
-    fn restart_staying_in(
+    fn restart_session(
         &self,
         session: &SessionId,
         generation: Option<SessionGeneration>,
         resume: Option<&ResumeRequest>,
-        asked_from: Option<PathBuf>,
         far: Option<Arc<crate::far::Far>>,
         restore: Option<&RestoreTicket>,
     ) -> Result<SessionSummary, HostError> {
@@ -2904,7 +2598,7 @@ impl SessionHost {
                         refusal.reason()
                     );
                     refused_cwd = refused
-                        .filter(|_| !refusal.drops_the_record() && !guard.launch.sandbox)
+                        .filter(|_| !refusal.drops_the_record())
                         .map(|record| PathBuf::from(&record.cwd))
                         .filter(|cwd| cwd.is_dir());
                     if refusal == ResumeRefusal::SharedFolder
@@ -2932,19 +2626,12 @@ impl SessionHost {
                 .unwrap_or(cwd);
             guard.cwd = cwd.display().to_string();
             guard.updated_at_ms = now_ms();
-            let env = self.launch_env(
+            let mut env = self.launch_env(
                 &guard.session,
                 next,
                 guard.workspace.as_ref(),
                 &guard.launch.env,
-                guard.launch.sandbox,
             );
-            let sandbox = guard.launch.sandbox.then(|| {
-                self.sandbox_plan(&guard.session, &cwd, &guard.launch.env)
-                    .with_pathname_unix_scope(guard.launch.sandbox_unix_scope)
-                    .staying_in(guard.launch.sandbox_folder.clone().or(asked_from))
-            });
-            let mut env = env;
             let mut args = launch.args.clone();
             if let Some((plan, files)) = &resumed {
                 crate::resume_launch::deliver(
@@ -2974,7 +2661,6 @@ impl SessionHost {
                 session: Some(guard.session.clone()),
                 program_resume: None,
                 far: far.clone(),
-                sandbox,
                 drawn: drawn.clone(),
                 timings: self.timings,
                 sleep_room: self.sleep_room.clone(),
@@ -3153,21 +2839,6 @@ impl SessionHost {
                 .map(|record| Arc::clone(&record.durability))
                 .unwrap_or_default()
         };
-        if spec.sandbox.is_some() {
-            let workspace = manifest
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .workspace
-                .clone();
-            if let Err(error) = self.open_pane_endpoint(&session, workspace.as_ref(), operation) {
-                return Err(self.refuse_launch(
-                    &session,
-                    operation,
-                    format!("cannot create the sandboxed pane's endpoint: {error}"),
-                    respond_by,
-                ));
-            }
-        }
         let settings = self.current_spawn_settings();
         let token = (spec.far.is_none()
             && settings.advertises_program_resume
@@ -3178,13 +2849,7 @@ impl SessionHost {
         .then(crate::program_resume::PaneToken::generate)
         .flatten();
         spec.program_resume.clone_from(&token);
-        let observer = self.observer_for(
-            Arc::clone(&manifest),
-            durability,
-            generation,
-            operation,
-            token,
-        );
+        let observer = self.observer_for(Arc::clone(&manifest), durability, generation, token);
         let launched = SessionRuntime::launch_with_output(spec, generation, observer, output, gate);
         let handle = match launched {
             Ok(handle) => handle,
@@ -3465,8 +3130,6 @@ impl SessionHost {
         operation: OperationId,
         reason: &str,
     ) -> Option<(Arc<Mutex<SessionManifest>>, Durability)> {
-        self.pane_endpoints
-            .close_held_by(session.as_str(), operation);
         let snapshot = {
             let mut sessions = self.lock_sessions();
             let record = sessions.get_mut(session)?;
@@ -3957,7 +3620,7 @@ impl SessionHost {
     }
 
     pub fn remove(&self, session: &SessionId) -> Result<SessionManifest, HostError> {
-        let (removed, seed, durability, endpoint_holder) = {
+        let (removed, seed, durability) = {
             let mut sessions = self.lock_sessions();
             let record = sessions
                 .get(session)
@@ -3995,8 +3658,7 @@ impl SessionHost {
                 control.forget_launch_screen(session);
             }
             self.forget_program_feed(session);
-            let endpoint_holder = self.pane_endpoints.holder(session.as_str());
-            (manifest, seed, durability, endpoint_holder)
+            (manifest, seed, durability)
         };
         self.transfers.forget(session);
         self.launch_slots.notify_all();
@@ -4004,9 +3666,6 @@ impl SessionHost {
         seed.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .removed = true;
-        if let Some(holder) = endpoint_holder {
-            self.pane_endpoints.close_held_by(session.as_str(), holder);
-        }
         self.agent_sockets
             .close_generation(session, removed.generation);
         self.agent_bus
@@ -4847,22 +4506,8 @@ impl SessionHost {
     }
 
     fn save_before_stopping(&self, deadline: Instant) -> Result<(), HostError> {
-        self.enter_shutdown_step(Some("saving the workspace layout".into()));
         #[cfg(test)]
         self.barrier(Barrier::ShutdownSave);
-        if let Some(worker) = self.worker_lane().map(Arc::clone) {
-            let (sender, saved) = std::sync::mpsc::sync_channel(1);
-            std::thread::Builder::new()
-                .name("paneflow-host-shutdown-save".into())
-                .spawn(move || {
-                    let _ = sender.send(worker.save_layout());
-                })
-                .map_err(|error| HostError::Storage(format!("cannot start the save: {error}")))?;
-            saved
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| self.nothing_stopped("the workspace layout is still being saved"))?
-                .map_err(|reason| self.nothing_stopped(&reason))?;
-        }
         for summary in self.owned_sessions() {
             let session = summary.manifest.session;
             self.enter_shutdown_step(Some(format!("saving the record of session {session}")));
@@ -5443,7 +5088,6 @@ impl SessionHost {
         manifest: Arc<Mutex<SessionManifest>>,
         durability: Durability,
         generation: SessionGeneration,
-        operation: OperationId,
         token: Option<crate::program_resume::PaneToken>,
     ) -> RuntimeObserver {
         let host = self.weak_self();
@@ -5468,16 +5112,6 @@ impl SessionHost {
                 }
                 RuntimeNotice::ChildStarted(leader) => {
                     host.record_launch_child(&manifest, generation, LaunchChild::Started(leader));
-                    return;
-                }
-                RuntimeNotice::SandboxFolderOpened(folder) => {
-                    host.commit(
-                        &manifest,
-                        &durability,
-                        Some(generation),
-                        WriteClass::Critical,
-                        |guard| guard.launch.sandbox_folder = Some(folder),
-                    );
                     return;
                 }
                 _ => {}
@@ -5539,8 +5173,7 @@ impl SessionHost {
                     RuntimeNotice::Unverified(reason) => {
                         guard.lifecycle = SessionLifecycle::Unverified { reason };
                     }
-                    RuntimeNotice::SandboxFolderOpened(_)
-                    | RuntimeNotice::ChildStarting(_)
+                    RuntimeNotice::ChildStarting(_)
                     | RuntimeNotice::ChildStarted(_)
                     | RuntimeNotice::Completed(_)
                     | RuntimeNotice::ProgramResume(_)
@@ -5551,8 +5184,6 @@ impl SessionHost {
             if lifecycle_settled {
                 host.release_retired_runtime(&session, generation);
                 host.agent_sockets.close_generation(&session, generation);
-                host.pane_endpoints
-                    .close_held_by(session.as_str(), operation);
                 #[cfg(test)]
                 host.barrier(Barrier::ExitSettled);
             }
@@ -5918,16 +5549,6 @@ fn launches_that_may_have_started(
         .filter(|launch| launch.child.may_have_started(caller))
         .map(|launch| launch.operation)
         .collect()
-}
-
-#[cfg(debug_assertions)]
-fn test_sandbox_sid(user: &BTreeMap<String, String>) -> Option<&String> {
-    user.get("PANEFLOW_TEST_SANDBOX_SID")
-}
-
-#[cfg(not(debug_assertions))]
-fn test_sandbox_sid(_user: &BTreeMap<String, String>) -> Option<&String> {
-    None
 }
 
 #[cfg(test)]

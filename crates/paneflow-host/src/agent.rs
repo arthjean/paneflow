@@ -220,10 +220,6 @@ pub struct AgentSnapshotEntry {
     pub facts: crate::pane_facts::PaneFacts,
     #[serde(default)]
     pub terminal: TerminalSignals,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandboxed: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandbox_unix_scope: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_runtime: Option<crate::runtime_observer::RuntimeObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

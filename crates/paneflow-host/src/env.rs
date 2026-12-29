@@ -79,7 +79,6 @@ pub fn inherited_env_keys_to_strip() -> Vec<std::ffi::OsString> {
                     || is_inherited_agent_session_env_key(key)
                     || is_resume_env_key(key)
                     || is_retired_endpoint_env_key(key)
-                    || key.eq_ignore_ascii_case(paneflow_home::PANE_HOST_ENDPOINT_ENV)
             })
         })
         .collect()
@@ -155,9 +154,6 @@ mod tests {
             assert!(is_forbidden_child_env_key(&key.to_lowercase()), "{key}");
             assert!(!PANE_CONTEXT_ENV.contains(&key), "{key}");
         }
-        assert!(!is_forbidden_child_env_key(
-            paneflow_home::PANE_HOST_ENDPOINT_ENV
-        ));
     }
 
     #[test]

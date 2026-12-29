@@ -98,7 +98,6 @@ impl SurfaceDriver for Files {
             title: "Files".into(),
             description: "Copies files to and from the server's machine, and lists, renames, creates and trashes them.".into(),
             process: false,
-            sandbox: false,
             features: Vec::new(),
             variants: vec![SurfaceVariant {
                 name: "service".into(),
@@ -141,10 +140,6 @@ impl SurfaceDriver for Files {
 
     fn deadline(&self) -> Duration {
         DEADLINE
-    }
-
-    fn answers_a_sandboxed_pane(&self) -> bool {
-        false
     }
 
     fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {

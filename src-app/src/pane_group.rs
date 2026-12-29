@@ -607,23 +607,6 @@ const CLOSE_REVEAL_START_SCALE: f32 = 0.5;
 
 pub(crate) const PANE_TAB_CLOSE_SLOT: &str = "pane-tab-close-slot";
 
-const SANDBOXED_TAB_TOOLTIP: &str = if cfg!(target_os = "macos") {
-    "Sandboxed: Paneflow and other panes are out of reach.\nPrograms here cannot open apps or your browser, so open their links yourself."
-} else {
-    "Sandboxed: Paneflow and other panes are out of reach"
-};
-
-const SANDBOX_TAB_MARKER_SIZE: f32 = 12.;
-
-pub(crate) fn sandbox_tab_marker(color: Hsla) -> AnyElement {
-    svg()
-        .size(px(SANDBOX_TAB_MARKER_SIZE))
-        .flex_none()
-        .path("icons/shield-sandbox.svg")
-        .text_color(color)
-        .into_any_element()
-}
-
 pub(crate) fn unified_tab_icon(path: &'static str, color: Hsla) -> AnyElement {
     svg()
         .w(px(20.))
@@ -1914,10 +1897,6 @@ impl PaneGroup {
         for (index, pane) in self.panes.iter().enumerate() {
             let surface = pane.surface();
             let active = index == self.active;
-            let sandboxed = match surface {
-                PaneSurface::Terminal(terminal) => terminal.read(cx).sandbox_request().is_some(),
-                _ => false,
-            };
             let PaneText {
                 text: title,
                 directory_start,
@@ -1926,11 +1905,6 @@ impl PaneGroup {
                 .host_label
                 .as_ref()
                 .map_or_else(|| title.clone(), |host| format!("{title} on {host}"));
-            let full_title = if sandboxed {
-                format!("{named_title}\n{SANDBOXED_TAB_TOOLTIP}")
-            } else {
-                named_title.clone()
-            };
             let label = truncate_surface_title(&title);
             let (resting, hovered) = if active {
                 (Some(rail_active), None)
@@ -1994,16 +1968,13 @@ impl PaneGroup {
             };
             let chip = expose_tab(
                 chip,
-                named_title,
+                named_title.clone(),
                 TabPlace {
                     index,
                     count,
                     selected: active,
                 },
-            )
-            .when(sandboxed, |chip| {
-                chip.aria_description(SANDBOXED_TAB_TOOLTIP)
-            });
+            );
             let chip = if count == 1 && self.place.floating {
                 chip
             } else if count == 1 {
@@ -2067,7 +2038,7 @@ impl PaneGroup {
                     this.focus_handle(cx).focus(window, cx);
                     cx.stop_propagation();
                 }))
-                .delayed_tooltip(crate::ui_primitives::text_tooltip(full_title))
+                .delayed_tooltip(crate::ui_primitives::text_tooltip(named_title))
                 .child({
                     let icon = match (unified, surface) {
                         (true, PaneSurface::Terminal(terminal)) => div()
@@ -2123,12 +2094,6 @@ impl PaneGroup {
                                 ui.text_muted_color,
                             ))
                     }
-                }))
-                .children((fit.label && sandboxed).then(|| {
-                    div()
-                        .flex_none()
-                        .when(reveal_close, |marker| marker.ml(px(ROUNDED_TAB_GAP)))
-                        .child(sandbox_tab_marker(ui.text_muted_color))
                 }));
             let close_id = SharedString::from(format!("pane-{pane_id}-tab-close-{index}"));
             let close_pill = unified && chip_radius.is_none();

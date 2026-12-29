@@ -558,18 +558,12 @@ fn left_stopped(endpoint: &Path) -> String {
 }
 
 fn start_local(endpoint: &Path) -> Result<Server, CliError> {
-    let pane_endpoint = paneflow_home::pane_endpoint_for_current_home();
     let unreachable = |reason: String| {
         CliError::runtime(format!(
             "the Paneflow server on {} is not reachable: {reason}",
             endpoint.display()
         ))
     };
-    if pane_endpoint.as_deref() == Some(endpoint) {
-        return Err(unreachable(
-            "this pane's own endpoint did not answer".to_string(),
-        ));
-    }
     let home = paneflow_home::state_home().map_err(CliError::runtime)?;
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
@@ -611,12 +605,9 @@ pub(super) fn dial_stdio() -> io::Result<()> {
 }
 
 fn local_endpoint() -> Result<PathBuf, CliError> {
-    match paneflow_home::pane_endpoint_for_current_home() {
-        Some(own) => Ok(own),
-        None => paneflow_home::state_home()
-            .map(|home| paneflow_home::host_endpoint_path(&home))
-            .map_err(CliError::runtime),
-    }
+    paneflow_home::state_home()
+        .map(|home| paneflow_home::host_endpoint_path(&home))
+        .map_err(CliError::runtime)
 }
 
 fn local(start: bool) -> Result<Server, CliError> {

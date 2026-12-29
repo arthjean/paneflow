@@ -202,19 +202,4 @@ fn a_group_member_let_in_has_the_same_rights_under_its_own_name_and_no_ticket_of
             .contains(member["session"].as_str().unwrap()),
         "{listed}"
     );
-
-    let inside = bench.folder.path().join("inside");
-    std::fs::create_dir(&inside).unwrap();
-    let sandboxed = json!({"cwd": inside, "shell": "/bin/sh", "sandbox": true});
-    let pane = asked(&mut owner, "session.create", sandboxed);
-    let endpoint =
-        paneflow_home::pane_endpoint_path(&bench.home(), pane["session"].as_str().unwrap());
-    let mut opened = endpoint.as_path();
-    while opened != bench.folder.path() {
-        loosen(opened);
-        opened = opened.parent().unwrap();
-    }
-    assert!(open(&endpoint).is_ok(), "the owner reaches the pane socket");
-    let member = bench.as_the_other_account(&endpoint, "");
-    assert!(member.get("refused").is_some(), "{member}");
 }

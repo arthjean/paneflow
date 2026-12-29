@@ -150,22 +150,6 @@ fn live(host: &Host, session: &SessionId) -> bool {
 }
 
 #[test]
-fn a_pane_that_claims_an_engine_cannot_trust_a_folder() {
-    let host = Host::start();
-    let (_, screen) = host.call_from_pane(
-        &WorkspaceId::new(),
-        "engine",
-        "sandbox.trust_folder",
-        json!({"folder": "anywhere"}),
-    );
-    assert_eq!(
-        line(&screen, "call reason=").as_deref(),
-        Some("principal_refused"),
-        "{screen}"
-    );
-}
-
-#[test]
 fn a_pane_stops_a_session_of_any_workspace() {
     let host = Host::start();
     let workspace = WorkspaceId::new();

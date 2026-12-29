@@ -36,12 +36,6 @@ pub struct SessionLaunch {
     pub cols: u16,
     pub rows: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandbox: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandbox_unix_scope: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox_folder: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -360,39 +354,6 @@ pub fn list_manifest_paths(home: &Path) -> io::Result<Vec<PathBuf>> {
     manifest_paths_in(&paneflow_home::host_sessions_dir_in(home))
 }
 
-pub(crate) fn keep_folders_of_saved_sandboxed_panes(home: &Path) -> io::Result<()> {
-    for path in manifest_paths_in(&paneflow_home::saved_sessions_dir_in(home))? {
-        match read_manifest(&path) {
-            Ok(manifest) => keep_folder_of_a_sandboxed_pane(home, &manifest),
-            Err(error) => log::warn!(
-                "paneflow-host: skipping unreadable manifest {}: {error}",
-                path.display()
-            ),
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn keep_folder_of_a_sandboxed_pane(home: &Path, manifest: &SessionManifest) {
-    if !manifest.launch.sandbox {
-        return;
-    }
-    let kept = crate::sandbox::SandboxPlan::new(
-        home,
-        manifest.session.as_str(),
-        Path::new(&manifest.cwd),
-        [],
-    )
-    .staying_in(manifest.launch.sandbox_folder.clone())
-    .keep_admitted_folder();
-    if let Err(error) = kept {
-        log::warn!(
-            "paneflow-host: {} is not recorded as a sandboxed folder: {error}",
-            manifest.cwd
-        );
-    }
-}
-
 fn manifest_paths_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let entries = match std::fs::read_dir(dir) {
@@ -434,9 +395,6 @@ mod tests {
                 unset_env: Vec::new(),
                 cols: 80,
                 rows: 24,
-                sandbox: false,
-                sandbox_unix_scope: false,
-                sandbox_folder: None,
                 drawn: false,
                 host: None,
                 profile: Default::default(),
@@ -672,7 +630,6 @@ mod tests {
                     path: "/work".into(),
                     source: paneflow_program_resume::CwdSource::Spawn,
                 },
-                sandbox: None,
                 facts: Default::default(),
                 user: Default::default(),
             };

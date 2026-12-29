@@ -9,14 +9,14 @@ mod key_modes;
 mod keyboard_copy;
 mod lua;
 mod ownership;
+#[cfg(windows)]
+mod pane_restarts;
 mod pane_status;
 mod parity;
 mod prompts;
 mod read_scope;
 mod rearrange;
 mod relaunches;
-#[cfg(windows)]
-mod sandboxes;
 mod server_restart;
 mod server_wait;
 mod settings_writes;

@@ -3300,8 +3300,6 @@ mod tests {
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -6989,8 +6987,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7070,8 +7066,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7175,8 +7169,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7280,8 +7272,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7571,8 +7561,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7672,8 +7660,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7842,8 +7828,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
@@ -7939,8 +7923,6 @@ paneflow.bind('y','broken')
                 title: None,
                 appearance: None,
                 cell: None,
-                sandbox: false,
-                sandbox_unix_scope: false,
                 profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })

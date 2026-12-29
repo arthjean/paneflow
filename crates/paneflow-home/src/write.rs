@@ -190,7 +190,6 @@ fn delete_unfinished_writes_within(home: &Path, patience: Duration) {
     );
     let entries = folders
         .iter()
-        .filter(|folder| crate::sandbox_can_write(home, folder).is_ok_and(|can_write| !can_write))
         .filter_map(|folder| fs::read_dir(folder).ok())
         .flatten()
         .flatten();
@@ -235,7 +234,7 @@ fn create_temporary_beside(directory: &Path, target: &Path) -> io::Result<(PathB
     }
 }
 
-pub fn fill_temporary(
+fn fill_temporary(
     mut file: &File,
     contents: &[u8],
     existing: Option<&fs::Metadata>,
@@ -372,30 +371,6 @@ mod tests {
 
         delete_unfinished_writes_within(home.path(), Duration::MAX);
         assert_eq!(left(), 0);
-    }
-
-    #[test]
-    fn nothing_is_deleted_by_its_path_where_a_sandboxed_pane_can_write() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let place = |folder: &str| {
-            let path = home.path().join(folder).join(".a.json.12.0.tmp");
-            fs::create_dir_all(path.parent().expect("parent")).expect("folder");
-            let old = std::time::SystemTime::now() - LONGEST_WRITE * 2;
-            let file = File::create(&path).expect("file");
-            file.set_modified(old).expect("age");
-            path
-        };
-        let in_the_data_of_a_pane = place("host/session-data/s");
-        let in_a_folder_given_to_a_pane = place("shell/bash");
-        let elsewhere = place("shell/zsh");
-        let given = home.path().join("shell").join("bash");
-        crate::record_sandboxed_folder(home.path(), &given).expect("record");
-
-        delete_unfinished_writes(home.path());
-
-        assert!(in_the_data_of_a_pane.exists());
-        assert!(in_a_folder_given_to_a_pane.exists());
-        assert!(!elsewhere.exists());
     }
 
     #[test]

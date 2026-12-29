@@ -32,12 +32,13 @@ mod tests {
     #[test]
     fn only_a_current_peer_sees_the_plugin_that_offers_a_type() {
         let history = History::shipped();
-        let data = json!({"types": [{"name": "ledger", "plugin": "bookkeeping"}]});
+        let data =
+            json!({"types": [{"name": "ledger", "plugin": "bookkeeping", "sandbox": false}]});
         let layouts = Layouts::default();
         assert_eq!(
             (history.down_result(&layouts, REVISION - 1, "surface_type.list", data.clone()))["types"]
                 [0],
-            json!({"name": "ledger"})
+            json!({"name": "ledger", "sandbox": false})
         );
         assert_eq!(
             history.down_result(&layouts, REVISION, "surface_type.list", data.clone()),

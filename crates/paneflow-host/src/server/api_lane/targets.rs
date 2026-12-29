@@ -12,7 +12,7 @@ impl HostApi {
         call: &Call<'_, Caller>,
         params: Value,
     ) -> Result<Value, ApiError> {
-        let directory = self.directory(&call.principal.principal);
+        let directory = self.directory();
         let caller = |context: Option<&_>| match context {
             Some(context) => directory.caller_at(context),
             None => self.calling_place(&directory, call),
@@ -48,7 +48,7 @@ impl HostApi {
         })
     }
 
-    fn directory(&self, reader: &Principal) -> Directory {
+    fn directory(&self) -> Directory {
         let layout = self
             .host
             .worker_lane()
@@ -69,7 +69,6 @@ impl HostApi {
                 cmd: crate::control::foreground_command(summary).map(str::to_owned),
             })
             .collect();
-        let named = !self.is_sandboxed(reader);
         let clients = self
             .shared
             .roster
@@ -77,7 +76,7 @@ impl HostApi {
             .iter()
             .filter(|known| !known.is_lost())
             .map(|known| {
-                let info = known.told_description(named).unwrap_or_default();
+                let info = known.description.clone().unwrap_or_default();
                 ClientFacts {
                     id: known.client_id().to_owned(),
                     label: info.label.unwrap_or_default(),

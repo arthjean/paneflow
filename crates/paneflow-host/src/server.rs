@@ -27,8 +27,7 @@ use crate::protocol::{
     ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE,
     ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SPAWN_FAILED,
     ERR_SURFACE_GONE, ERR_SURFACE_TAKEN, HOST_PROTOCOL_VERSION, METHOD_AGENT_EVENT,
-    METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, METHOD_TRUST_FOLDER, error_envelope,
-    result_envelope,
+    METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, error_envelope, result_envelope,
 };
 use crate::runtime::RuntimeError;
 use paneflow_api::methods::host::PeerClassifyParams;
@@ -421,25 +420,16 @@ pub fn read_tailscale_key(path: &Path) -> io::Result<String> {
 
 #[cfg(windows)]
 pub fn bind_owner_only(endpoint: &Path, label: &str) -> io::Result<Listener> {
-    let sddl = private_pipe_sddl("", None).map_err(io::Error::other)?;
-    bind_with_sddl(endpoint, label, &sddl)
+    let integrity = paneflow_process::rights::integrity_of_this_process()?;
+    let user = paneflow_process::rights::user_of_this_process()?;
+    bind_with_sddl(endpoint, label, &pipe_sddl(&user, integrity))
 }
 
 #[cfg(windows)]
-pub(crate) fn private_pipe_sddl(also: &str, lowered: Option<u32>) -> Result<String, String> {
-    let integrity = paneflow_process::rights::integrity_of_this_process()
-        .map_err(|error| format!("cannot read the integrity level of this process: {error}"))?;
-    let user = crate::sandbox::current_user_sid()?;
-    Ok(pipe_sddl(&user, also, integrity, lowered))
-}
-
-#[cfg(windows)]
-fn pipe_sddl(user: &str, also: &str, integrity: u32, lowered: Option<u32>) -> String {
-    let access = format!("D:P(A;;GA;;;{user}){also}");
+fn pipe_sddl(user: &str, integrity: u32) -> String {
+    let access = format!("D:P(A;;GA;;;{user})");
     if integrity > paneflow_process::rights::ORDINARY_INTEGRITY {
         format!("{access}S:(ML;;NWNR;;;S-1-16-{integrity})")
-    } else if let Some(lowered) = lowered {
-        format!("{access}S:(ML;;NW;;;S-1-16-{lowered})")
     } else {
         access
     }
@@ -757,14 +747,6 @@ fn reject_busy(stream: Stream) {
             limit,
         );
     }
-}
-
-pub fn serve_pane_connection(
-    host: Arc<SessionHost>,
-    connection: paneflow_wire::Duplex,
-    principal: Principal,
-) {
-    api_lane::pane_front_door(host, principal).serve(connection);
 }
 
 fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
@@ -1378,15 +1360,8 @@ fn text_frame(text: &str, from: u64) -> (&str, Option<u64>) {
     }
 }
 
-fn may_read_variables(host: &SessionHost, caller: &Principal) -> bool {
-    match caller {
-        Principal::Window | Principal::Worker | Principal::External => true,
-        Principal::Pane { session, .. } => SessionId::parse(session)
-            .ok()
-            .and_then(|session| host.inspect(&session).ok())
-            .is_some_and(|summary| !summary.manifest.launch.sandbox),
-        Principal::Unverified { .. } => false,
-    }
+fn may_read_variables(caller: &Principal) -> bool {
+    !matches!(caller, Principal::Unverified { .. })
 }
 
 fn withhold_variables(record: &mut ResumeRecordRow) {
@@ -1457,11 +1432,10 @@ fn dispatch(
             let session = request.session.get_or_insert_default().clone();
             let asked = param_u64(params, "surface_id")?;
             let Some((surface, lane)) = place_to_start(host, asked, &session) else {
-                return Ok(to_value(&host.create_for(caller, request)?));
+                return Ok(to_value(&host.create(request)?));
             };
-            let started = lane.start_in_surface(surface, &session, &mut || {
-                host.create_for(caller, request.clone())
-            })?;
+            let started =
+                lane.start_in_surface(surface, &session, &mut || host.create(request.clone()))?;
             Ok(to_value(&started))
         }
         "session.inspect" => {
@@ -1478,7 +1452,7 @@ fn dispatch(
                 Some(_) => Some(param_session(params)?),
             };
             let mut records = host.resume_records(session.as_ref())?;
-            if !may_read_variables(host, caller) {
+            if !may_read_variables(caller) {
                 records.iter_mut().for_each(withhold_variables);
             }
             Ok(to_value(&ResumeRecordsResult { records }))
@@ -1502,7 +1476,7 @@ fn dispatch(
             let session = param_session(params)?;
             let generation = param_generation(params)?;
             let resume = param_resume(params, Some("resume"))?;
-            let mut restart = || host.restart_for(caller, &session, generation, resume.as_ref());
+            let mut restart = || host.restart_with(&session, generation, resume.as_ref());
             let asked = param_u64(params, "surface_id")?;
             let restarted = match place_to_start(host, asked, &session) {
                 Some((surface, lane)) => lane.start_in_surface(surface, &session, &mut restart)?,
@@ -3646,11 +3620,7 @@ pub(crate) mod tests {
             ));
         }
         assert_eq!(
-            crate::cold_text::enforce_budget(
-                home.path(),
-                crate::cold_text::COLD_TEXT_BUDGET_BYTES,
-                |_| true
-            ),
+            crate::cold_text::enforce_budget(home.path(), crate::cold_text::COLD_TEXT_BUDGET_BYTES),
             0
         );
         server.stop().unwrap();
@@ -5283,17 +5253,10 @@ pub(crate) mod tests {
     #[test]
     fn a_pipe_made_with_administrator_rights_is_closed_to_ordinary_programs() {
         let ordinary = paneflow_process::rights::ORDINARY_INTEGRITY;
+        assert_eq!(pipe_sddl("S-1-5-21-1", ordinary), "D:P(A;;GA;;;S-1-5-21-1)");
         assert_eq!(
-            pipe_sddl("S-1-5-21-1", "", ordinary, None),
-            "D:P(A;;GA;;;S-1-5-21-1)"
-        );
-        assert_eq!(
-            pipe_sddl("S-1-5-21-1", "", ordinary, Some(0x1800)),
-            "D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NW;;;S-1-16-6144)"
-        );
-        assert_eq!(
-            pipe_sddl("S-1-5-21-1", "(A;;GRGW;;;S-1-5-21-2)", 0x3000, Some(0x1800)),
-            "D:P(A;;GA;;;S-1-5-21-1)(A;;GRGW;;;S-1-5-21-2)S:(ML;;NWNR;;;S-1-16-12288)"
+            pipe_sddl("S-1-5-21-1", 0x3000),
+            "D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NWNR;;;S-1-16-12288)"
         );
     }
 
@@ -5361,7 +5324,7 @@ pub(crate) mod tests {
         };
         assert_eq!(read, 0, "GetSecurityInfo failed with {read}");
         let sddl = written(descriptor);
-        let user = crate::sandbox::current_user_sid().unwrap();
+        let user = paneflow_process::rights::user_of_this_process().unwrap();
         let mut only_the_user: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         let expected = widestring::U16CString::from_str(format!("D:(A;;GA;;;{user})")).unwrap();
         let parsed = unsafe {
@@ -5469,334 +5432,6 @@ pub(crate) mod tests {
         );
         assert_eq!(whoami_as(server.endpoint(), "app")["principal"], "window");
         assert_eq!(whoami_as(server.endpoint(), "cli")["principal"], "external");
-        server.stop().unwrap();
-    }
-
-    fn pane_control(endpoint: &Path) -> paneflow_wire::client::Control {
-        let mut hello = control_hello();
-        hello["client"]["kind"] = json!("app");
-        match paneflow_wire::client::Control::open(endpoint, &hello, WRITE_DEADLINE).unwrap() {
-            paneflow_wire::client::Opened::Welcome(control) => *control,
-            _ => panic!("the pane endpoint did not welcome a control client"),
-        }
-    }
-
-    #[test]
-    fn a_pane_endpoint_refuses_a_line_client_with_400_and_runs_nothing() {
-        let (home, host, server) = start();
-        let workspace = WorkspaceId::new();
-        let caller = host
-            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
-            .unwrap()
-            .manifest
-            .session;
-        let served = Arc::clone(&host);
-        let serve: crate::pane_endpoint::ServeConnection =
-            Arc::new(move |connection, principal| {
-                serve_pane_connection(Arc::clone(&served), connection, principal);
-            });
-        let listener = crate::pane_endpoint::PaneListener::open(
-            home.path(),
-            crate::pane_endpoint::PaneIdentity {
-                session: caller.to_string(),
-                workspace: Some(workspace.to_string()),
-            },
-            serve,
-        )
-        .unwrap();
-        let mut frame = serde_json::to_vec(&protocol::request(
-            1,
-            "session.create",
-            shell_in(&workspace),
-        ))
-        .unwrap();
-        frame.push(b'\n');
-
-        refuses_a_line_client(&line_client_answer(listener.endpoint(), &frame));
-        assert_eq!(
-            host.list(None).len(),
-            1,
-            "the old client created no session"
-        );
-
-        drop(listener);
-        host.stop(&caller, None).unwrap();
-        server.stop().unwrap();
-    }
-
-    #[test]
-    fn a_pane_endpoint_speaks_api_control_as_its_pane_whatever_the_client_claims() {
-        let (home, host, server) = start();
-        let workspace = WorkspaceId::new();
-        let caller = host
-            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
-            .unwrap()
-            .manifest
-            .session;
-        let neighbor = host
-            .create(serde_json::from_value(shell_in(&WorkspaceId::new())).unwrap())
-            .unwrap()
-            .manifest
-            .session;
-        let served = Arc::clone(&host);
-        let serve: crate::pane_endpoint::ServeConnection =
-            Arc::new(move |connection, principal| {
-                serve_pane_connection(Arc::clone(&served), connection, principal);
-            });
-        let listener = crate::pane_endpoint::PaneListener::open(
-            home.path(),
-            crate::pane_endpoint::PaneIdentity {
-                session: caller.to_string(),
-                workspace: Some(workspace.to_string()),
-            },
-            serve,
-        )
-        .unwrap();
-        let mut control = pane_control(listener.endpoint());
-
-        let whoami = control.call(METHOD_WHOAMI, json!({})).unwrap();
-        assert_eq!(whoami["payload"]["principal"], "pane", "{whoami}");
-        assert_eq!(whoami["payload"]["session"], caller.to_string(), "{whoami}");
-
-        let sent = control
-            .call(
-                "surface.send_text",
-                json!({"session": neighbor, "text": "echo pf-from-a-pane", "submit": true}),
-            )
-            .unwrap();
-        assert_eq!(sent["payload"]["sent"], true, "{sent}");
-        assert!(text_shows(&host, &neighbor, "pf-from-a-pane"));
-
-        let written = control
-            .call(
-                "pane.write",
-                json!({
-                    "source_session": caller,
-                    "session": neighbor,
-                    "text": "echo pf-old-call",
-                    "submit": true,
-                    "scope": "workspace",
-                }),
-            )
-            .unwrap();
-        assert_eq!(written["payload"]["status"], "written", "{written}");
-        assert!(text_shows(&host, &neighbor, "pf-old-call"));
-
-        let read = control
-            .call("surface.read", json!({"session": neighbor}))
-            .unwrap();
-        let text = read["payload"]["text"].as_str().expect("the pane is read");
-        assert!(!text.contains("untrusted_terminal_output"), "{read}");
-
-        drop(listener);
-        host.stop(&caller, None).unwrap();
-        host.stop(&neighbor, None).unwrap();
-        server.stop().unwrap();
-    }
-
-    #[test]
-    fn a_launch_refused_a_directory_a_live_pane_holds_leaves_that_pane_its_endpoint() {
-        let (home, host, server) = start();
-        let live = crate::SessionId::parse("0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5b").unwrap();
-        let aimed = crate::SessionId::parse("d4e3cc6a-bf33-727d-6682-21932bf2f92b").unwrap();
-        let endpoint = paneflow_home::pane_endpoint_path(home.path(), live.as_str());
-        host.share_one_pane_endpoint(endpoint.clone());
-        host.open_pane_endpoint(&live, None, 0).unwrap();
-        let not_created_by_the_launch = paneflow_home::pane_dir_in(home.path(), aimed.as_str());
-        std::fs::create_dir_all(&not_created_by_the_launch).unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        for attempt in 0..2 {
-            let mut request = shell_create_params();
-            request["cwd"] = json!(cwd.path());
-            request["session"] = json!(aimed);
-            request["sandbox"] = json!(true);
-            let refused = if attempt == 0 {
-                host.create(serde_json::from_value(request).unwrap())
-            } else {
-                host.restart(&aimed, None)
-            };
-            match refused {
-                Err(crate::HostError::SpawnFailed { reason, .. }) => assert!(
-                    reason.contains("cannot create the sandboxed pane's endpoint"),
-                    "{reason}"
-                ),
-                other => panic!("a held endpoint must refuse the launch: {other:?}"),
-            }
-            let whoami = pane_control(&endpoint)
-                .call(METHOD_WHOAMI, json!({}))
-                .unwrap();
-            assert_eq!(whoami["payload"]["session"], live.as_str(), "{whoami}");
-            assert!(not_created_by_the_launch.exists());
-        }
-        host.close_pane_endpoint(&live);
-        server.stop().unwrap();
-    }
-
-    fn sandbox_stand_in_helper(dir: &Path) -> PathBuf {
-        #[cfg(windows)]
-        let (name, script) = (
-            "paneflow-server.cmd",
-            "@echo off\r\n:next\r\nif \"%~1\"==\"--\" goto run\r\nshift\r\ngoto next\r\n:run\r\nshift\r\n%1 %2 %3 %4\r\n",
-        );
-        #[cfg(unix)]
-        let (name, script) = (
-            "paneflow-server",
-            "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
-        );
-        let helper = dir.join(name);
-        std::fs::write(&helper, script).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        helper
-    }
-
-    #[derive(Debug, Default)]
-    struct ExitNotice {
-        held: bool,
-        released: bool,
-        settled: bool,
-    }
-
-    #[derive(Default)]
-    struct HeldExitNotice {
-        state: std::sync::Mutex<ExitNotice>,
-        changed: std::sync::Condvar,
-    }
-
-    impl HeldExitNotice {
-        fn hold_the_exit_of(self: &Arc<Self>, host: &Arc<SessionHost>, session: &SessionId) {
-            let gate = Arc::clone(self);
-            let weak = Arc::downgrade(host);
-            let session = session.clone();
-            host.set_barrier(Arc::new(move |point| match point {
-                crate::host::Barrier::ManifestPersist => {
-                    let exited = weak
-                        .upgrade()
-                        .and_then(|host| host.inspect(&session).ok())
-                        .is_some_and(|summary| {
-                            matches!(summary.manifest.lifecycle, SessionLifecycle::Exited { .. })
-                        });
-                    if exited {
-                        gate.wait_for(|state| {
-                            state.held = true;
-                            state.released
-                        });
-                    }
-                }
-                crate::host::Barrier::ExitSettled => {
-                    gate.wait_for(|state| {
-                        state.settled = true;
-                        true
-                    });
-                }
-                _ => {}
-            }));
-        }
-
-        fn wait_for(&self, mut ready: impl FnMut(&mut ExitNotice) -> bool) {
-            let mut state = self.state.lock().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(60);
-            loop {
-                let done = ready(&mut state);
-                self.changed.notify_all();
-                if done {
-                    return;
-                }
-                let left = deadline.saturating_duration_since(Instant::now());
-                assert!(!left.is_zero(), "the exit notice never moved: {state:?}");
-                state = self.changed.wait_timeout(state, left).unwrap().0;
-            }
-        }
-    }
-
-    #[test]
-    fn a_late_exit_notice_leaves_a_restarted_pane_its_endpoint_and_its_sandbox() {
-        replace_a_sandboxed_pane_while_its_exit_notice_is_held(|host, request| {
-            host.restart(request.session.as_ref().unwrap(), None)
-                .unwrap();
-        });
-    }
-
-    #[test]
-    fn a_late_exit_notice_leaves_a_pane_created_again_under_its_id_its_endpoint_and_its_sandbox() {
-        replace_a_sandboxed_pane_while_its_exit_notice_is_held(|host, request| {
-            host.remove(request.session.as_ref().unwrap()).unwrap();
-            host.create(request.clone()).unwrap();
-        });
-    }
-
-    fn replace_a_sandboxed_pane_while_its_exit_notice_is_held(
-        replace: impl Fn(&SessionHost, &crate::CreateSession),
-    ) {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::write(
-            home.path().join("paneflow.json"),
-            json!({"shell_integration": false}).to_string(),
-        )
-        .unwrap();
-        let sockets = tempfile::tempdir().unwrap();
-        let endpoint = test_endpoint(sockets.path());
-        let host =
-            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
-        let server = ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
-        let tools = tempfile::tempdir().unwrap();
-        host.use_sandbox_helper(sandbox_stand_in_helper(tools.path()));
-        let session = crate::SessionId::new();
-        let mut request = shell_in(&WorkspaceId::new());
-        request["session"] = json!(session);
-        request["sandbox"] = json!(true);
-        request["cwd"] = json!(tools.path());
-        let request: crate::CreateSession = serde_json::from_value(request).unwrap();
-        host.create(request.clone()).unwrap();
-        let gate = Arc::new(HeldExitNotice::default());
-        gate.hold_the_exit_of(&host, &session);
-        host.input(&session, None, b"exit\r\n".to_vec()).unwrap();
-        gate.wait_for(|state| state.held);
-
-        replace(&host, &request);
-        gate.wait_for(|state| {
-            state.released = true;
-            state.settled
-        });
-
-        assert!(host.inspect(&session).unwrap().live);
-        assert!(
-            host.pane_endpoint_open(&session),
-            "the notice of the launch that ended closed the endpoint of the one that replaced it"
-        );
-        let pane_endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
-        let mut pane = pane_control(&pane_endpoint);
-        let created = pane
-            .call(
-                "session.create",
-                json!({
-                    "shell": request.shell,
-                    "args": request.args,
-                    "cwd": request.cwd,
-                    "sandbox": false
-                }),
-            )
-            .unwrap();
-        let child = crate::SessionId::parse(
-            created["payload"]["session"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{created}")),
-        )
-        .unwrap();
-        assert!(
-            host.inspect(&child).unwrap().manifest.launch.sandbox,
-            "{created}"
-        );
-
-        host.set_barrier(Arc::new(|_| {}));
-        host.stop(&child, None).unwrap();
-        host.stop(&session, None).unwrap();
-        assert!(
-            wait_until(Duration::from_secs(60), || !host
-                .pane_endpoint_open(&session)),
-            "the endpoint closes with the launch that holds it"
-        );
         server.stop().unwrap();
     }
 

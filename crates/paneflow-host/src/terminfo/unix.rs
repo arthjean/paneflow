@@ -164,14 +164,12 @@ impl TerminfoHome {
                 .arg("/dev/stdin"),
             "tic",
         )?;
-        let mut infocmp = Command::new("infocmp");
-        infocmp
+        let read = Command::new("infocmp")
             .arg("-A")
             .arg(&entries)
             .arg(NAME)
-            .stdout(Stdio::null());
-        paneflow_process::vet(&mut infocmp)?;
-        let read = infocmp.status()?;
+            .stdout(Stdio::null())
+            .status()?;
         if !read.success() {
             return Err(io::Error::other(
                 "infocmp could not read the installed entry",
@@ -330,16 +328,16 @@ impl TerminfoHome {
         args: &[String],
         remote_command: Option<&str>,
     ) -> io::Result<String> {
-        let mut ssh = self.ssh();
-        ssh.args(["-G", "-T"])
+        let output = self
+            .ssh()
+            .args(["-G", "-T"])
             .args(args)
             .arg("--")
             .arg(destination)
             .args(remote_command)
             .env("TERM", NAME)
-            .stdin(Stdio::null());
-        paneflow_process::vet(&mut ssh)?;
-        let output = ssh.output()?;
+            .stdin(Stdio::null())
+            .output()?;
         if !output.status.success() {
             return Err(io::Error::other(format!(
                 "ssh -G failed: {}",
@@ -359,10 +357,7 @@ impl TerminfoHome {
     }
 
     fn check_ssh(&self) -> io::Result<()> {
-        let mut ssh = Command::new("ssh");
-        ssh.arg("-V");
-        paneflow_process::vet(&mut ssh)?;
-        let version = ssh.output()?;
+        let version = Command::new("ssh").arg("-V").output()?;
         if !version.status.success() || !supports_term(&String::from_utf8_lossy(&version.stderr)) {
             return Err(io::Error::other(
                 "the SSH terminal fallback requires OpenSSH 8.7 or later",
@@ -458,7 +453,6 @@ fn sane_ssh_mode(path: &Path) -> bool {
 }
 
 fn with_source(command: &mut Command, name: &str) -> io::Result<()> {
-    paneflow_process::vet(command)?;
     let mut child = command.stdin(Stdio::piped()).spawn()?;
     let written = child
         .stdin

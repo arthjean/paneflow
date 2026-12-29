@@ -824,9 +824,7 @@ pub struct ClientScriptEventsDropped {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientScriptStopped {
     pub client_id: String,
-    #[schemars(
-        description = "Why, in one sentence; empty for a sandboxed program told about another client"
-    )]
+    #[schemars(description = "Why, in one sentence")]
     pub reason: String,
 }
 

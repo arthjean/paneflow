@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::command::{GitProfile, git};
-use crate::pointers::{place_named_in, without_line_end};
 use crate::snapshot::{IndexSnapshot, remaining};
 use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 use crate::worktree_content::path_from_bytes;
@@ -215,7 +214,6 @@ pub(crate) fn rules(
 
 pub(crate) fn checked_out_git_dir(submodule: &Path) -> Result<Option<PathBuf>, String> {
     let dot_git = submodule.join(".git");
-    crate::pointers::refuse_a_way_to_a_share(&dot_git)?;
     let Ok(metadata) = std::fs::metadata(&dot_git) else {
         return Ok(None);
     };
@@ -225,14 +223,10 @@ pub(crate) fn checked_out_git_dir(submodule: &Path) -> Result<Option<PathBuf>, S
             .trim()
             .strip_prefix("gitdir: ")
             .ok_or_else(|| format!("invalid gitfile format: {}", dot_git.display()))?;
-        place_named_in(&dot_git, submodule, target)?
+        submodule.join(target)
     } else {
         dot_git
     };
-    let shared = git_dir.join("commondir");
-    if let Some(named) = crate::pointers::read(&shared)? {
-        place_named_in(&shared, &git_dir, without_line_end(&named))?;
-    }
     if git_dir.join("HEAD").is_file() {
         Ok(Some(git_dir))
     } else if git_dir.is_dir() {
@@ -255,37 +249,10 @@ pub(crate) fn refuse_deeper_nesting(toplevel: &Path, nesting: usize) -> Result<(
     Ok(())
 }
 
-pub(crate) fn leads_out_of(toplevel: &Path, submodule: &Path) -> bool {
-    let Ok(below) = submodule.strip_prefix(toplevel) else {
-        return crate::hardening::a_sandbox_reaches(toplevel);
-    };
-    let has_a_link = below
-        .ancestors()
-        .filter(|path| !path.as_os_str().is_empty())
-        .any(|path| match toplevel.join(path).symlink_metadata() {
-            Ok(found) => found.is_symlink(),
-            Err(error) => !crate::pointers::is_absent(&error),
-        });
-    if !has_a_link || !crate::hardening::a_sandbox_reaches(toplevel) {
-        return false;
-    }
-    let (Ok(root), Ok(real)) = (
-        crate::pointers::canonical(toplevel),
-        crate::pointers::canonical(submodule),
-    ) else {
-        return true;
-    };
-    !real.starts_with(root)
-}
-
 pub(crate) fn checked_out_commit(
-    toplevel: &Path,
     submodule: &Path,
     deadline: Instant,
 ) -> Result<Option<String>, String> {
-    if leads_out_of(toplevel, submodule) {
-        return Ok(None);
-    }
     let Some(git_dir) = checked_out_git_dir(submodule)? else {
         return Ok(None);
     };
@@ -319,9 +286,6 @@ pub(crate) fn is_dirty(
 ) -> Result<bool, String> {
     refuse_deeper_nesting(toplevel, nesting)?;
     let submodule = toplevel.join(path_from_bytes(path));
-    if leads_out_of(toplevel, &submodule) {
-        return Ok(true);
-    }
     if checked_out_git_dir(&submodule)?.is_none() {
         return Ok(false);
     }

@@ -167,8 +167,8 @@ fn check(path: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
             .map_err(CliError::runtime)?
             .and_then(|chosen| Some((paneflow_home::paneflow_home()?, chosen))),
     };
-    if let Some((home, chosen)) = &chosen {
-        paneflow_home::protected_config(home, chosen).map_err(CliError::runtime)?;
+    if let Some((_, chosen)) = &chosen {
+        paneflow_home::readable_config(chosen).map_err(CliError::runtime)?;
     }
     let path = match path.or_else(|| Some(chosen.as_ref()?.1.clone())) {
         Some(path) => path,

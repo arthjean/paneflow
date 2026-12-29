@@ -155,7 +155,7 @@ pub struct ResumeRecordRow {
     pub env: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(
-        description = "True when a restart sets variables this caller may not read: a sandboxed pane, a paired device or an unidentified caller"
+        description = "True when a restart sets variables this caller may not read: a paired device or an unidentified caller"
     )]
     pub env_withheld: bool,
 }

@@ -307,7 +307,6 @@ impl Bench {
                 path: cwd.display().to_string(),
                 source: CwdSource::Spawn,
             },
-            sandbox: None,
             facts: OwnerFacts {
                 executable: Fact::Known(
                     self.tools

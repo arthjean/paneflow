@@ -118,7 +118,7 @@ Install nextest with `cargo install cargo-nextest --locked`. CI runs clippy and
 the full test suite on the whole workspace, so you do not need to run them
 locally. Some changes need more: a dependency
 change needs `cargo deny check`, a workflow change needs
-`scripts/check-workflows.sh`, and the sandbox has its own suites. The
+`scripts/check-workflows.sh`, and the caller identity has its own suite. The
 [gates section of AGENTS.md](AGENTS.md#gates-you-must-not-skip) lists each one
 and when it applies.
 

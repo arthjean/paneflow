@@ -20,7 +20,6 @@ impl SurfaceDriver for Document {
             title: "Document".into(),
             description: "Shows a file.".into(),
             process: false,
-            sandbox: false,
             features: Vec::new(),
             variants: vec![SurfaceVariant {
                 name: "markdown".into(),

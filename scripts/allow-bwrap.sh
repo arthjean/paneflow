@@ -12,8 +12,8 @@ if [ "$restricted" = 1 ]; then
   sudo apparmor_parser --replace "$PROFILE"
 fi
 
-if ! refusal="$(bwrap --die-with-parent --unshare-user --unshare-pid --unshare-cgroup --bind / / --proc /proc -- true 2>&1)"; then
-  echo "::error::bwrap cannot create the sandbox of a pane, so every test of a sandboxed pane would fail: ${refusal//$'\n'/ }"
+if ! refusal="$(bwrap --unshare-user --dev-bind / / --tmpfs /mnt -- true 2>&1)"; then
+  echo "::error::bwrap cannot create a user namespace, so the test of a full disk would fail: ${refusal//$'\n'/ }"
   exit 1
 fi
-echo "bwrap creates the sandbox of a pane (apparmor_restrict_unprivileged_userns=$restricted)"
+echo "bwrap can create user namespaces (apparmor_restrict_unprivileged_userns=$restricted)"

@@ -72,7 +72,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
-    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
@@ -102,7 +101,6 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 paneflow-process = { workspace = true, features = ["test-support"] }
-paneflow-git = { workspace = true, features = ["test-support"] }
 windows-sys = { version = "0.59", features = [
     "Wdk_System_SystemInformation",
     "Win32_System_Diagnostics_ToolHelp",

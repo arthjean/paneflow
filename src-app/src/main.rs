@@ -65,7 +65,6 @@ mod probe_log;
 #[cfg(test)]
 mod redraw_guard;
 mod runtime_paths;
-mod sandbox_panes;
 #[cfg(all(test, target_os = "linux"))]
 mod scene_export;
 #[cfg(debug_assertions)]
@@ -274,7 +273,6 @@ struct PaneFlowApp {
     agent_settings_dialog: Option<crate::agent_launcher::TerminalAgent>,
     agent_profile_menu: Option<crate::settings::tabs::agents::AgentProfileMenu>,
     worktree_snapshot_delete_armed: Option<String>,
-    folder_trust_armed: Option<std::path::PathBuf>,
     private_reveals: crate::settings::private_text::Reveals,
     agent_account_adding: Option<crate::agent_launcher::TerminalAgent>,
     agent_sign_in: Option<crate::settings::tabs::agents::AgentSignIn>,
@@ -433,6 +431,5 @@ struct PaneFlowApp {
 }
 
 fn main() {
-    paneflow_git::search_path::vet_every_launch();
     run();
 }

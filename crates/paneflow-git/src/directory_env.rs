@@ -121,7 +121,7 @@ fn search_each(
 }
 
 fn real_path(named: &Path) -> Option<PathBuf> {
-    crate::pointers::canonical(named)
+    std::fs::canonicalize(named)
         .map(crate::repo::strip_verbatim_prefix)
         .ok()
 }

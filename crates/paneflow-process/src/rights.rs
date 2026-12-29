@@ -73,6 +73,11 @@ pub fn integrity_of_this_process() -> io::Result<u32> {
     integrity(&own_token(TOKEN_QUERY)?)
 }
 
+pub fn user_of_this_process() -> io::Result<String> {
+    let user = information(&own_token(TOKEN_QUERY)?, TokenUser)?;
+    rendered(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid })
+}
+
 pub fn integrity_of_process(pid: u32) -> io::Result<u32> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {

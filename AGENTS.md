@@ -41,10 +41,9 @@ Install nextest with `cargo install cargo-nextest --locked` if needed. If
 | CI scripts change | `bash scripts/test-ci-scripts.sh` on Linux or macOS. On Windows it takes minutes: leave it to CI |
 | Build inputs or CI path filters change | `bash scripts/check-ci-filter-coverage.sh` |
 | `.github/` changes | `bash scripts/check-workflows.sh` and `uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github` (set `GH_TOKEN` for online audits) |
-| `crates/paneflow-host/src/sandbox.rs` or its `sandbox/` directory changes | `bash scripts/sandbox-matrix.sh` |
-| `crates/paneflow-peer/` or `crates/paneflow-host/src/peer.rs` changes | `bash scripts/sandbox-matrix.sh --suite identity` |
+| `crates/paneflow-peer/` or `crates/paneflow-host/src/peer.rs` changes | `bash scripts/identity-matrix.sh` |
 
-Both sandbox runs need Linux, `/dev/kvm`, and Podman.
+The identity run needs Linux, `/dev/kvm`, and Podman.
 Commit any required `Cargo.lock` update. CI commands that resolve the lockfile
 use `--locked` or `--frozen`.
 

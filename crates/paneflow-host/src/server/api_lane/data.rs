@@ -689,7 +689,6 @@ impl HostData {
         let streams = match &self.origin {
             Origin::Local | Origin::OtherAccount(_) => self.host.streaming_connections(),
             Origin::Remote(_) => self.host.network_streams(),
-            Origin::Pane(_) => return Ok(None),
         };
         super::super::streaming_slot(streams)
             .map(Some)

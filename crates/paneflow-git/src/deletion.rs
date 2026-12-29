@@ -10,7 +10,7 @@ use paneflow_home::{
     held::{Folder, InUse, KnownFiles, is_unknown},
 };
 
-use crate::{pointers, private_config::printed};
+use crate::pointers;
 
 const SET_ASIDE: &str = ".paneflow-removed-";
 const REMOVED: &str = "worktree";
@@ -27,10 +27,6 @@ const ATTEMPTS: usize = 6;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
 
 const NAMES_TO_TRY: usize = 1000;
-
-pub(crate) fn delete_folder(folder: &Path) -> io::Result<()> {
-    Folder::delete_whole_at(folder)
-}
 
 fn retried(act: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     crate::worktree::retry_while_held(ATTEMPTS, RETRY_DELAY, act)
@@ -108,6 +104,18 @@ impl GitDirectory {
             )
         })
     }
+}
+
+fn printed(path: &Path) -> Vec<u8> {
+    let mut text = path.as_os_str().as_encoded_bytes().to_vec();
+    if cfg!(windows) {
+        for byte in &mut text {
+            if *byte == b'\\' {
+                *byte = b'/';
+            }
+        }
+    }
+    text
 }
 
 #[derive(Debug)]
@@ -228,15 +236,15 @@ impl SetAside {
     }
 
     pub(crate) fn is_reached_by(&self, path: &Path) -> bool {
-        let folder_at = |path: &Path| pointers::look(path, FolderIdentity::of).ok();
+        let folder_at = |path: &Path| FolderIdentity::of(path).ok();
         let is_one_of_its_folders = folder_at(path).is_some_and(|found| {
             [self.path(), self.checkout_path()]
                 .iter()
                 .any(|own| folder_at(own) == Some(found))
         });
         is_one_of_its_folders
-            || pointers::canonical(&self.path()).is_ok_and(|private| {
-                pointers::canonical(path).is_ok_and(|real| real.starts_with(private))
+            || std::fs::canonicalize(self.path()).is_ok_and(|private| {
+                std::fs::canonicalize(path).is_ok_and(|real| real.starts_with(private))
             })
     }
 
@@ -273,13 +281,13 @@ impl SetAside {
             })
             .map_err(Kept::Whole)?;
         #[cfg(test)]
-        crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheGitDirectoryGoes);
+        crate::moments::reach(crate::moments::Moment::BeforeTheGitDirectoryGoes);
         if let Some(git_dir) = git_dir {
             git_dir.delete(files).map_err(Kept::InPart)?;
         }
         self.forget_the_git_directory().map_err(Kept::InPart)?;
         #[cfg(test)]
-        crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheFilesGo);
+        crate::moments::reach(crate::moments::Moment::BeforeTheFilesGo);
         retried(|| self.delete(files)).map_err(Kept::InPart)
     }
 
@@ -425,55 +433,5 @@ impl From<String> for NotRemoved {
             may_pass: false,
             is_gone: false,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_goes_whole_and_what_its_links_lead_to_stays() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
-        let folder = real.join("folder");
-        let outside = real.join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("kept"), "").unwrap();
-        for number in 0..2000 {
-            let inside = folder.join(format!("{}", number % 7));
-            std::fs::create_dir_all(&inside).unwrap();
-            std::fs::write(inside.join(format!("a-file-{number}")), "").unwrap();
-        }
-        let read_only = folder.join("read-only");
-        std::fs::write(&read_only, "").unwrap();
-        let mut permissions = read_only.metadata().unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&read_only, permissions).unwrap();
-        let target = crate::repo::strip_verbatim_prefix(outside.clone());
-        paneflow_home::links::link_directory(&target, &folder.join("0/link")).unwrap();
-
-        delete_folder(&folder).unwrap();
-
-        assert!(!folder.exists());
-        assert!(outside.join("kept").exists());
-        delete_folder(&folder).unwrap();
-    }
-
-    #[test]
-    fn a_folder_reached_through_a_link_is_not_deleted() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
-        let outside = real.join("outside");
-        std::fs::create_dir_all(outside.join("named")).unwrap();
-        let target = crate::repo::strip_verbatim_prefix(outside.clone());
-        paneflow_home::links::link_directory(&target, &real.join("link")).unwrap();
-
-        for folder in [real.join("link"), real.join("link/named")] {
-            let error = delete_folder(&folder).unwrap_err().to_string();
-            assert!(error.contains("leads to another folder"), "{error}");
-        }
-
-        assert!(outside.join("named").exists());
     }
 }

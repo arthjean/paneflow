@@ -24,7 +24,6 @@ use serde_json::{Map, Value};
 
 use super::availability::{not_back_yet, not_running, unavailable};
 use super::{Facts, Registered, SurfaceCaller, SurfaceOrigin};
-use crate::authority::Authority;
 use crate::registry::{Call, ServeError};
 use crate::server::{Worker, to_value};
 use crate::structural::{
@@ -98,7 +97,6 @@ pub(crate) fn list(worker: &Arc<Worker>, _: Call<'_, NoParams>) -> Result<Value,
 fn defined(
     worker: &Worker,
     params: CreateParams,
-    authority: &Authority,
 ) -> Result<(Arc<Registered>, SurfaceDefinition), ServeError> {
     let asked = params.variant.trim();
     let (type_name, short) = match asked.split_once('.') {
@@ -114,16 +112,12 @@ fn defined(
         .iter()
         .find(|variant| short.is_none_or(|short| variant.name == short))
         .ok_or_else(unknown)?;
-    if !known.described.sandbox {
-        authority.refuse_in_sandbox(&format!("a surface of type {type_name}"))?;
-    }
     let options = params.options.unwrap_or_default();
     check(variant.options_schema.as_ref(), &options, "options")?;
     let mut definition = known.driver.define(variant, options)?;
     if let Some(label) = params.label.as_deref().and_then(sanitize_pane_name) {
         definition.custom_name = Some(label);
     }
-    let definition = worker.confined(authority, definition)?;
     Ok((known, definition))
 }
 
@@ -357,15 +351,12 @@ pub(crate) fn create(
     mut call: Call<'_, CreateParams>,
 ) -> Result<Value, ServeError> {
     let state = worker.layout.current_state();
-    if call.params.host.is_some() {
-        call.authority.refuse_in_sandbox("a surface on a host")?;
-    }
     let destination = Destination::of(&state, &call.params)?;
     if let Some(host) = call.params.host.take() {
         return create_there(worker, &host, call.params, (&state, &destination));
     }
     let caller = caller(worker, &call);
-    let (known, definition) = defined(worker, call.params, call.authority)?;
+    let (known, definition) = defined(worker, call.params)?;
     create_local(
         worker,
         &state,
@@ -389,11 +380,7 @@ fn create_local(
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = None;
     if known.described.process {
-        let account_cwd = definition.is_terminal()
-            && definition
-                .env
-                .as_ref()
-                .is_none_or(|env| !env.contains_key(paneflow_config::schema::SANDBOX_REQUEST_ENV));
+        let account_cwd = definition.is_terminal();
         let asked_cwd = definition.cwd.as_deref();
         let explicit = match asked_cwd {
             Some(cwd) if account_cwd && cwd.trim().is_empty() => None,
@@ -719,8 +706,6 @@ pub(crate) fn actions(
 ) -> Result<Value, ServeError> {
     let id = call.params.surface_id;
     if let Some(remote) = remote_surface(worker, id) {
-        call.authority
-            .refuse_in_sandbox("actions of a surface on a host")?;
         let client = worker.client_of(call.connection);
         return ask_remote_surface(
             worker,
@@ -837,8 +822,6 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
     let caller = caller(worker, &call);
     let params = call.params;
     if let Some(remote) = remote_surface(worker, params.surface_id) {
-        call.authority
-            .refuse_in_sandbox("calling a surface on a host")?;
         return ask_remote_surface(
             worker,
             params.surface_id,
@@ -854,12 +837,6 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
         );
     }
     let asked = asked(worker, &params)?;
-    if !asked.known.driver.answers_a_sandboxed_pane() {
-        call.authority.refuse_in_sandbox(&format!(
-            "the method {} of a surface of type {}",
-            params.method, asked.shown.facts.type_name
-        ))?;
-    }
     let takes_drop = params.method == "drop" && !asked.shown.facts.drop.is_empty();
     let offers_drag = params.method == "drag" && !asked.shown.facts.drag.is_empty();
     if takes_drop {

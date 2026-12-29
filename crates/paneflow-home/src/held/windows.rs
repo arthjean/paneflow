@@ -38,6 +38,8 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::Kernel::OBJ_DONT_REPARSE;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_SYMLINK;
 
+use crate::places::{are_the_same_name, file_id_of};
+
 use super::{
     FileState, Held, Names, Room, Use, Walk, failed, failed_with, is_in_use, joined, refused,
 };
@@ -184,8 +186,7 @@ impl Folder {
             path: path.to_path_buf(),
         };
         let found = opened.final_path()?;
-        let is_the_one_asked_for =
-            crate::is_spelled_inside(path, &found) && crate::is_spelled_inside(&found, path);
+        let is_the_one_asked_for = are_the_same_name(path, &found);
         let is_real = is_the_one_asked_for && is_a_real_folder(&opened.handle, path)?;
         Ok(is_real.then_some(opened))
     }
@@ -439,10 +440,6 @@ impl Folder {
         Ok(handle)
     }
 
-    pub fn file_never_moved(&self, name: &OsStr) -> io::Result<File> {
-        self.regular_file(name, FILE_READ_DATA, SHARED_BUT_NEVER_MOVED)
-    }
-
     pub fn to_read(&self, name: &OsStr) -> io::Result<File> {
         self.whatever_is_at(name, FILE_READ_DATA, SHARED_WITH_ALL)
     }
@@ -485,15 +482,6 @@ impl Folder {
             path: joined(&self.path, name),
             can_be_moved: share & FILE_SHARE_DELETE != 0,
         })
-    }
-
-    pub fn new_file_like(
-        &self,
-        name: &OsStr,
-        contents: &[u8],
-        _existing: &Metadata,
-    ) -> io::Result<NewFile> {
-        self.new_file(name, contents)
     }
 
     pub fn new_private_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
@@ -586,10 +574,6 @@ impl Folder {
 
     pub(super) fn delete_emptied(&self, folder: &Self) -> io::Result<()> {
         delete(&folder.handle, &folder.path)
-    }
-
-    pub(super) fn delete_opened_whole(&self, folder: Self) -> io::Result<()> {
-        self.delete_opened_in(folder, &mut Walk::to_delete())
     }
 
     pub(super) fn delete_opened_in(&self, folder: Self, walk: &mut Walk) -> io::Result<()> {
@@ -959,15 +943,14 @@ fn state_of(handle: &File, path: &Path) -> io::Result<FileState> {
     let tag: FILE_ATTRIBUTE_TAG_INFO = told_by(handle, path, FileAttributeTagInfo)?;
     let times: FILE_BASIC_INFO = told_by(handle, path, FileBasicInfo)?;
     let sizes: FILE_STANDARD_INFO = told_by(handle, path, FileStandardInfo)?;
-    let identity =
-        crate::places::identity_of_opened(handle).map_err(|error| failed(path, &error))?;
+    let file = file_id_of(handle).map_err(|error| failed(path, &error))?;
     let is_the_only_name = sizes.NumberOfLinks == 1;
     Ok(FileState {
         kind: tag.ReparseTag.into(),
         size: sizes.EndOfFile.cast_unsigned(),
         written: times.LastWriteTime.into(),
         changed: is_the_only_name.then_some(times.ChangeTime.into()),
-        file: identity.file,
+        file,
     })
 }
 

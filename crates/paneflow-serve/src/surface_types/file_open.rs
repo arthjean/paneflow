@@ -22,8 +22,6 @@ use crate::server::{Worker, to_value};
 use crate::structural::{anchor_slot, apply};
 
 pub(crate) fn open(worker: &Arc<Worker>, call: Call<'_, OpenParams>) -> Result<Value, ServeError> {
-    call.authority
-        .refuse_in_sandbox("opening a file in a surface")?;
     let caller = methods::caller(worker, &call);
     let connection = caller
         .as_ref()

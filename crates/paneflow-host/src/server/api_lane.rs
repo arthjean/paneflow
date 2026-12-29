@@ -59,9 +59,9 @@ use super::{
     ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE, ERR_SESSION_NOT_FOUND,
     ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SURFACE_GONE, ERR_SURFACE_TAKEN,
     METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT,
-    METHOD_TRUST_FOLDER, METHOD_WHOAMI, Placed, SessionHost, agent_event_envelope, answer_request,
-    authorize_request, classify_for, classify_read, classify_read_known_as, error_to_envelope,
-    handshake, refuse_window_params_from_outside, result_envelope, resume_attempt,
+    METHOD_WHOAMI, Placed, SessionHost, agent_event_envelope, answer_request, authorize_request,
+    classify_for, classify_read, classify_read_known_as, error_to_envelope, handshake,
+    refuse_window_params_from_outside, result_envelope, resume_attempt,
     resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
 };
 use crate::host::WriteTarget;
@@ -511,7 +511,7 @@ impl ControlShared {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove_workspace(closed);
-                shared.places_changed(&client, None);
+                shared.places_changed(&client);
             }
             alive.load(Ordering::Acquire)
         })
@@ -623,17 +623,12 @@ impl ControlShared {
                     .workspace_id
                     .is_none_or(|workspace| client.is_attached_to(workspace))
             })
-            .map(|client| reader.describe(&client, performable))
+            .map(|client| reader.describe(&client))
             .collect();
         Ok(serde_json::json!(ClientList { clients }))
     }
 
-    fn inspect_client(
-        &self,
-        payload: Value,
-        performable: &[&str],
-        reader: &ListReader<'_>,
-    ) -> Result<Value, ApiError> {
+    fn inspect_client(&self, payload: Value, reader: &ListReader<'_>) -> Result<Value, ApiError> {
         let asked: InspectClientParams = serde_json::from_value(payload).map_err(|error| {
             ApiError::new(
                 ErrorCode::BadRequest,
@@ -647,7 +642,7 @@ impl ControlShared {
             )
         })?;
         Ok(serde_json::json!(InspectedClient {
-            client: reader.describe(&known, performable),
+            client: reader.describe(&known),
             actions: known.declared(),
         }))
     }
@@ -659,11 +654,7 @@ impl ControlShared {
             .iter()
             .filter_map(|known| {
                 let own = known.client_id() == reader.client_id;
-                known.in_workspace(
-                    workspace,
-                    own || reader.reads_details,
-                    own || !reader.sandboxed,
-                )
+                known.in_workspace(workspace, own || reader.reads_details)
             })
             .collect();
         clients.sort_by_key(|(order, _)| *order);
@@ -705,9 +696,8 @@ impl ControlShared {
         let wait = self.perform_waits.wait(asked.timeout_ms);
         #[cfg(debug_assertions)]
         replay_fits(&asked, wait)?;
-        let target = self.reader_of(&asked.client_id);
         let own = asked.client_id == requester.client_id;
-        let told = requester.told(own || target.reads_details, own || !target.sandboxed);
+        let told = requester.told(own || self.reads_details(&asked.client_id));
         let (client_id, action) = (asked.client_id, asked.action);
         let (origin, args) = (asked.origin.unwrap_or_default(), asked.args);
         let answered = self.ask_client(
@@ -852,7 +842,7 @@ impl ControlShared {
 
     fn leave_attachments(&self, client_id: &str) {
         self.attachments().remove(client_id);
-        self.places_changed(client_id, None);
+        self.places_changed(client_id);
     }
 
     fn client_ended(&self, client_id: &str) {
@@ -881,7 +871,6 @@ struct ListReader<'a> {
     client_id: &'a str,
     lists_every_client: bool,
     reads_details: bool,
-    sandboxed: bool,
 }
 
 impl ListReader<'_> {
@@ -889,10 +878,8 @@ impl ListReader<'_> {
         performable.iter().any(|action| client.performs(action))
     }
 
-    fn describe(&self, client: &roster::Known, performable: &[&str]) -> ListedClient {
-        let own = client.client_id() == self.client_id;
-        let named = own || !self.sandboxed || self.may_ask(client, performable);
-        client.listed(own || self.reads_details, named)
+    fn describe(&self, client: &roster::Known) -> ListedClient {
+        client.listed(self.reads_details || client.client_id() == self.client_id)
     }
 }
 
@@ -905,7 +892,7 @@ pub(super) struct HostApi {
     aliases: Mutex<HashMap<String, Arc<Mutex<ConnectionAliases>>>>,
 }
 
-pub(super) fn front_door(host: Arc<SessionHost>, shutdown: Arc<AtomicBool>) -> FrontDoor {
+pub(crate) fn front_door(host: Arc<SessionHost>, shutdown: Arc<AtomicBool>) -> FrontDoor {
     local_front_door(host, shutdown, Origin::Local)
 }
 
@@ -928,17 +915,6 @@ fn local_front_door(
         host,
         origin,
         shutdown,
-        aliases: Mutex::new(HashMap::new()),
-        me: std::sync::OnceLock::new(),
-    })
-}
-
-pub(super) fn pane_front_door(host: Arc<SessionHost>, pane: Principal) -> FrontDoor {
-    door(HostApi {
-        shared: host.control_shared(),
-        host,
-        origin: Origin::Pane(pane),
-        shutdown: Arc::new(AtomicBool::new(false)),
         aliases: Mutex::new(HashMap::new()),
         me: std::sync::OnceLock::new(),
     })
@@ -2627,7 +2603,7 @@ impl HostApi {
             }
             detached
         };
-        self.shared.places_changed(client_id, None);
+        self.shared.places_changed(client_id);
         self.leave_workspace(client_id, asked.workspace_id);
         Ok(serde_json::json!({"detached": detached}))
     }
@@ -2691,8 +2667,7 @@ impl HostApi {
                 })));
             }
         }
-        self.shared
-            .places_changed(call.client_id, Some(self.reader(&call.principal.principal)));
+        self.shared.places_changed(call.client_id);
         Ok(attachment
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2908,13 +2883,7 @@ impl Service for HostApi {
         let Placed {
             principal,
             undecided,
-        } = match &self.origin {
-            Origin::Pane(pane) => Placed {
-                principal: pane.clone(),
-                undecided: false,
-            },
-            _ => classify_read(&self.host, &read, &ClientHello::control(claim), started),
-        };
+        } = classify_read(&self.host, &read, &ClientHello::control(claim), started);
         Caller {
             doubt: matches!(principal, Principal::Unverified { .. }).then(|| Doubt {
                 claim,
@@ -2925,10 +2894,7 @@ impl Service for HostApi {
             principal,
             _control: cfg!(test).then(|| Arc::new(peer.clone())),
             client: name,
-            identity: Some(super::identity::local(
-                read.identity(),
-                matches!(self.origin, Origin::Pane(_)),
-            )),
+            identity: Some(super::identity::local(read.identity())),
             present,
             peer: match read {
                 PeerRead::Identified(identity) => Some(Arc::new(identity)),
@@ -2984,11 +2950,11 @@ impl Service for HostApi {
     fn client_connected(
         &self,
         client_id: &str,
-        caller: &Arc<Caller>,
+        _caller: &Arc<Caller>,
         card: &paneflow_wire::ClientCard,
     ) {
-        let reader = self.reader(&caller.without_doubt(&self.host).principal);
-        self.shared.client_joined(client_id, card, reader);
+        self.shared
+            .client_joined(client_id, card, self.origin.is_local());
     }
 
     fn client_dropped(&self, client_id: &str) {
@@ -3082,14 +3048,6 @@ const REFUSED_FROM_A_SCRIPT: &[&str] = &[
 ];
 
 impl HostApi {
-    fn reader(&self, principal: &Principal) -> roster::Reader {
-        let sandboxed = self.is_sandboxed(principal);
-        roster::Reader {
-            reads_details: self.origin.is_local() && !sandboxed,
-            sandboxed,
-        }
-    }
-
     fn known_client(&self, client_id: &str, method: &str) -> Result<(), ApiError> {
         if self.shared.roster.get(client_id).is_some() {
             return Ok(());
@@ -3168,20 +3126,8 @@ impl HostApi {
         })
     }
 
-    fn is_sandboxed(&self, principal: &Principal) -> bool {
-        match principal {
-            Principal::Pane { session, .. } => {
-                matches!(self.origin, Origin::Pane(_))
-                    || !self
-                        .host
-                        .is_a_pane_without_a_sandbox(std::ffi::OsStr::new(session))
-            }
-            _ => false,
-        }
-    }
-
     fn stop(&self, caller: &Caller, params: Value) -> Result<Value, ApiError> {
-        if !self.origin.is_local() || self.is_sandboxed(&caller.principal) {
+        if !self.origin.is_local() {
             return Err(local_control_required(SERVER_STOP));
         }
         let asked: ServerStopParams = serde_json::from_value(params)
@@ -3427,21 +3373,6 @@ impl HostApi {
             }
             return Ok(serde_json::json!({"sent": count != 0}));
         }
-        if method == METHOD_TRUST_FOLDER {
-            if !self.origin.is_local() || *principal != Principal::Window {
-                return Err(ApiError::new(
-                    ErrorCode::Refused,
-                    "Only the Paneflow window on this computer can trust a folder.",
-                ));
-            }
-            let asked: paneflow_api::methods::session::TrustFolderParams =
-                serde_json::from_value(params)
-                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a folder."))?;
-            host.trust_folder(std::path::Path::new(&asked.folder))
-                .map_err(|error| api_error(&error_to_envelope(&id, error.into())))?;
-            log::info!("paneflow-host: the user trusts {} again", asked.folder);
-            return Ok(serde_json::json!({"trusted": true}));
-        }
         if method == SERVER_STOP {
             return self.stop(call.principal, params);
         }
@@ -3557,10 +3488,7 @@ impl HostApi {
             return Ok(serde_json::json!(opened));
         }
         if method == "server.plugin_restart" {
-            if !self.origin.is_local()
-                || self.is_sandboxed(principal)
-                || matches!(principal, Principal::Unverified { .. })
-            {
+            if !self.origin.is_local() || matches!(principal, Principal::Unverified { .. }) {
                 return Err(ApiError::new(
                     ErrorCode::Refused,
                     "A plugin can only be restarted from the local server.",
@@ -3703,20 +3631,18 @@ impl HostApi {
         ) {
             let performable = performable_actions(host, principal);
             let current = call.revision >= server_surfaces::REVISION;
-            let sandboxed = self.is_sandboxed(principal);
             let reader = ListReader {
                 client_id: call.client_id,
                 lists_every_client: current,
                 reads_details: if current {
-                    self.origin.is_local() && !sandboxed
+                    self.origin.is_local()
                 } else {
                     local_owner
                 },
-                sandboxed,
             };
             return match method {
                 METHOD_CLIENT_LIST => self.shared.list_clients(params, &performable, &reader),
-                "client.inspect" => self.shared.inspect_client(params, &performable, &reader),
+                "client.inspect" => self.shared.inspect_client(params, &reader),
                 _ => {
                     let asked: WorkspaceClientsParams = serde_json::from_value(params)
                         .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
@@ -4113,7 +4039,6 @@ mod tests {
         assert!(checked >= 4 * 2, "{checked}");
         for opened in host.list(None) {
             assert_eq!(opened.manifest.cwd, cwd.path().display().to_string());
-            assert!(!opened.manifest.launch.sandbox);
         }
         let _ = host.request_shutdown(true);
     }
@@ -4182,8 +4107,8 @@ mod tests {
     fn a_kept_variable_is_read_by_local_callers_and_withheld_from_the_others() {
         const VALUE: &str = "hunter2";
         let kept = crate::host::resume_restart_tests::Pane::that_keeps_a_variable("TOKEN", VALUE);
-        let pane = |sandboxed| Principal::Pane {
-            session: kept.beside_a_pane(sandboxed).to_string(),
+        let pane = Principal::Pane {
+            session: kept.beside_a_pane().to_string(),
             workspace: None,
         };
         let read = |origin: Origin, principal: Principal| {
@@ -4194,12 +4119,10 @@ mod tests {
                 serde_json::json!({"session": kept.session}),
             )
         };
-        let open = pane(false);
         for (origin, principal) in [
             (Origin::Local, Principal::Window),
             (Origin::Local, Principal::External),
-            (Origin::Local, open.clone()),
-            (Origin::Pane(open.clone()), open),
+            (Origin::Local, pane),
         ] {
             let listed = read(origin, principal.clone()).unwrap();
             let row = &listed["records"][0];
@@ -4211,11 +4134,8 @@ mod tests {
             );
             assert!(row.get("env_withheld").is_none(), "{principal:?}");
         }
-        let fenced = pane(true);
         let paired = || Origin::Remote(super::super::RemoteAccess::authenticated("tablet".into()));
         for (origin, principal) in [
-            (Origin::Local, fenced.clone()),
-            (Origin::Pane(fenced.clone()), fenced),
             (paired(), Principal::External),
             (paired(), Principal::Window),
         ] {
@@ -4476,9 +4396,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sandboxed_pane_sees_that_a_client_is_there_but_not_who_it_is() {
+    fn a_paired_device_sees_that_a_client_is_there_but_not_the_program_behind_it() {
         let listing = Listing::start();
-        let pane = || table_principal("pane").expect("a pane principal");
         let list = |origin, principal| {
             let caller = Caller {
                 principal,
@@ -4506,20 +4425,17 @@ mod tests {
         let local = list(Origin::Local, Principal::External);
         assert_eq!(listed_ids(&local), everyone);
         assert_eq!(local["clients"][2]["identity"]["pid"], std::process::id());
-        let sandboxed = list(Origin::Pane(pane()), pane());
-        assert_eq!(listed_ids(&sandboxed), everyone);
-        for client in sandboxed["clients"].as_array().unwrap() {
-            assert!(client.get("pid").is_none(), "{sandboxed}");
+        let paired = super::super::RemoteAccess::authenticated("tablet".into());
+        let remote = list(Origin::Remote(paired), Principal::External);
+        assert_eq!(listed_ids(&remote), everyone);
+        for client in remote["clients"].as_array().unwrap() {
+            assert!(client.get("pid").is_none(), "{remote}");
             assert_eq!(
                 client["identity"].as_object().unwrap().len(),
                 2,
-                "only the kind and the transport: {sandboxed}"
+                "only the kind and the transport: {remote}"
             );
         }
-        assert!(
-            sandboxed["clients"][2]["info"].get("name").is_none(),
-            "{sandboxed}"
-        );
     }
 
     #[test]
@@ -4595,38 +4511,31 @@ mod tests {
     }
 
     #[test]
-    fn a_sandboxed_pane_and_a_remote_caller_never_stop_the_server() {
+    fn a_remote_caller_never_stops_the_server() {
         let listing = Listing::start();
-        let pane = || table_principal("pane").expect("a pane principal");
         let remote = super::super::RemoteAccess::authenticated("device-b".into());
-        for (origin, principal) in [
-            (Origin::Pane(pane()), pane()),
-            (Origin::Local, pane()),
-            (Origin::Remote(remote), Principal::External),
-        ] {
-            let caller = Caller {
-                principal,
-                client: "stopper".to_string(),
-                peer: None,
-                identity: None,
-                present: None,
-                _control: None,
-                doubt: None,
-                since: Instant::now(),
-            };
-            let answer = listing_api(&listing.host, origin).call(Call {
-                client_id: "stopper",
-                principal: &caller,
-                method: SERVER_STOP,
-                payload: serde_json::json!({}),
-                revision: server_surfaces::REVISION,
-                ordered_after: None,
-                forwarded: None,
-            });
-            let error = answer.expect_err("only the local endpoint stops the server");
-            assert_eq!(error.code, ErrorCode::Refused);
-            assert!(error.message.contains("Local control"), "{}", error.message);
-        }
+        let caller = Caller {
+            principal: Principal::External,
+            client: "stopper".to_string(),
+            peer: None,
+            identity: None,
+            present: None,
+            _control: None,
+            doubt: None,
+            since: Instant::now(),
+        };
+        let answer = listing_api(&listing.host, Origin::Remote(remote)).call(Call {
+            client_id: "stopper",
+            principal: &caller,
+            method: SERVER_STOP,
+            payload: serde_json::json!({}),
+            revision: server_surfaces::REVISION,
+            ordered_after: None,
+            forwarded: None,
+        });
+        let error = answer.expect_err("only the local endpoint stops the server");
+        assert_eq!(error.code, ErrorCode::Refused);
+        assert!(error.message.contains("Local control"), "{}", error.message);
         assert!(!listing.host.is_shutting_down());
     }
 
@@ -4638,7 +4547,6 @@ mod tests {
         let silent = listing.silent.client_id().to_string();
         assert_eq!(listing.sees(Origin::Local, Principal::Window), both);
         assert_eq!(listing.sees(Origin::Local, Principal::External), both);
-        assert_eq!(listing.sees(Origin::Pane(pane()), pane()), both);
         for principal in [Principal::Window, Principal::External, pane()] {
             assert!(
                 !listing
@@ -4659,7 +4567,6 @@ mod tests {
         }
         let active_remote = super::super::RemoteAccess::authenticated("device-b".into());
         for (origin, principal) in [
-            (Origin::Pane(pane()), pane()),
             (Origin::Local, pane()),
             (Origin::Remote(active_remote), Principal::External),
         ] {

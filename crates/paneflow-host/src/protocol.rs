@@ -25,7 +25,6 @@ pub const DATA_CHUNK_RAW_BYTES: usize = 32 * 1024;
 
 const _: () = assert!(DATA_CHUNK_RAW_BYTES * 4 / 3 + 1024 <= MAX_CONTROL_FRAME_BYTES);
 
-pub const METHOD_TRUST_FOLDER: &str = "sandbox.trust_folder";
 pub const ERR_PARSE: i64 = -32700;
 pub const ERR_INVALID_REQUEST: i64 = -32600;
 pub const ERR_METHOD_NOT_FOUND: i64 = -32601;

@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 use paneflow_home::held::Folder;
 
-use crate::sandbox::SandboxPlan;
-
 const TEMPORARY_NAME: &str = "tty-graphics-protocol";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const PNG_CHUNK_FRAME: usize = 12;
@@ -33,35 +31,24 @@ pub(crate) struct Section {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ImageSources {
     temporary_folders: Vec<PathBuf>,
-    only_in: Option<Vec<PathBuf>>,
+    on_another_host: bool,
 }
 
 impl ImageSources {
-    pub(crate) fn of(sandbox: Option<&SandboxPlan>) -> Self {
-        match sandbox {
-            None => Self::everywhere(vec![std::env::temp_dir()]),
-            Some(plan) => Self::only_in(vec![
-                plan.cwd.clone(),
-                plan.pane_dir.clone(),
-                plan.session_data_dir.clone(),
-            ]),
-        }
-    }
-
     pub(crate) fn everywhere(mut temporary_folders: Vec<PathBuf>) -> Self {
         if cfg!(unix) {
             temporary_folders.extend(["/tmp", "/dev/shm"].map(PathBuf::from));
         }
         Self {
             temporary_folders,
-            only_in: None,
+            on_another_host: false,
         }
     }
 
-    pub(crate) fn only_in(folders: Vec<PathBuf>) -> Self {
+    pub(crate) fn on_another_host() -> Self {
         Self {
-            temporary_folders: folders.clone(),
-            only_in: Some(folders),
+            temporary_folders: Vec::new(),
+            on_another_host: true,
         }
     }
 
@@ -72,11 +59,11 @@ impl ImageSources {
         section: Section,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
+        if self.on_another_host {
+            return Err(refused("the program runs on another host"));
+        }
         #[cfg(unix)]
         if medium == Medium::SharedMemory {
-            if self.only_in.is_some() {
-                return Err(refused("a sandboxed program shares no memory"));
-            }
             return platform::shared_memory(path, section, max_bytes);
         }
         let asked = platform::local_path(path)?;
@@ -86,15 +73,6 @@ impl ImageSources {
         let mut file = platform::open(&asked)?;
         let found = platform::final_path(&file)?;
         platform::check_opened(&file, &found)?;
-        if self
-            .only_in
-            .as_ref()
-            .is_some_and(|folders| !is_in(&found, folders))
-        {
-            return Err(refused(
-                "a sandboxed program shows files of its own folders only",
-            ));
-        }
         if !file.metadata()?.is_file() {
             return Err(refused("not a regular file"));
         }
@@ -529,7 +507,7 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn shared_memory_is_read_once_within_its_limit_and_never_for_a_sandbox() {
+    fn shared_memory_is_read_once_within_its_limit_and_never_for_another_host() {
         let everywhere = ImageSources::everywhere(Vec::new());
         let part = Section {
             offset: 2,
@@ -539,8 +517,8 @@ pub(crate) mod tests {
             sources.read(Medium::SharedMemory, name.as_bytes(), part, room)
         };
         let name = shared_memory(b"0123456789");
-        let sandboxed = ImageSources::only_in(vec![std::env::temp_dir()]);
-        assert!(read(&sandboxed, &name, ROOM).is_err());
+        let elsewhere = ImageSources::on_another_host();
+        assert!(read(&elsewhere, &name, ROOM).is_err());
         assert_eq!(read(&everywhere, &name, ROOM).unwrap(), b"234");
         assert!(read(&everywhere, &name, ROOM).is_err(), "it is removed");
         assert!(read(&everywhere, &shared_memory(b"0123456789"), 2).is_err());
@@ -627,29 +605,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sandboxed_program_reaches_its_own_folders_only() {
-        let inside = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let sources = ImageSources::only_in(vec![inside.path().to_path_buf()]);
-        for (folder, allowed) in [(&inside, true), (&outside, false)] {
-            let shown = folder.path().join("shown.png");
-            let passed = folder.path().join("tty-graphics-protocol-1");
-            std::fs::write(&shown, png()).unwrap();
-            std::fs::write(&passed, png()).unwrap();
-            assert_eq!(whole(&sources, Medium::File, &shown).is_ok(), allowed);
-            assert_eq!(
-                whole(&sources, Medium::TemporaryFile, &passed).is_ok(),
-                allowed
-            );
-            assert_eq!(passed.exists(), !allowed);
-        }
-        let climbing = inside
-            .path()
-            .join("..")
-            .join(outside.path().file_name().unwrap())
-            .join("shown.png");
-        assert!(climbing.exists());
-        assert!(whole(&sources, Medium::File, &climbing).is_err());
+    fn a_program_on_another_host_shows_no_file_of_this_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let sources = ImageSources::on_another_host();
+        let shown = folder.path().join("shown.png");
+        let passed = folder.path().join("tty-graphics-protocol-1");
+        std::fs::write(&shown, png()).unwrap();
+        std::fs::write(&passed, png()).unwrap();
+        assert!(whole(&sources, Medium::File, &shown).is_err());
+        assert!(whole(&sources, Medium::TemporaryFile, &passed).is_err());
+        assert!(passed.exists());
     }
 
     #[test]

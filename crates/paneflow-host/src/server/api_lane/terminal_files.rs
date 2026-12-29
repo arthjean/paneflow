@@ -28,12 +28,6 @@ impl HostApi {
         let method = call.method;
         let host = &self.host;
         let (session, generation) = self.terminal_named_by(call, &mut params)?;
-        if self.is_sandboxed(&call.principal.principal) {
-            return Err(ApiError::new(
-                ErrorCode::Refused,
-                format!("a pane in a sandbox cannot call {method}"),
-            ));
-        }
         if let Some(fields) = params.as_object_mut() {
             for field in TARGET_FIELDS {
                 fields.remove(field);

@@ -13,12 +13,6 @@ use serde_json::{Value, json};
 
 use super::ControlShared;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Reader {
-    pub reads_details: bool,
-    pub sandboxed: bool,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Place {
     order: u64,
@@ -36,7 +30,7 @@ pub(super) struct Known {
     actions: Option<Vec<ClientDeclaredAction>>,
     attached: BTreeMap<Option<u64>, Place>,
     left: BTreeSet<u64>,
-    reader: Reader,
+    reads_details: bool,
 }
 
 fn describe(card: &ClientCard) -> Option<ClientDescription> {
@@ -100,16 +94,6 @@ impl Known {
         }
     }
 
-    pub fn told_description(&self, named: bool) -> Option<ClientDescription> {
-        self.description.clone().map(|mut info| {
-            if !named {
-                info.name = None;
-                info.label = None;
-            }
-            info
-        })
-    }
-
     fn told_identity(&self, detailed: bool) -> Option<CallerIdentity> {
         self.identity.clone().map(|known| {
             if detailed {
@@ -120,10 +104,10 @@ impl Known {
         })
     }
 
-    pub fn listed(&self, detailed: bool, named: bool) -> ListedClient {
+    pub fn listed(&self, detailed: bool) -> ListedClient {
         ListedClient {
             client_id: self.client_id.clone(),
-            info: self.told_description(named),
+            info: self.description.clone(),
             pid: self.pid.filter(|_| detailed),
             identity: self.told_identity(detailed),
             connected_at: rfc3339(self.connected_at),
@@ -134,12 +118,7 @@ impl Known {
         }
     }
 
-    pub fn in_workspace(
-        &self,
-        workspace: u64,
-        detailed: bool,
-        named: bool,
-    ) -> Option<(u64, WorkspaceClient)> {
+    pub fn in_workspace(&self, workspace: u64, detailed: bool) -> Option<(u64, WorkspaceClient)> {
         if !self.is_attached_to(workspace) {
             return None;
         }
@@ -151,7 +130,7 @@ impl Known {
             place.order,
             WorkspaceClient {
                 client_id: self.client_id.clone(),
-                info: self.told_description(named),
+                info: self.description.clone(),
                 identity: self.told_identity(detailed),
                 connected_at: rfc3339(place.since),
                 connection_state: self.state(),
@@ -219,7 +198,7 @@ impl Roster {
             .filter(|known| !known.is_lost() && known.is_attached_to(workspace))
             .filter(Known::is_app)
             .filter_map(|known| {
-                let (order, _) = known.in_workspace(workspace, false, false)?;
+                let (order, _) = known.in_workspace(workspace, false)?;
                 Some((order, known.client_id))
             })
             .max()
@@ -236,12 +215,7 @@ enum Audience<'a> {
 }
 
 impl ControlShared {
-    fn announce(
-        &self,
-        audience: Audience<'_>,
-        kind: &str,
-        payload: impl Fn(&str, Reader) -> Value,
-    ) {
+    fn announce(&self, audience: Audience<'_>, kind: &str, payload: impl Fn(&str, bool) -> Value) {
         let attached: Vec<_> = self
             .attachments()
             .iter()
@@ -263,28 +237,22 @@ impl ControlShared {
             if !told {
                 continue;
             }
-            let reader = self
-                .roster
-                .get(&client)
-                .map(|known| known.reader)
-                .unwrap_or(Reader {
-                    reads_details: false,
-                    sandboxed: true,
-                });
-            self.hub.publish(&client, kind, payload(&client, reader));
+            let reads_details = self.reads_details(&client);
+            self.hub
+                .publish(&client, kind, payload(&client, reads_details));
         }
     }
 
     fn announce_client(&self, kind: &str, known: &Known) {
-        self.announce(Audience::WholeScope, kind, |to, reader| {
+        self.announce(Audience::WholeScope, kind, |to, reads_details| {
             let own = to == known.client_id;
             json!(events::ClientJoined {
-                client: known.listed(own || reader.reads_details, own || !reader.sandboxed),
+                client: known.listed(own || reads_details),
             })
         });
     }
 
-    pub(super) fn client_joined(&self, client_id: &str, card: &ClientCard, reader: Reader) {
+    pub(super) fn client_joined(&self, client_id: &str, card: &ClientCard, reads_details: bool) {
         let (known, returned) = {
             let mut book = self.roster.lock();
             if let Some(known) = book.find(client_id) {
@@ -298,7 +266,7 @@ impl ControlShared {
                 });
                 known.pid = card.pid;
                 known.identity = identity_of(card);
-                known.reader = reader;
+                known.reads_details = reads_details;
                 (known.clone(), true)
             } else {
                 let known = Known {
@@ -311,7 +279,7 @@ impl ControlShared {
                     actions: None,
                     attached: BTreeMap::new(),
                     left: BTreeSet::new(),
-                    reader,
+                    reads_details,
                 };
                 book.known.push(known.clone());
                 (known, false)
@@ -349,12 +317,11 @@ impl ControlShared {
             self.announce(
                 Audience::Attached(workspace_id),
                 events::CLIENT_CONNECTION_CHANGED,
-                |to, reader| {
+                |to, reads_details| {
                     json!(events::ClientConnectionChanged {
                         workspace_id,
                         client_id: known.client_id.clone(),
-                        identity: known
-                            .told_identity(to == known.client_id || reader.reads_details),
+                        identity: known.told_identity(to == known.client_id || reads_details),
                         connection_state: known.state(),
                         connection_lost_at: known.lost_at.map(rfc3339),
                     })
@@ -364,7 +331,7 @@ impl ControlShared {
         self.announce_client(events::CLIENT_CHANGED, &known);
     }
 
-    pub(super) fn places_changed(&self, client_id: &str, reader: Option<Reader>) {
+    pub(super) fn places_changed(&self, client_id: &str) {
         let changed = {
             let mut book = self.roster.lock();
             let attachment = self.attachments().get(client_id).cloned();
@@ -381,9 +348,6 @@ impl ControlShared {
             let Some(known) = book.find(client_id) else {
                 return;
             };
-            if let Some(reader) = reader {
-                known.reader = reader;
-            }
             let everywhere = places.contains(&None);
             let mut gone: Vec<Option<u64>> = known
                 .attached
@@ -421,12 +385,11 @@ impl ControlShared {
             self.announce(
                 Audience::Attached(workspace_id),
                 events::CLIENT_CONNECTED,
-                |to, reader| {
+                |to, reads_details| {
                     json!(events::ClientConnected {
                         workspace_id,
                         client_id: known.client_id.clone(),
-                        identity: known
-                            .told_identity(to == known.client_id || reader.reads_details),
+                        identity: known.told_identity(to == known.client_id || reads_details),
                         connected_at: rfc3339(since),
                     })
                 },
@@ -444,11 +407,11 @@ impl ControlShared {
             self.announce(
                 Audience::Attached(workspace_id),
                 events::CLIENT_DISCONNECTED,
-                |_, reader| {
+                |_, reads_details| {
                     json!(events::ClientDisconnected {
                         workspace_id,
                         client_id: known.client_id.clone(),
-                        identity: known.told_identity(reader.reads_details),
+                        identity: known.told_identity(reads_details),
                     })
                 },
             );
@@ -501,32 +464,19 @@ impl ControlShared {
         self.announce(
             Audience::WholeScope,
             events::CLIENT_PERFORMED,
-            |to, reader| {
+            |to, reads_details| {
                 let involved = to == performed.client_id || to == asked_by.client_id;
                 let mut told = performed.clone();
-                told.requester = asked_by.told(
-                    involved || reader.reads_details,
-                    involved || !reader.sandboxed,
-                );
-                if reader.sandboxed && !involved {
-                    told.error = told.error.map(|mut error| {
-                        error.message.clear();
-                        error
-                    });
-                }
+                told.requester = asked_by.told(involved || reads_details);
                 json!(told)
             },
         );
     }
 
-    pub(super) fn reader_of(&self, client_id: &str) -> Reader {
-        self.roster.get(client_id).map_or(
-            Reader {
-                reads_details: false,
-                sandboxed: true,
-            },
-            |known| known.reader,
-        )
+    pub(super) fn reads_details(&self, client_id: &str) -> bool {
+        self.roster
+            .get(client_id)
+            .is_some_and(|known| known.reads_details)
     }
 
     pub(super) fn script_missed(
@@ -557,9 +507,7 @@ impl ControlShared {
             })
         };
         self.hub.publish(client_id, kind, told(reason));
-        self.announce(Audience::OthersThan(client_id), kind, |_, reader| {
-            told(if reader.sandboxed { "" } else { reason })
-        });
+        self.announce(Audience::OthersThan(client_id), kind, |_, _| told(reason));
     }
 }
 
@@ -571,16 +519,10 @@ pub(super) struct Requester {
 }
 
 impl Requester {
-    pub fn told(&self, detailed: bool, named: bool) -> events::PerformRequester {
+    pub fn told(&self, detailed: bool) -> events::PerformRequester {
         events::PerformRequester {
             client_id: self.client_id.clone(),
-            info: self.info.clone().map(|mut info| {
-                if !named {
-                    info.name = None;
-                    info.label = None;
-                }
-                info
-            }),
+            info: self.info.clone(),
             identity: self.identity.clone().map(|known| {
                 if detailed {
                     known
@@ -617,7 +559,7 @@ mod tests {
             actions: None,
             attached: BTreeMap::new(),
             left: BTreeSet::new(),
-            reader: Reader::default(),
+            reads_details: false,
         };
         let own = std::process::id();
         let gone = ended.id();

@@ -2036,51 +2036,41 @@ fn a_program_that_hears_releases_hears_none_for_a_shortcut() {
 }
 
 #[test]
-fn an_unsandboxed_pane_never_inherits_a_pane_endpoint() {
+fn a_pane_never_inherits_the_retired_socket_path() {
     let home = configured_home();
     let retired = if cfg!(windows) {
         r"\\.\pipe\paneflow-retired"
     } else {
         "/tmp/paneflow-retired.sock"
     };
-    let server = start_server_with(
-        home.path(),
-        &[
-            ("PANEFLOW_SOCKET_PATH", retired),
-            (paneflow_home::PANE_HOST_ENDPOINT_ENV, retired),
-        ],
-    );
+    let server = start_server_with(home.path(), &[("PANEFLOW_SOCKET_PATH", retired)]);
     let (link, _) = open_link(&server, "app");
-    for key in [
-        "PANEFLOW_SOCKET_PATH",
-        paneflow_home::PANE_HOST_ENDPOINT_ENV,
-    ] {
-        let probe = if cfg!(windows) {
-            format!(
-                "if defined {key} (echo socket^=[set]) else (echo socket^=[unset]) & ping -n 120 127.0.0.1 >nul"
-            )
-        } else {
-            format!(
-                "if [ -n \"${{{key}+x}}\" ]; then echo socket=\"\"[set]; else echo socket=\"\"[unset]; fi; sleep 120"
-            )
-        };
-        let workspace = create_workspace(&link, key, Some(probe));
-        let session = bound_session(&link, workspace);
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let frame = call(
-                &link,
-                "session.text",
-                json!({"session": session, "from": 0}),
-            );
-            let text = frame["text"].as_str().unwrap_or_default();
-            if text.contains("socket=[set]") || text.contains("socket=[unset]") {
-                assert!(text.contains("socket=[unset]"), "{key}: {text}");
-                break;
-            }
-            assert!(Instant::now() < deadline, "{key}: {frame}");
-            std::thread::sleep(Duration::from_millis(50));
+    let key = "PANEFLOW_SOCKET_PATH";
+    let probe = if cfg!(windows) {
+        format!(
+            "if defined {key} (echo socket^=[set]) else (echo socket^=[unset]) & ping -n 120 127.0.0.1 >nul"
+        )
+    } else {
+        format!(
+            "if [ -n \"${{{key}+x}}\" ]; then echo socket=\"\"[set]; else echo socket=\"\"[unset]; fi; sleep 120"
+        )
+    };
+    let workspace = create_workspace(&link, key, Some(probe));
+    let session = bound_session(&link, workspace);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let frame = call(
+            &link,
+            "session.text",
+            json!({"session": session, "from": 0}),
+        );
+        let text = frame["text"].as_str().unwrap_or_default();
+        if text.contains("socket=[set]") || text.contains("socket=[unset]") {
+            assert!(text.contains("socket=[unset]"), "{key}: {text}");
+            break;
         }
+        assert!(Instant::now() < deadline, "{key}: {frame}");
+        std::thread::sleep(Duration::from_millis(50));
     }
     link.close();
 }

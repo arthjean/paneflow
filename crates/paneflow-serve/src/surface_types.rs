@@ -24,20 +24,14 @@ use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{
     AvailableAction, SurfaceType, SurfaceTypeList, SurfaceVariant,
 };
-use paneflow_config::schema::{
-    ProfileSandbox, SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionId, SurfaceDefinition,
-    TERMINAL_SURFACE,
-};
+use paneflow_config::schema::{SessionId, SurfaceDefinition, TERMINAL_SURFACE};
 use paneflow_host::drawn::Screen;
 use paneflow_host::far::{FarBlock, FarVariant};
-use paneflow_host::host::InheritedSandbox;
 use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
 
-use crate::authority::Authority;
 use crate::registry::ServeError;
 use crate::server::Worker;
-use crate::structural::inherit_sandbox;
 pub use availability::Outage;
 use bounded::{Present, Slots};
 use callers::Callers;
@@ -159,14 +153,6 @@ pub trait SurfaceDriver: Send + Sync {
         })
     }
 
-    fn confine(
-        &self,
-        _sandbox: &InheritedSandbox,
-        _definition: SurfaceDefinition,
-    ) -> Option<SurfaceDefinition> {
-        None
-    }
-
     fn check_call(&self, _method: &str, _args: &Map<String, Value>) -> Result<(), ServeError> {
         Ok(())
     }
@@ -183,10 +169,6 @@ pub trait SurfaceDriver: Send + Sync {
         DEADLINE
     }
 
-    fn answers_a_sandboxed_pane(&self) -> bool {
-        true
-    }
-
     fn keep_only(&self, _held: &dyn Fn() -> HashSet<u64>) {}
 
     fn start(&self, _starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
@@ -200,54 +182,6 @@ pub(crate) struct Registered {
     pub(crate) driver: Arc<dyn SurfaceDriver>,
     pub(crate) outage: Option<Availability>,
     slots: Arc<Slots>,
-}
-
-fn sandbox_of(definition: &SurfaceDefinition) -> Result<Option<InheritedSandbox>, ServeError> {
-    let Some(env) = &definition.env else {
-        return Ok(None);
-    };
-    let Some(asked) = env.get(SANDBOX_REQUEST_ENV) else {
-        return Ok(None);
-    };
-    let profile = ProfileSandbox::from_request(asked).ok_or_else(|| {
-        ServeError::invalid_params(format!("the surface asks for an unknown sandbox {asked:?}"))
-    })?;
-    Ok(Some(InheritedSandbox {
-        profile,
-        folder: env
-            .get(SANDBOX_FOLDER_ENV)
-            .filter(|folder| !folder.is_empty())
-            .map(Into::into),
-    }))
-}
-
-impl Registered {
-    fn confine(
-        &self,
-        sandbox: &InheritedSandbox,
-        definition: SurfaceDefinition,
-    ) -> Option<SurfaceDefinition> {
-        if !self.described.sandbox {
-            return None;
-        }
-        let confined = self.driver.confine(sandbox, definition)?;
-        Some(SurfaceDefinition {
-            env: inherit_sandbox(Some(sandbox), confined.env.clone()),
-            ..confined
-        })
-    }
-
-    fn startable(&self, definition: SurfaceDefinition) -> Result<SurfaceDefinition, ServeError> {
-        let Some(sandbox) = sandbox_of(&definition)? else {
-            return Ok(definition);
-        };
-        self.confine(&sandbox, definition).ok_or_else(|| {
-            ServeError::invalid_params(format!(
-                "a surface of type {} cannot stay in the sandbox it was created in",
-                self.described.name
-            ))
-        })
-    }
 }
 
 #[derive(Default)]
@@ -484,21 +418,6 @@ impl Surfaces {
         self.get(name).is_some_and(|known| known.described.process)
     }
 
-    pub(crate) fn stays_in(
-        &self,
-        sandbox: &InheritedSandbox,
-        definition: &SurfaceDefinition,
-    ) -> bool {
-        self.get(definition.type_name())
-            .and_then(|known| known.confine(sandbox, definition.clone()))
-            .is_some_and(|confined| {
-                matches!(
-                    (sandbox_of(definition), sandbox_of(&confined)),
-                    (Ok(Some(kept)), Ok(Some(wanted))) if kept == wanted
-                )
-            })
-    }
-
     pub(crate) fn facts(&self, definition: &SurfaceDefinition) -> Facts {
         let name = definition.type_name();
         let known = self.get(name);
@@ -571,27 +490,6 @@ enum Announce {
 }
 
 impl Worker {
-    pub(crate) fn confined(
-        &self,
-        authority: &Authority,
-        definition: SurfaceDefinition,
-    ) -> Result<SurfaceDefinition, ServeError> {
-        let Some(sandbox) = &authority.sandbox else {
-            return Ok(definition);
-        };
-        let type_name = definition.type_name().to_string();
-        let confined = self
-            .surfaces
-            .get(&type_name)
-            .and_then(|known| known.confine(sandbox, definition.clone()));
-        match confined {
-            Some(confined) => Ok(confined),
-            None => authority
-                .refuse_in_sandbox(&format!("a surface of type {type_name}"))
-                .map(|()| definition),
-        }
-    }
-
     pub fn register_surface_type(
         self: &Arc<Self>,
         driver: Arc<dyn SurfaceDriver>,

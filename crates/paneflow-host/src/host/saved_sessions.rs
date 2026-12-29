@@ -196,9 +196,7 @@ impl SessionHost {
                 .manifest
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !manifest.launch.sandbox {
-                manifest.current_cwd = Some(folder.display().to_string());
-            }
+            manifest.current_cwd = Some(folder.display().to_string());
         }
     }
 
@@ -272,11 +270,10 @@ impl SessionHost {
         far: Option<Arc<crate::far::Far>>,
     ) -> Result<super::SessionSummary, HostError> {
         loop {
-            let restarted = self.restart_staying_in(
+            let restarted = self.restart_session(
                 &ticket.session,
                 Some(generation),
                 resume,
-                None,
                 far.clone(),
                 Some(ticket),
             );
@@ -364,7 +361,7 @@ impl SessionHost {
             let resume =
                 far.is_none()
                     .then(|| {
-                        self.resume_candidate(&manifest, false)
+                        self.resume_candidate(&manifest)
                             .filter(|candidate| candidate.settled && candidate.blocked.is_none())
                             .filter(|candidate| {
                                 manifest.program_resume.get(candidate.record).is_some_and(

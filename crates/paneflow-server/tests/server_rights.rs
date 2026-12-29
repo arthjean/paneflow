@@ -75,7 +75,7 @@ impl Drop for Reduced {
 }
 
 #[test]
-fn a_server_with_reduced_rights_runs_ordinary_and_sandboxed_programs_without_them() {
+fn a_server_with_reduced_rights_runs_its_programs_without_them() {
     let home = tempfile::tempdir().unwrap();
     let server = Reduced::serve(home.path());
     assert_eq!(host_identity(home.path()).pid, server.1);
@@ -86,37 +86,34 @@ fn a_server_with_reduced_rights_runs_ordinary_and_sandboxed_programs_without_the
         assert!(answer.get("error").is_none(), "{method}: {answer}");
         answer["payload"].clone()
     };
-    for sandbox in [false, true] {
-        let folder = tempfile::tempdir().unwrap();
-        let created = asked(
-            "session.create",
-            json!({
-                "cwd": folder.path(),
-                "shell": "cmd.exe",
-                "args": ["/d", "/k", "echo here>written.txt"],
-                "sandbox": sandbox,
-            }),
-        );
-        let deadline = Instant::now() + PATIENCE;
-        while !folder.path().join("written.txt").exists() {
-            assert!(Instant::now() < deadline, "sandbox {sandbox}: {created}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let session = created["session"].clone();
-        let pid = loop {
-            let seen = asked("session.inspect", json!({"session": session}));
-            if let Some(pid) = seen["process"]["pid"].as_u64() {
-                break pid;
-            }
-            assert!(Instant::now() < deadline, "{seen}");
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(
-            integrity_of_process(pid as u32).unwrap(),
-            ORDINARY_INTEGRITY
-        );
-        asked("session.stop", json!({"session": session}));
+    let folder = tempfile::tempdir().unwrap();
+    let created = asked(
+        "session.create",
+        json!({
+            "cwd": folder.path(),
+            "shell": "cmd.exe",
+            "args": ["/d", "/k", "echo here>written.txt"],
+        }),
+    );
+    let deadline = Instant::now() + PATIENCE;
+    while !folder.path().join("written.txt").exists() {
+        assert!(Instant::now() < deadline, "{created}");
+        std::thread::sleep(Duration::from_millis(20));
     }
+    let session = created["session"].clone();
+    let pid = loop {
+        let seen = asked("session.inspect", json!({"session": session}));
+        if let Some(pid) = seen["process"]["pid"].as_u64() {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "{seen}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        integrity_of_process(pid as u32).unwrap(),
+        ORDINARY_INTEGRITY
+    );
+    asked("session.stop", json!({"session": session}));
     asked("server.stop", json!({}));
     drop(client);
     assert!(server.ended_within(PATIENCE));

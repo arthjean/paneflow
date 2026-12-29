@@ -279,7 +279,6 @@ pub struct TerminalView {
     relaunch_pending: bool,
     launches: Launches,
     claims_when_attached: bool,
-    shows_an_earlier_session: bool,
     outside_the_layout: bool,
     replaces_its_session: bool,
     follows_the_layout: bool,
@@ -769,7 +768,6 @@ impl TerminalView {
             return view;
         }
         let surface_id = launch.surface_id;
-        let shows_an_earlier_session = session.is_some();
         let config = crate::config_snapshot::current(cx);
         launch.space_env = crate::space_env::workspace_env(&config, launch.workspace_id);
         let (params, shell_notice) =
@@ -784,7 +782,6 @@ impl TerminalView {
             terminal.session_id = session;
         }
         let mut view = Self::from_terminal_state(launch, terminal, cx);
-        view.shows_an_earlier_session = shows_an_earlier_session;
         if deferred {
             view.deferred_launch = Some(DeferredLaunch {
                 intent,
@@ -1032,7 +1029,6 @@ impl TerminalView {
             relaunch_pending: false,
             launches: Launches::default(),
             claims_when_attached: false,
-            shows_an_earlier_session: false,
             outside_the_layout: false,
             replaces_its_session: false,
             follows_the_layout: false,
@@ -1077,42 +1073,12 @@ impl TerminalView {
         self.launch.launch_env()
     }
 
-    pub(crate) fn sandbox_request(&self) -> Option<String> {
-        let key = paneflow_config::schema::SANDBOX_REQUEST_ENV;
-        self.launch
-            .user_env
-            .as_ref()
-            .and_then(|env| env.get(key).cloned())
-            .or_else(|| {
-                crate::sandbox_panes::sandbox_request_of(self.terminal.session_id.as_str())
-                    .map(|request| request.profile.to_string())
-            })
-    }
-
-    fn sandbox_folder(&self) -> Option<String> {
-        crate::sandbox_panes::sandbox_request_of(self.terminal.session_id.as_str())
-            .and_then(|request| request.folder)
-            .or_else(|| self.launch.saved_sandbox_folder().cloned())
-    }
-
     pub(crate) fn declared_type(&self) -> Option<&crate::surface_ui::DeclaredType> {
         self.launch.declared.as_ref()
     }
 
     pub(crate) fn shell(&self) -> Option<String> {
         self.launch.shell.clone()
-    }
-
-    pub(crate) fn persisted_env(&self) -> Option<std::collections::HashMap<String, String>> {
-        self.sandbox_request().map(|request| {
-            let folder = self
-                .sandbox_folder()
-                .map(|folder| (paneflow_config::schema::SANDBOX_FOLDER_ENV, folder));
-            std::iter::once((paneflow_config::schema::SANDBOX_REQUEST_ENV, request))
-                .chain(folder)
-                .map(|(key, value)| (key.to_string(), value))
-                .collect()
-        })
     }
 
     #[cfg(test)]
@@ -1152,14 +1118,6 @@ impl TerminalView {
             terminal,
             cx,
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn launched_with_env_for_test(
-        &mut self,
-        user_env: std::collections::HashMap<String, String>,
-    ) {
-        self.launch.user_env = Some(user_env);
     }
 }
 
@@ -1214,50 +1172,6 @@ struct HostedLaunch {
 }
 
 impl HostedLaunch {
-    fn saved_sandbox_folder(&self) -> Option<&String> {
-        self.user_env
-            .as_ref()?
-            .get(paneflow_config::schema::SANDBOX_FOLDER_ENV)
-    }
-
-    fn asks_for_a_sandbox(&self) -> bool {
-        self.user_env
-            .as_ref()
-            .is_some_and(|env| env.contains_key(paneflow_config::schema::SANDBOX_REQUEST_ENV))
-    }
-
-    fn keep_sandbox(&mut self, launched: Option<&crate::sandbox_panes::SandboxRequest>) {
-        let Some(launched) = launched else {
-            return;
-        };
-        let kept = self.user_env.get_or_insert_default();
-        kept.insert(
-            paneflow_config::schema::SANDBOX_REQUEST_ENV.to_string(),
-            launched.profile.to_string(),
-        );
-        if let Some(folder) = &launched.folder {
-            kept.insert(
-                paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
-                folder.clone(),
-            );
-        }
-    }
-
-    fn refuse_a_sandbox_without_a_known_folder(&mut self) {
-        if self.asks_for_a_sandbox() && self.saved_sandbox_folder().is_none() {
-            self.user_env.get_or_insert_default().insert(
-                paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
-                String::new(),
-            );
-        }
-    }
-
-    fn forget_sandbox_folder(&mut self) {
-        if let Some(saved) = &mut self.user_env {
-            saved.remove(paneflow_config::schema::SANDBOX_FOLDER_ENV);
-        }
-    }
-
     fn spawn_params(
         &self,
         workspace: WorkspaceId,

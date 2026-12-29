@@ -8,7 +8,6 @@ use gpui::{
     ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, deferred, div,
     prelude::*, px, svg, uniform_list,
 };
-use paneflow_git::search_path::LEFT_OUT_OF_THE_PATH;
 
 use crate::PaneFlowApp;
 use crate::app::command_palette::matcher;
@@ -310,17 +309,15 @@ fn clone_command(
 }
 
 fn run_clone_command(
-    mut command: std::process::Command,
+    command: std::process::Command,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(CloneProgress) + Send + 'static,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     let mut carry = Vec::new();
-    let kept = crate::git_command::keep_panes_out_of_the_settings_of(&mut command)
-        .map_err(paneflow_process::ProcError::Refused)?;
     if command.get_program() == "git" {
         crate::git_command::record_spawn(&command);
     }
-    let mut output = paneflow_process::run_cancelable_tapping_stderr(
+    paneflow_process::run_cancelable_tapping_stderr(
         command,
         CLONE_DEADLINE,
         CLONE_OUTPUT_CAP,
@@ -332,18 +329,14 @@ fn run_clone_command(
             });
         },
         cancel,
-    )?;
-    kept.explain(&mut output);
-    Ok(output)
+    )
 }
 
 fn gh_is_unusable(
     result: &Result<paneflow_process::BoundedOutput, paneflow_process::ProcError>,
 ) -> bool {
     match result {
-        Err(paneflow_process::ProcError::Spawn(_) | paneflow_process::ProcError::Refused(_)) => {
-            true
-        }
+        Err(paneflow_process::ProcError::Spawn(_)) => true,
         Ok(output) => {
             !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains(GH_SIGNED_OUT_MARKER)
@@ -359,41 +352,21 @@ pub(crate) fn run_clone(
     cancel: &AtomicBool,
     on_progress: impl FnMut(CloneProgress) + Send + Clone + 'static,
 ) -> Result<(), CloneFailure> {
-    let hold =
-        paneflow_git::work_tree::hold(destination, destination).map_err(CloneFailure::Failed)?;
-    let is_new = std::fs::create_dir(hold.work_tree()).is_ok();
-    let result = clone_into(hold.work_tree(), target, space_env, cancel, on_progress);
-    drop(hold);
-    let Err(stopped) = result else {
-        return Ok(());
-    };
+    let is_new = std::fs::create_dir(destination).is_ok();
+    let result = clone_into(destination, target, space_env, cancel, on_progress);
     if !is_new {
-        return Err(stopped.failure);
+        return result;
     }
-    if !stopped.is_unwanted {
-        let _ = std::fs::remove_dir(destination);
-        return Err(stopped.failure);
-    }
-    let Err(left) = super::clone_bubble::remove_partial_clone(destination) else {
-        return Err(stopped.failure);
-    };
-    let reason = match stopped.failure {
-        CloneFailure::Canceled => "Clone canceled",
-        CloneFailure::Failed(ref reason) => reason.trim_end_matches('.'),
-    };
-    Err(CloneFailure::Failed(format!("{reason}. {left}")))
-}
-
-struct StoppedClone {
-    failure: CloneFailure,
-    is_unwanted: bool,
-}
-
-impl StoppedClone {
-    fn failed(reason: String) -> Self {
-        Self {
-            failure: CloneFailure::Failed(reason),
-            is_unwanted: false,
+    match result {
+        Ok(()) => Ok(()),
+        Err(CloneFailure::Canceled) => match super::clone_bubble::remove_partial_clone(destination)
+        {
+            Ok(()) => Err(CloneFailure::Canceled),
+            Err(left) => Err(CloneFailure::Failed(format!("Clone canceled. {left}"))),
+        },
+        Err(failure) => {
+            let _ = std::fs::remove_dir(destination);
+            Err(failure)
         }
     }
 }
@@ -404,7 +377,7 @@ fn clone_into(
     space_env: &[(String, String)],
     cancel: &AtomicBool,
     on_progress: impl FnMut(CloneProgress) + Send + Clone + 'static,
-) -> Result<(), StoppedClone> {
+) -> Result<(), CloneFailure> {
     let tool = clone_tool_for(target);
     let mut result = run_clone_command(
         clone_command(tool, target, destination, space_env),
@@ -412,11 +385,7 @@ fn clone_into(
         on_progress.clone(),
     );
     if tool == CloneTool::GitHubCli && gh_is_unusable(&result) && !cancel.load(Ordering::Relaxed) {
-        let reason = match &result {
-            Err(error) => error.to_string(),
-            Ok(_) => "signed out".to_string(),
-        };
-        log::info!("gh cannot be used ({reason}); cloning {target} with git");
+        log::info!("gh is missing or signed out; cloning {target} with git");
         result = run_clone_command(
             clone_command(CloneTool::Git, target, destination, space_env),
             cancel,
@@ -425,37 +394,18 @@ fn clone_into(
     }
     let output = match result {
         Ok(output) => output,
-        Err(paneflow_process::ProcError::Canceled) => {
-            return Err(StoppedClone {
-                failure: CloneFailure::Canceled,
-                is_unwanted: true,
-            });
-        }
-        Err(error) => return Err(StoppedClone::failed(error.to_string())),
+        Err(paneflow_process::ProcError::Canceled) => return Err(CloneFailure::Canceled),
+        Err(error) => return Err(CloneFailure::Failed(error.to_string())),
     };
     if output.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(StoppedClone {
-        is_unwanted: paneflow_git::hardening::says_a_filter_was_withheld(&stderr),
-        ..StoppedClone::failed(clone_failure_message(&stderr))
-    })
+    Err(CloneFailure::Failed(clone_failure_message(
+        &String::from_utf8_lossy(&output.stderr),
+    )))
 }
 
 pub(crate) fn clone_failure_message(stderr: &str) -> String {
-    let (stderr, left_out) = match stderr.rsplit_once(LEFT_OUT_OF_THE_PATH) {
-        Some((said, why)) => (said, Some(why.trim_end())),
-        None => (stderr, None),
-    };
-    let message = what_git_said(stderr);
-    match left_out {
-        Some(why) => format!("{message}{LEFT_OUT_OF_THE_PATH}{why}"),
-        None => message,
-    }
-}
-
-fn what_git_said(stderr: &str) -> String {
     let lines: Vec<&str> = stderr
         .split(['\r', '\n'])
         .map(str::trim)
@@ -492,11 +442,9 @@ fn list_github_repos(space_env: &[(String, String)]) -> Result<Vec<GitHubRepo>, 
         ])
         .env("GH_PAGER", "")
         .env("NO_COLOR", "1");
-    let kept = crate::git_command::keep_panes_out_of_the_settings_of(&mut command)?;
-    let mut output =
+    let output =
         paneflow_process::run_with_timeout(command, GITHUB_LIST_DEADLINE, GITHUB_LIST_OUTPUT_CAP)
             .map_err(|_| GITHUB_CLI_HINT.to_string())?;
-    kept.explain(&mut output);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = stderr
@@ -1170,71 +1118,29 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
-    fn listing_repositories_runs_no_gh_a_pane_wrote_and_says_why() {
-        let bench = tempfile::tempdir().unwrap();
-        let at = |name: &str| bench.path().join(name);
-        for folder in ["home", "pane"] {
-            std::fs::create_dir(at(folder)).unwrap();
-        }
-        paneflow_git::hardening::read_sandboxed_folders_from(&at("home"));
-        paneflow_home::record_sandboxed_folder(&at("home"), &at("pane")).unwrap();
-        std::fs::copy(r"C:\Windows\System32\tar.exe", at("pane/gh.exe")).unwrap();
-        unsafe { std::env::set_var("PATH", at("pane")) };
-
-        let error = list_github_repos(&[]).unwrap_err();
-
-        assert!(error.contains("Paneflow does not run gh"), "{error}");
-        assert!(error.contains("Settings, Worktrees"), "{error}");
-    }
-
-    #[test]
-    fn a_failed_clone_removes_what_it_made_and_nothing_that_was_there() {
+    fn a_canceled_clone_removes_what_it_made_and_nothing_that_was_there() {
         let bench = tempfile::tempdir().unwrap();
         let at = |name: &str| bench.path().join(name);
         let source = at("source");
-        let files = [(".gitattributes", "*.txt filter=mine\n"), ("a.txt", "a\n")];
-        paneflow_git::fixture::committed_repo(&source, &files);
-        for folder in ["home", "pane"] {
-            std::fs::create_dir(at(folder)).unwrap();
-        }
-        paneflow_git::hardening::read_sandboxed_folders_from(&at("home"));
-        paneflow_home::record_sandboxed_folder(&at("home"), &at("pane")).unwrap();
-        let program = at("pane/tool").display().to_string().replace('\\', "/");
-        let settings = format!("[filter \"mine\"]\n\tsmudge = {program}\n");
-        std::fs::write(at("settings"), settings).unwrap();
-        let settings = at("settings").display().to_string();
-        let space_env = [("GIT_CONFIG_GLOBAL".to_string(), settings)];
+        paneflow_git::fixture::committed_repo(&source, &[("a.txt", "a\n")]);
         let clone = |destination: &Path, is_canceled: bool| {
             let cancel = AtomicBool::new(is_canceled);
             let source = source.to_str().unwrap();
-            run_clone(source, destination, &space_env, &cancel, |_| {})
+            run_clone(source, destination, &[], &cancel, |_| {})
         };
 
-        for _ in 0..2 {
-            let failure = clone(&at("clone"), false).unwrap_err();
-            let CloneFailure::Failed(reason) = &failure else {
-                panic!("{failure:?}");
-            };
-            assert!(
-                reason.starts_with("Paneflow does not run a filter"),
-                "{reason}"
-            );
-            assert!(reason.contains("Settings, Worktrees"), "{reason}");
-            assert!(!at("clone").exists());
-        }
         assert_eq!(clone(&at("clone"), true), Err(CloneFailure::Canceled));
         assert!(!at("clone").exists());
 
         std::fs::create_dir(at("mine")).unwrap();
+        assert_eq!(clone(&at("mine"), true), Err(CloneFailure::Canceled));
+        assert!(at("mine").is_dir());
+        std::fs::write(at("mine/notes"), "kept").unwrap();
         for is_canceled in [false, true] {
             assert!(clone(&at("mine"), is_canceled).is_err());
-            assert!(at("mine").is_dir());
+            assert!(at("mine/notes").is_file());
         }
-        std::fs::write(at("mine/notes"), "kept").unwrap();
-        assert!(clone(&at("mine"), false).is_err());
-        assert!(at("mine/notes").is_file());
     }
 
     #[test]
@@ -1293,45 +1199,42 @@ mod tests {
     #[test]
     fn a_clone_a_locked_file_keeps_is_named() {
         use std::os::windows::fs::OpenOptionsExt as _;
+        use std::sync::Arc;
         const FILE_SHARE_READ_AND_WRITE: u32 = 3;
         let bench = tempfile::tempdir().unwrap();
         let at = |name: &str| bench.path().join(name);
-        let files = [(".gitattributes", "*.txt filter=mine\n"), ("a.txt", "a\n")];
-        paneflow_git::fixture::committed_repo(&at("source"), &files);
-        for folder in ["home", "pane"] {
-            std::fs::create_dir(at(folder)).unwrap();
-        }
-        paneflow_git::hardening::read_sandboxed_folders_from(&at("home"));
-        paneflow_home::record_sandboxed_folder(&at("home"), &at("pane")).unwrap();
-        let program = at("pane/tool").display().to_string().replace('\\', "/");
-        let settings = format!("[filter \"mine\"]\n\tsmudge = {program}\n");
-        std::fs::write(at("settings"), settings).unwrap();
+        paneflow_git::fixture::committed_repo(&at("source"), &[("a.txt", "a\n")]);
+        std::fs::create_dir(at("hooks")).unwrap();
+        std::fs::write(at("hooks/post-checkout"), "#!/bin/sh\nsleep 600\n").unwrap();
+        let hooks = at("hooks").display().to_string().replace('\\', "/");
+        std::fs::write(at("settings"), format!("[core]\n\thooksPath = {hooks}\n")).unwrap();
         let settings = at("settings").display().to_string();
         let space_env = [("GIT_CONFIG_GLOBAL".to_string(), settings)];
 
         let file = at("clone/.git/description");
-        let locks = std::thread::spawn(move || {
-            loop {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let locks = std::thread::spawn({
+            let cancel = Arc::clone(&cancel);
+            move || loop {
                 let mut open = std::fs::File::options();
                 open.read(true).share_mode(FILE_SHARE_READ_AND_WRITE);
                 match open.open(&file) {
-                    Ok(locked) => return locked,
+                    Ok(locked) => {
+                        cancel.store(true, Ordering::Relaxed);
+                        return locked;
+                    }
                     Err(_) => std::thread::yield_now(),
                 }
             }
         });
         let source = at("source").display().to_string();
-        let cancel = AtomicBool::new(false);
         let failure = run_clone(&source, &at("clone"), &space_env, &cancel, |_| {});
         let locked = locks.join().unwrap();
 
         let Err(CloneFailure::Failed(reason)) = failure else {
             panic!("{failure:?}");
         };
-        assert!(
-            reason.starts_with("Paneflow does not run a filter"),
-            "{reason}"
-        );
+        assert!(reason.starts_with("Clone canceled"), "{reason}");
         assert!(
             reason.contains(&at("clone").display().to_string()),
             "{reason}"

@@ -46,15 +46,11 @@ pub(super) fn of_process(process: &PeerIdentity, transport: Transport) -> Caller
     }
 }
 
-pub(super) fn local(process: Option<&PeerIdentity>, sandboxed: bool) -> CallerIdentity {
-    let mut identity = process.map_or_else(
+pub(super) fn local(process: Option<&PeerIdentity>) -> CallerIdentity {
+    process.map_or_else(
         || CallerIdentity::new(CallerKind::Anonymous, Transport::LOCAL),
         |process| of_process(process, Transport::LOCAL),
-    );
-    if sandboxed {
-        identity.path.push("sandboxed_pane_endpoint".to_string());
-    }
-    identity
+    )
 }
 
 pub(super) fn of_network_program(

@@ -1,17 +1,7 @@
 use std::io::Result;
 #[cfg(windows)]
 use std::io::{Error, ErrorKind};
-use std::path::{Path, PathBuf};
-
-pub fn real_path_even_if_missing(path: &Path) -> PathBuf {
-    path.ancestors()
-        .find_map(|existing| {
-            let real = std::fs::canonicalize(existing).ok()?;
-            let missing = path.strip_prefix(existing).ok()?;
-            Some(real.components().chain(missing.components()).collect())
-        })
-        .unwrap_or_else(|| path.to_path_buf())
-}
+use std::path::Path;
 
 #[cfg(unix)]
 pub fn link_directory(target: &Path, link: &Path) -> Result<()> {

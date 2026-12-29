@@ -878,17 +878,13 @@ impl Worker {
         };
         let driver = Arc::clone(&registered.driver);
         let type_name = registered.described.name.clone();
-        let started = registered
-            .startable(definition)
-            .and_then(|definition| {
-                let saved = self
-                    .layout
-                    .saved_state(surface, StatePart::Contents)
-                    .map_err(|error| {
-                        ServeError::invalid_params(format!(
-                            "cannot open saved surface state: {error}"
-                        ))
-                    })?;
+        let started = self
+            .layout
+            .saved_state(surface, StatePart::Contents)
+            .map_err(|error| {
+                ServeError::invalid_params(format!("cannot open saved surface state: {error}"))
+            })
+            .and_then(|saved| {
                 let (presence, slot) = take()?;
                 registered.run_in(
                     slot,

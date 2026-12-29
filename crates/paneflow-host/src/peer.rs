@@ -48,7 +48,6 @@ pub(crate) fn start_contained(
     command: portable_pty::CommandBuilder,
     _session: Option<&paneflow_config::schema::SessionId>,
     _generation: paneflow_config::schema::SessionGeneration,
-    _sandboxed: bool,
 ) -> Result<PaneStart, String> {
     let child = pty
         .slave
@@ -72,14 +71,12 @@ pub(crate) fn start_contained(
     command: portable_pty::CommandBuilder,
     session: Option<&paneflow_config::schema::SessionId>,
     generation: paneflow_config::schema::SessionGeneration,
-    sandboxed: bool,
 ) -> Result<PaneStart, String> {
     use std::os::windows::io::AsHandle;
-    let name = session
-        .filter(|_| !sandboxed)
-        .map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
+    let name =
+        session.map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
     let job = paneflow_peer::PaneJob::that_ends_its_programs(name.as_deref());
-    let every_program = crate::console_guard::every_program().filter(|_| !sandboxed);
+    let every_program = crate::console_guard::every_program();
     let born_inside = job.as_ref().ok().and_then(|job| {
         let outermost_first: Vec<_> = every_program
             .into_iter()
@@ -111,7 +108,7 @@ pub(crate) fn start_contained(
         .inspect_err(|error| report_an_uncontained_pane(pid, error))
         .ok()
         .map(std::sync::Arc::new);
-    if let Some(job) = job.as_ref().filter(|_| !sandboxed) {
+    if let Some(job) = &job {
         let_go_once_started(pid, job);
     }
     Ok(PaneStart {
@@ -830,7 +827,7 @@ mod tests {
         for _ in 0..2 {
             let mut command = portable_pty::CommandBuilder::new("cmd.exe");
             command.args(["/D", "/C", "exit"]);
-            let started = start_contained(&pty, command, Some(&session), generation, false);
+            let started = start_contained(&pty, command, Some(&session), generation);
             let PaneStart {
                 mut child,
                 containment,

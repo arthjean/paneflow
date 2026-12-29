@@ -602,7 +602,6 @@ fn record(argv_items: &[&str], cwd: &str, facts: OwnerFacts) -> Record {
         revision: 1,
         exited_at_ms: None,
         attempt: None,
-        sandbox: None,
         handed_off: false,
         facts,
         user: Fact::Known("u".to_owned()),

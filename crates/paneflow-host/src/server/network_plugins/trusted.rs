@@ -145,7 +145,7 @@ fn trusted(path: &Path, kind: Kind) -> io::Result<()> {
     {
         return Err(refused());
     }
-    let own = crate::sandbox::current_user_sid().map_err(io::Error::other)?;
+    let own = paneflow_process::rights::user_of_this_process()?;
     const SYSTEM_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
     let allowed = |sid: PSID| {
         sid_text(sid).is_some_and(|sid| {

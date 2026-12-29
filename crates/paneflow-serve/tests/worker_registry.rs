@@ -193,3 +193,25 @@ fn only_a_verified_app_connection_is_the_window() {
     worker.stop();
     core_server.stop().unwrap();
 }
+
+#[test]
+fn no_worker_method_reads_params_that_name_no_field() {
+    let home = tempfile::tempdir().unwrap();
+    let worker = support::open(home.path()).expect("the worker takes the home");
+    let window = support::LaneClient::window(&worker);
+    let catalog = paneflow_api::catalog().unwrap();
+    let methods: Vec<&str> = catalog
+        .owned_by(Owner::Worker)
+        .map(paneflow_api::Descriptor::name)
+        .collect();
+    assert!(methods.contains(&"workspace.create") && methods.contains(&"action.invoke"));
+    for method in methods {
+        let refused = window.request(method, json!([])).unwrap_err();
+        assert!(
+            refused.contains("params must be an object"),
+            "{method}: {refused}"
+        );
+    }
+    drop(window);
+    worker.stop();
+}

@@ -5,19 +5,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::command::{GitProfile, git};
-use crate::hardening::{SANDBOX_REACHES_IT, TrackedNames, ignored_among};
+use crate::paths::readable;
 use crate::pointers::{cannot_read, folder_entries, is_there};
-use crate::saved_files::{Inside, hides_files, name_to_compare, one_per_path};
+use crate::saved_files::{hides_files, name_to_compare, one_per_path};
 use crate::snapshot::{IndexSnapshot, remaining};
 use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 use crate::submodules::{
-    DIRT_PROBE_OUTPUT_CAP, IgnoreSubmodules, checked_out_git_dir, leads_out_of,
-    refuse_deeper_nesting,
+    DIRT_PROBE_OUTPUT_CAP, IgnoreSubmodules, checked_out_git_dir, refuse_deeper_nesting,
 };
-use crate::work_tree::readable;
 use crate::worktree_content::path_from_bytes;
 
 const REFLOG_CAP: u64 = 16 * 1024 * 1024;
+
+const IGNORED_DEADLINE: Duration = Duration::from_secs(60);
+
+const IGNORED_CAP: u64 = 256 * 1024 * 1024;
 
 const CLONE_WRITES_WITHIN: u64 = 5;
 
@@ -37,8 +39,6 @@ const WHERE_COMMITS_HIDE: &str = "Such a commit can be on a branch, on a tag, in
 pub(crate) struct Removed<'a> {
     pub checkout: &'a Path,
     pub git_dir: &'a Path,
-    pub left_out: &'a [String],
-    pub restricted: bool,
 }
 
 pub(crate) fn refuse_what_no_snapshot_saves(
@@ -52,24 +52,17 @@ pub(crate) fn refuse_what_no_snapshot_saves(
         repository_of(repository)?;
     }
     let index = IndexSnapshot::take(checkout, deadline)?;
-    let mut inside = Inside::of(checkout, removed.left_out, removed.restricted)?;
     let mut submodules = Submodules {
         checkout,
         by_name: BTreeMap::new(),
     };
     let mut unsaved = Vec::new();
     for entry in one_per_path(index.entries()).filter(|entry| entry.is_gitlink()) {
-        if inside.holds(&entry.path)?
-            && let Some(work) = submodules.unsaved_work(checkout, &entry.path, 0, deadline)?
-        {
+        if let Some(work) = submodules.unsaved_work(checkout, &entry.path, 0, deadline)? {
             unsaved.push(format!("the submodule {work}"));
         }
     }
-    unsaved.extend(submodules.no_longer_checked_out(
-        removed.git_dir,
-        removed.restricted,
-        deadline,
-    )?);
+    unsaved.extend(submodules.no_longer_checked_out(removed.git_dir, deadline)?);
     let ignored = Ignored::among(&found, removed, &submodules)?;
     let mut to_look_into = Vec::new();
     for folder in &found.repositories {
@@ -179,18 +172,10 @@ fn unsaved_in_each(
 fn repository_of(folder: &Path) -> Result<Option<PathBuf>, String> {
     let dot_git = folder.join(".git");
     is_there(&dot_git)?;
-    crate::pointers::refuse_a_way_to_a_share(&dot_git)?;
-    let points_to_one = |content: Option<String>| {
-        content.is_some_and(|content| {
-            content.starts_with("gitdir: ")
-                || content.trim_start().starts_with("gitdir:")
-                    && crate::hardening::a_sandbox_reaches(folder)
-        })
-    };
     let is_a_repository = if dot_git.is_dir() {
         is_there(&dot_git.join("objects"))? || is_there(&dot_git.join("commondir"))?
     } else {
-        points_to_one(crate::pointers::read(&dot_git)?)
+        crate::pointers::read(&dot_git)?.is_some_and(|content| content.starts_with("gitdir: "))
     };
     if is_a_repository {
         checked_out_git_dir(folder)
@@ -240,7 +225,7 @@ impl Submodules<'_> {
         let is_a_folder = submodule
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_dir());
-        if !is_a_folder || leads_out_of(toplevel, &submodule) {
+        if !is_a_folder {
             return Ok(None);
         }
         let git_dir = checked_out_git_dir(&submodule)?;
@@ -269,7 +254,7 @@ impl Submodules<'_> {
             if kept.starts_with(crate::repo::canonicalize_or(&submodule)) {
                 return Ok(Some(unsaved));
             }
-            let kept = readable(&crate::work_tree::shown(&kept));
+            let kept = readable(&crate::paths::shown(&kept));
             return Ok(Some(format!("{unsaved} (kept in {kept})")));
         }
         let index = IndexSnapshot::take(&submodule, deadline)?;
@@ -286,7 +271,6 @@ impl Submodules<'_> {
     fn no_longer_checked_out(
         &self,
         git_dir: &Path,
-        restricted: bool,
         deadline: Instant,
     ) -> Result<Vec<String>, String> {
         let checked_out: HashSet<PathBuf> = self
@@ -295,7 +279,7 @@ impl Submodules<'_> {
             .filter_map(|submodule| std::fs::canonicalize(submodule.git_dir.as_ref()?).ok())
             .collect();
         let mut unsaved = Vec::new();
-        for kept in git_directories_below(&git_dir.join("modules"), restricted, deadline)? {
+        for kept in git_directories_below(&git_dir.join("modules"), deadline)? {
             if std::fs::canonicalize(&kept).is_ok_and(|kept| checked_out.contains(&kept)) {
                 continue;
             }
@@ -303,7 +287,7 @@ impl Submodules<'_> {
                 folder: self.checkout,
                 shown: format!(
                     "kept in {}, which is no longer checked out,",
-                    readable(&crate::work_tree::shown(&kept))
+                    readable(&crate::paths::shown(&kept))
                 ),
                 git_dir: kept,
                 history: History::NoLongerCheckedOut,
@@ -316,11 +300,7 @@ impl Submodules<'_> {
     }
 }
 
-fn git_directories_below(
-    modules: &Path,
-    restricted: bool,
-    deadline: Instant,
-) -> Result<Vec<PathBuf>, String> {
+fn git_directories_below(modules: &Path, deadline: Instant) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut left = vec![modules.to_path_buf()];
     while let Some(folder) = left.pop() {
@@ -330,14 +310,7 @@ fn git_directories_below(
         }
         let kind = folder
             .symlink_metadata()
-            .map_err(|error| cannot_read(&folder, &error))?
-            .file_type();
-        if kind.is_symlink() && restricted {
-            return Err(format!(
-                "{SANDBOX_REACHES_IT}, and {} is a link, which Paneflow does not follow",
-                crate::work_tree::shown(&folder)
-            ));
-        }
+            .map_err(|error| cannot_read(&folder, &error))?;
         if !kind.is_dir() {
             continue;
         }
@@ -373,9 +346,6 @@ struct Repository<'a> {
 impl Repository<'_> {
     fn unsaved(&self, nesting: usize, deadline: Instant) -> Result<Option<String>, String> {
         let shown = &self.shown;
-        for looked_at in ["logs/HEAD", "reftable"] {
-            crate::pointers::refuse_a_way_to_a_share(&self.git_dir.join(looked_at))?;
-        }
         if self.is_in_the_middle_of_something(deadline)? {
             return Ok(Some(format!(
                 "{shown} is in the middle of a rebase or a merge"
@@ -679,7 +649,7 @@ impl Ignored {
         let mut ignored = HashSet::new();
         for ((folder, git_dir), paths) in asked {
             let names: Vec<String> = paths.iter().map(|path| name_in(folder, path)).collect();
-            let answer = ignored_among(folder, git_dir, &names, TrackedNames::AreNotIgnored)?;
+            let answer = ignored_among(folder, git_dir, &names)?;
             for (path, name) in paths.into_iter().zip(names) {
                 if answer.contains(&name) {
                     ignored.insert(path.clone());
@@ -692,6 +662,37 @@ impl Ignored {
     fn holds(&self, path: &Path) -> bool {
         self.0.contains(path)
     }
+}
+
+fn ignored_among(
+    checkout: &Path,
+    git_dir: &Path,
+    names: &[String],
+) -> Result<BTreeSet<String>, String> {
+    if names.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut query = git(GitProfile::Probe, ["check-ignore", "-z", "--stdin"]);
+    query
+        .current_dir(checkout)
+        .env("GIT_DIR", git_dir)
+        .env("GIT_WORK_TREE", checkout);
+    let (output, truncated) = crate::command::run_feeding_stdin_keeping_stdout_head(
+        query,
+        names.join("\0").into_bytes(),
+        IGNORED_DEADLINE,
+        IGNORED_CAP,
+    )
+    .map_err(|error| error.of("git check-ignore"))?;
+    if truncated {
+        return Err("git check-ignore listed too much to check".to_string());
+    }
+    let found_nothing = output.status.code() == Some(1);
+    if !output.status.success() && !found_nothing {
+        return Err(failure("git check-ignore", &output));
+    }
+    let ignored = String::from_utf8_lossy(&output.stdout);
+    Ok(ignored.split('\0').map(str::to_string).collect())
 }
 
 #[derive(Default)]

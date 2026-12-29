@@ -24,8 +24,6 @@ mod pane_authorization;
 mod prompt_conformance;
 mod prompt_tokens;
 mod revision_translation;
-mod sandbox_inheritance;
-mod sandboxed_pane_endpoint;
 mod state_store;
 mod surface_files;
 mod surface_streams;

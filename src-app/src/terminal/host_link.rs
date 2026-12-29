@@ -15,7 +15,6 @@ use paneflow_host::{
 };
 
 use super::pty_session::SpawnParams;
-use crate::sandbox_panes::SandboxRequest;
 use paneflow_wire::link::Link;
 
 pub(crate) const CLIENT_NAME: &str = "paneflow-desktop";
@@ -280,7 +279,6 @@ pub(crate) struct HostLinkEnd {
     pub(crate) detail: String,
     observed_generation: Option<SessionGeneration>,
     resume_candidate: Option<Box<paneflow_host::host::ResumeCandidate>>,
-    sandbox: Option<Box<SandboxRequest>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -364,7 +362,6 @@ impl HostLinkEnd {
             detail,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
         }
     }
 
@@ -373,7 +370,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::Missing,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: "Session ended: the local host has no record of it".to_string(),
         }
     }
@@ -383,7 +379,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::Incompatible,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: format!(
                 "The running local host is incompatible with this build and keeps its sessions: {message}"
             ),
@@ -395,7 +390,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::Starting,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: "The local host is still checking the process of this session".to_string(),
         }
     }
@@ -405,7 +399,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::Unverified,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: format!(
                 "The local host still owns this process but could not verify it: {reason}"
             ),
@@ -417,7 +410,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::AttachRefused,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: format!("The local host refused the attachment: {message}"),
         }
     }
@@ -427,7 +419,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::AccessRemoved,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: ACCESS_REMOVED.to_string(),
         }
     }
@@ -437,7 +428,6 @@ impl HostLinkEnd {
             kind: HostLinkEndKind::HostReplaced,
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
             detail: "A new local host owns this state home; the process of this session did not survive."
                 .to_string(),
         }
@@ -452,7 +442,6 @@ impl HostLinkEnd {
                 kind: HostLinkEndKind::Restarted { generation },
                 observed_generation: None,
                 resume_candidate: None,
-                sandbox: None,
                 detail: "This session was restarted elsewhere".to_string(),
             },
             SessionReconnection::Starting => Self::starting(),
@@ -464,7 +453,6 @@ impl HostLinkEnd {
                 kind: HostLinkEndKind::Failed,
                 observed_generation: None,
                 resume_candidate: None,
-                sandbox: None,
                 detail: format!("The session failed to start: {reason}"),
             },
             SessionReconnection::HostReplaced { .. } => Self::host_replaced(),
@@ -472,7 +460,6 @@ impl HostLinkEnd {
                 kind: HostLinkEndKind::Lost,
                 observed_generation: None,
                 resume_candidate: None,
-                sandbox: None,
                 detail: "Session lost: its process did not survive".to_string(),
             },
         };
@@ -493,18 +480,6 @@ impl HostLinkEnd {
         candidate: Option<paneflow_host::host::ResumeCandidate>,
     ) -> Self {
         self.resume_candidate = candidate.map(Box::new);
-        self
-    }
-
-    pub(crate) fn sandbox(&self) -> Option<&SandboxRequest> {
-        self.sandbox.as_deref()
-    }
-
-    fn of_a_pane_launched_as(
-        mut self,
-        launched: &paneflow_host::manifest::SessionManifest,
-    ) -> Self {
-        self.sandbox = SandboxRequest::of(launched).map(Box::new);
         self
     }
 
@@ -832,7 +807,6 @@ pub(crate) struct HostedAttachment {
     pub(crate) pid: u32,
     pub(crate) cwd: String,
     pub(crate) resume_attempt: Option<paneflow_host::host::ResumeAttemptReport>,
-    pub(crate) sandbox: Option<SandboxRequest>,
 }
 
 #[derive(Clone)]
@@ -965,7 +939,6 @@ fn end_of(client: &HostClient, summary: &SessionSummary) -> HostLinkEnd {
     let owner = client.identity().host_instance.clone();
     HostLinkEnd::from_reconnection(summary.reconnection(&owner), summary.manifest.generation)
         .with_resume_candidate(summary.resume_candidate.clone())
-        .of_a_pane_launched_as(&summary.manifest)
 }
 
 #[cfg(test)]
@@ -1220,7 +1193,7 @@ fn attach_live(
                 let end = end_of(client, &current);
                 return ended_with_final_text(client, &session, end, abandoned);
             }
-            let end = HostLinkEnd::missing().of_a_pane_launched_as(&live.manifest);
+            let end = HostLinkEnd::missing();
             return Ok(ResolveOutcome::Ended(end, None));
         }
         Err(error) => return Err(HostLinkError::Stream(error)),
@@ -1235,7 +1208,6 @@ fn attach_live(
     Ok(ResolveOutcome::Attached(
         Box::new(HostedAttachment {
             attachment,
-            sandbox: SandboxRequest::of(&live.manifest),
             pid: live.manifest.process.map(|p| p.pid).unwrap_or(0),
             cwd: live
                 .manifest
@@ -3147,7 +3119,6 @@ mod tests {
             detail: String::new(),
             observed_generation: None,
             resume_candidate: None,
-            sandbox: None,
         };
         assert_eq!(unobserved.restore_recovery(None), None);
         for (code, signal) in [

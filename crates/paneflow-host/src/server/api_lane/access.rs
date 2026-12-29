@@ -9,7 +9,6 @@ pub(super) enum Origin {
     Local,
     #[cfg_attr(windows, allow(dead_code))]
     OtherAccount(u32),
-    Pane(Principal),
     Remote(RemoteAccess),
 }
 
@@ -30,7 +29,6 @@ impl Origin {
         match (self, other) {
             (Self::Local, Self::Local) => true,
             (Self::OtherAccount(a), Self::OtherAccount(b)) => a == b,
-            (Self::Pane(a), Self::Pane(b)) => a == b,
             (Self::Remote(a), Self::Remote(b)) => Arc::ptr_eq(&a.0, &b.0),
             _ => false,
         }
@@ -298,15 +296,10 @@ mod tests {
             crate::HostTimings::default(),
         )
         .unwrap();
-        let pane = Principal::Pane {
-            session: "s".into(),
-            workspace: None,
-        };
         for (origin, status) in [
             (Origin::Local, 404),
             (Origin::Local, 400),
             (Origin::OtherAccount(4242), 403),
-            (Origin::Pane(pane), 403),
             (Origin::Remote(RemoteAccess::paired("device-a".into())), 403),
             (Origin::Remote(RemoteAccess::anonymous()), 403),
         ] {

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -17,10 +16,6 @@ const SWAPS: usize = 60;
 const PATIENCE: Duration = Duration::from_secs(120);
 
 const OUTSIDE: &str = "kept outside";
-
-fn any_pane(_session: &OsStr) -> bool {
-    true
-}
 
 struct Bench {
     _dir: tempfile::TempDir,
@@ -121,7 +116,7 @@ const USES: &[Use] = &[
         text.is_some()
     }),
     ("keeping the texts within their budget", |bench| {
-        cold_text::enforce_budget(&bench.home, 0, any_pane) > 0
+        cold_text::enforce_budget(&bench.home, 0) > 0
     }),
     ("writing the last hook event", |bench| {
         manifest::write_hook_seed(&bench.home, &bench.session, b"{}", true).is_ok()
@@ -227,7 +222,7 @@ fn a_file_of_a_session_that_is_a_link_is_never_read_or_written_through() {
     let text = bench.folder().join(FINAL_OUTPUT_FILE);
     symlink(&secret, &text).unwrap();
     assert_eq!(cold_text::read(&bench.home, &bench.session), None);
-    assert_eq!(cold_text::enforce_budget(&bench.home, 0, any_pane), 0);
+    assert_eq!(cold_text::enforce_budget(&bench.home, 0), 0);
     cold_text::write(&bench.home, &bench.session, "from the pane").unwrap();
     assert_eq!(
         cold_text::read(&bench.home, &bench.session).as_deref(),
@@ -249,40 +244,12 @@ fn a_huge_file_planted_as_a_final_text_never_costs_another_session_its_text() {
         .unwrap();
 
     assert_eq!(
-        cold_text::enforce_budget(&bench.home, cold_text::COLD_TEXT_BUDGET_BYTES, any_pane),
+        cold_text::enforce_budget(&bench.home, cold_text::COLD_TEXT_BUDGET_BYTES),
         1
     );
     assert!(!folder.join(FINAL_OUTPUT_FILE).exists());
     assert_eq!(
         cold_text::read(&bench.home, &bench.session).as_deref(),
-        Some("worth keeping")
-    );
-}
-
-#[test]
-fn many_texts_of_sandboxed_panes_never_cost_another_session_its_own() {
-    let bench = Bench::new();
-    let mine = &bench.session;
-    cold_text::write(&bench.home, mine, "worth keeping").unwrap();
-    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(cold_text::path(&bench.home, mine))
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    let planters: Vec<_> = (0..20).map(|_| SessionId::new()).collect();
-    for planter in &planters {
-        let folder = paneflow_home::host_session_data_dir_in(&bench.home, planter.as_str());
-        std::fs::create_dir(folder).unwrap();
-        cold_text::write(&bench.home, planter, &"x".repeat(100)).unwrap();
-    }
-
-    let evicted = cold_text::enforce_budget(&bench.home, 1000, |session| session == mine.as_str());
-
-    assert_eq!(evicted, 0);
-    assert_eq!(
-        cold_text::read(&bench.home, mine).as_deref(),
         Some("worth keeping")
     );
 }
@@ -314,11 +281,11 @@ fn a_text_that_cannot_be_deleted_never_costs_another_session_its_own() {
         let held = hold_open(&planted);
         cold_text::write(&bench.home, &bench.session, &"k".repeat(600)).unwrap();
 
-        assert_eq!(cold_text::enforce_budget(&bench.home, 1000, any_pane), 0);
+        assert_eq!(cold_text::enforce_budget(&bench.home, 1000), 0);
 
         assert!(cold_text::read(&bench.home, &bench.session).is_some());
         drop(held);
-        assert_eq!(cold_text::enforce_budget(&bench.home, 1000, any_pane), 1);
+        assert_eq!(cold_text::enforce_budget(&bench.home, 1000), 1);
         assert!(!planted.exists());
         assert!(cold_text::read(&bench.home, &bench.session).is_some());
     }

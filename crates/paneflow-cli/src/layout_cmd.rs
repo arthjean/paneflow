@@ -270,7 +270,6 @@ fn list_blocks(client: &Server, args: BlockListArgs) -> Result<i32, CliError> {
                     "cmd":source.and_then(|record| record["cmd"].as_str()),
                     "workspace_id":view.workspace_id,"workspace":row.index,"scope":"layout",
                     "tab_id":tab.tab_id,"tab_title":tab.name,"space":row.space,
-                    "sandboxed":source.is_some_and(|record| record["sandboxed"].as_bool() == Some(true)),
                     "detached":false,"host":surface.host,
                 }));
             }

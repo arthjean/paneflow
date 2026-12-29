@@ -7,7 +7,7 @@ use paneflow_peer::LineageReader as _;
 use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind, ParentProgram, PathStyle};
 use paneflow_program_resume::{
     Action, Admission, CwdSource, IgnoreReason, Outcome, ProcessStamp, RecordCwd, RecordStore,
-    Report, SandboxStamp, Token,
+    Report, Token,
 };
 
 use crate::owner_watch::ExitSignal;
@@ -125,7 +125,6 @@ pub struct PaneOrigin {
     pub leader: ProcessStamp,
     pub process_session: Option<u32>,
     pub spawn_cwd: String,
-    pub sandbox: Option<SandboxStamp>,
     pub helper_dir: Option<String>,
     #[cfg(windows)]
     pub job: Option<std::sync::Arc<paneflow_peer::PaneJob>>,
@@ -145,7 +144,6 @@ impl PartialEq for PaneOrigin {
             && self.leader == other.leader
             && self.process_session == other.process_session
             && self.spawn_cwd == other.spawn_cwd
-            && self.sandbox == other.sandbox
             && self.helper_dir == other.helper_dir
     }
 }
@@ -250,7 +248,6 @@ pub fn admit_pid(pid: u32, origin: &PaneOrigin) -> Option<Admission> {
         ancestors,
         first_process,
         fallback_cwd,
-        sandbox: origin.sandbox.clone(),
         facts,
         user,
     })
@@ -269,13 +266,6 @@ pub fn owner_facts_of(
     } else {
         log::debug!("paneflow-host: OSC 7577 owner {pid} ended while its facts were read");
         (OwnerFacts::default(), Fact::Unreadable)
-    }
-}
-
-pub fn sandbox_stamp(plan: &crate::sandbox::SandboxPlan) -> SandboxStamp {
-    SandboxStamp {
-        root: plan.cwd.display().to_string(),
-        unix_scope: plan.scope_pathname_unix,
     }
 }
 
@@ -517,7 +507,6 @@ mod tests {
             #[cfg(not(unix))]
             process_session: None,
             spawn_cwd: "/spawn".into(),
-            sandbox: None,
             #[cfg(windows)]
             job: None,
             helper_dir: None,
@@ -672,7 +661,6 @@ mod tests {
                 path: "/".into(),
                 source: CwdSource::Spawn,
             },
-            sandbox: None,
             facts: Default::default(),
             user: Default::default(),
         };
@@ -709,7 +697,6 @@ mod tests {
                 path: "/".into(),
                 source: CwdSource::Spawn,
             },
-            sandbox: None,
             facts: Default::default(),
             user: Default::default(),
         };
@@ -762,7 +749,6 @@ mod tests {
                 path: "/spawn".into(),
                 source: CwdSource::Spawn,
             },
-            sandbox: None,
             facts,
             user,
         };
@@ -869,7 +855,6 @@ mod tests {
                 },
                 process_session: None,
                 spawn_cwd: r"C:\spawn".into(),
-                sandbox: None,
                 job: Some(std::sync::Arc::new(job)),
                 helper_dir: None,
             },
@@ -955,7 +940,6 @@ mod tests {
             },
             process_session: None,
             spawn_cwd: r"C:\spawn".into(),
-            sandbox: None,
             helper_dir,
             job: Some(std::sync::Arc::new(job)),
         };
@@ -1028,7 +1012,7 @@ mod tests {
         assert_eq!(admission.facts.pathext, std::env::var("PATHEXT").ok());
         assert_eq!(
             admission.user,
-            Fact::Known(crate::sandbox::current_user_sid().unwrap())
+            Fact::Known(paneflow_process::rights::user_of_this_process().unwrap())
         );
         assert_eq!(admission.fallback_cwd.source, CwdSource::Owner);
         assert!(same_directory(&admission.fallback_cwd.path, scratch.path()));

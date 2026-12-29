@@ -35,11 +35,6 @@ pub struct SurfaceRow {
     pub space: Option<SpaceRef>,
     #[serde(default)]
     #[schemars(
-        description = "True when the pane runs in a Paneflow sandbox (an agent profile with `sandbox: \"paneflow\"`)."
-    )]
-    pub sandboxed: bool,
-    #[serde(default)]
-    #[schemars(
         description = "True when the surface runs outside every tab; surface.place shows it"
     )]
     pub detached: bool,
@@ -374,7 +369,6 @@ method! {
                 "tab_id": 1,
                 "tab_title": "Terminal",
                 "space": null,
-                "sandboxed": false,
                 "detached": false
             }]
         })],

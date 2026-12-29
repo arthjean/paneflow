@@ -702,3 +702,93 @@ fn only_the_refusal_of_git_itself_speaks_of_trust() {
         assert!(!said.contains("git config"), "{said}");
     }
 }
+
+struct Programs {
+    dir: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+impl Programs {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fixture::committed_repo(&repo, &[(".gitattributes", "* filter=set\n"), ("a", "a\n")]);
+        Self { dir, repo }
+    }
+
+    fn marked(&self, name: &str, then: &str) -> String {
+        let marker = self.dir.path().join("ran").display().to_string();
+        format!("echo {name} >> '{}'; {then}", marker.replace('\\', "/"))
+    }
+
+    fn set(&self, key: &str, value: &str) {
+        fixture::run(&self.repo, &["config", key, value]);
+    }
+
+    fn ran(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("ran")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_probe_fetches_a_missing_object_only_when_asked() {
+    let bench = Programs::new();
+    bench.set("core.repositoryformatversion", "1");
+    bench.set("extensions.partialclone", "origin");
+    bench.set("remote.origin.promisor", "true");
+    bench.set("remote.origin.url", &bench.repo.display().to_string());
+    let fetch = bench.marked("fetched", "git-upload-pack");
+    bench.set("remote.origin.uploadpack", &fetch);
+    let missing = "1111111111111111111111111111111111111111";
+    let probe = || {
+        let mut command = git(GitProfile::Probe, ["cat-file", "-e", missing]);
+        command.current_dir(&bench.repo);
+        command
+    };
+
+    run(probe(), Duration::from_secs(30), 4096).unwrap();
+    assert_eq!(bench.ran(), "");
+
+    let fetching = fetching_missing_objects(probe());
+    run(fetching, Duration::from_secs(30), 4096).unwrap();
+    assert!(bench.ran().starts_with("fetched"));
+}
+
+#[test]
+fn a_background_status_runs_no_filter_whatever_settings_the_environment_gives() {
+    const GIVEN: [&[(&str, &str)]; 3] = [
+        &[],
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Me"),
+        ],
+        &[("GIT_CONFIG_PARAMETERS", "'user.name'='Me'")],
+    ];
+    for given in GIVEN {
+        for is_known in [false, true] {
+            let bench = Programs::new();
+            for driver in ["first", "set"] {
+                let clean = bench.marked("clean", "cat");
+                bench.set(&format!("filter.{driver}.clean"), &clean);
+            }
+            let file = std::fs::File::options()
+                .write(true)
+                .open(bench.repo.join("a"))
+                .unwrap();
+            let earlier = std::time::SystemTime::now() - Duration::from_secs(54321);
+            file.set_modified(earlier).unwrap();
+
+            let mut status = git(GitProfile::Probe, ["status", "--porcelain"]);
+            status.current_dir(&bench.repo).envs(given.iter().copied());
+            if is_known {
+                let drivers = ["first", "set"].map(String::from).into();
+                remember_the_filters_of(&mut status, &drivers);
+            }
+            let told = run(status, Duration::from_secs(60), 1 << 20).unwrap();
+
+            assert!(told.status.success(), "{given:?}, {is_known}: {told:?}");
+            assert_eq!(bench.ran(), "", "{given:?}, {is_known}");
+        }
+    }
+}

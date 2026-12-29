@@ -63,16 +63,6 @@ impl PaneFlowApp {
         crate::instance::claim_or_exit();
         crate::startup_trace::mark("instance_claimed");
         let requests = perform_queue::start();
-        let (restricted, restricted_changes) = super::wake::AppWake::channel();
-        crate::sandbox_panes::start(restricted);
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                while restricted_changes.recv().await.is_ok()
-                    && this.update(cx, |_, cx| cx.notify()).is_ok()
-                {}
-            },
-        )
-        .detach();
         cx.on_app_quit(|_, cx| {
             let language_servers =
                 crate::app::diff_dock::code::language_server::client_for_quit(cx);
@@ -402,7 +392,6 @@ impl PaneFlowApp {
             agent_settings_dialog: None,
             agent_profile_menu: None,
             worktree_snapshot_delete_armed: None,
-            folder_trust_armed: None,
             private_reveals: Default::default(),
             agent_account_adding: None,
             agent_sign_in: None,
@@ -629,7 +618,6 @@ impl PaneFlowApp {
         };
 
         if startup.runs_desktop_services() {
-            app.report_an_unreadable_sandbox_list(cx);
             app.spawn_recents_prune(cx);
             app.refresh_owned_sessions(cx);
             app.refresh_space_integrations_at_launch(cx);

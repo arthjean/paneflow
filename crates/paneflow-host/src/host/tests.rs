@@ -492,9 +492,6 @@ fn finished_manifest(
             unset_env: Vec::new(),
             cols: 80,
             rows: 24,
-            sandbox: false,
-            sandbox_unix_scope: false,
-            sandbox_folder: None,
             drawn: false,
             host: None,
             profile: Default::default(),
@@ -540,9 +537,6 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
                 unset_env: Vec::new(),
                 cols: 80,
                 rows: 24,
-                sandbox: false,
-                sandbox_unix_scope: false,
-                sandbox_folder: None,
                 drawn: false,
                 host: None,
                 profile: Default::default(),
@@ -722,26 +716,6 @@ fn a_session_finished_yesterday_is_forgotten_and_a_fresh_one_is_kept() {
         !stale_data.exists(),
         "the retention sweep takes the forgotten session's hook seed with it"
     );
-}
-
-#[test]
-fn only_a_known_pane_without_a_sandbox_shares_the_budget_of_final_texts() {
-    let home = tempfile::tempdir().unwrap();
-    let workspace = WorkspaceId::new();
-    let ordinary = exited_manifest(home.path(), &workspace, now_ms());
-    let sandboxed = exited_manifest(home.path(), &workspace, now_ms());
-    let path = crate::manifest::manifest_path(home.path(), &sandboxed);
-    let mut manifest = crate::manifest::read_manifest(&path).unwrap();
-    manifest.launch.sandbox = true;
-    crate::manifest::write_manifest(home.path(), &manifest).unwrap();
-    let endpoint = PathBuf::from("test-endpoint");
-    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
-    let shares = |name: &str| host.is_a_pane_without_a_sandbox(name.as_ref());
-
-    assert!(shares(ordinary.as_str()));
-    assert!(!shares(sandboxed.as_str()));
-    assert!(!shares(SessionId::new().as_str()));
-    assert!(!shares("not a session"));
 }
 
 #[test]
@@ -1187,6 +1161,86 @@ fn a_program_that_just_ended_is_read_with_its_exit_code_while_the_exit_is_being_
 }
 
 #[test]
+fn a_late_end_notice_leaves_a_restarted_pane_alone() {
+    replace_a_pane_while_its_end_notice_waits(Barrier::ExitTold, |host, request| {
+        let session = request.session.as_ref().unwrap();
+        let agent = host
+            .agent_sockets
+            .ensure(&host.home, session, SessionGeneration::FIRST, || None)
+            .unwrap();
+        host.restart(session, None).unwrap();
+        Some(agent)
+    });
+}
+
+#[test]
+fn a_late_end_notice_leaves_a_pane_created_again_under_its_id_running() {
+    replace_a_pane_while_its_end_notice_waits(Barrier::ManifestPersist, |host, request| {
+        host.remove(request.session.as_ref().unwrap()).unwrap();
+        host.create(request.clone()).unwrap();
+        None
+    });
+}
+
+fn replace_a_pane_while_its_end_notice_waits(
+    held_at: Barrier,
+    replace: impl Fn(&SessionHost, &CreateSession) -> Option<PathBuf>,
+) {
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let home = tempfile::tempdir().unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("late-end"), HostTimings::default()).unwrap();
+    let session = SessionId::new();
+    let request = CreateSession {
+        session: Some(session.clone()),
+        workspace: Some(WorkspaceId::new()),
+        ..shell_request(80, 24)
+    };
+    host.create(request.clone()).unwrap();
+    let (tell, told) = std::sync::mpsc::channel::<Barrier>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    let is_ending = AtomicBool::new(false);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ExitTold {
+            is_ending.store(true, Ordering::SeqCst);
+        }
+        if point == Barrier::ExitSettled {
+            let _ = tell.send(point);
+        }
+        if point == held_at && is_ending.load(Ordering::SeqCst) {
+            let held = held.lock().unwrap().take();
+            if let Some(held) = held {
+                let _ = tell.send(point);
+                let _ = held.recv_timeout(PATIENCE);
+            }
+        }
+    }));
+    host.input(&session, None, b"exit\r".to_vec()).unwrap();
+    assert_eq!(told.recv_timeout(PATIENCE), Ok(held_at));
+
+    let ssh_agent = replace(&host, &request);
+    release.send(()).unwrap();
+    assert_eq!(told.recv_timeout(PATIENCE), Ok(Barrier::ExitSettled));
+
+    let shown = host.inspect(&session).unwrap();
+    assert!(shown.live, "{shown:?}");
+    assert_eq!(shown.manifest.lifecycle, SessionLifecycle::Running);
+    if let Some(ssh_agent) = ssh_agent {
+        paneflow_wire::Duplex::connect(&ssh_agent, PATIENCE)
+            .expect("the restarted pane keeps its SSH agent");
+    }
+    host.input(&session, None, b"echo still-here\r".to_vec())
+        .unwrap();
+    assert!(wait_until(PATIENCE, || {
+        host.text(&session)
+            .is_ok_and(|read| read.text.matches("still-here").count() > 1)
+    }));
+    host.set_barrier(Arc::new(|_| {}));
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
 fn agent_ingress_rejects_old_generations_and_persists_the_accepted_seed() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(
@@ -1579,50 +1633,39 @@ fn unsupported_manifests_are_left_in_place() {
 }
 
 #[test]
-fn a_pane_is_handed_and_shares_only_the_endpoints_its_server_serves() {
+fn a_pane_is_handed_only_the_endpoints_its_server_serves() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = paneflow_home::host_endpoint_path(home.path());
     let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let session = SessionId::new();
-    let pane_endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let retired = paneflow_home::host_endpoint_path(elsewhere.path());
     let claimed: BTreeMap<String, String> = paneflow_home::RETIRED_ENDPOINT_ENV
         .iter()
-        .map(|key| (key.to_string(), pane_endpoint.display().to_string()))
+        .map(|key| (key.to_string(), retired.display().to_string()))
         .collect();
-    let named_endpoints = |sandbox: bool| -> BTreeMap<String, PathBuf> {
-        host.launch_env(&session, SessionGeneration::FIRST, None, &claimed, sandbox)
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let named = paneflow_home::server_endpoint_from_url(&value).or_else(|| {
-                    let path = PathBuf::from(&value);
-                    let pipe = value
-                        .get(..9)
-                        .is_some_and(|head| head.eq_ignore_ascii_case(r"\\.\pipe\"));
-                    let socket =
-                        path.is_absolute() && path.extension().is_some_and(|ext| ext == "sock");
-                    (pipe || socket).then_some(path)
-                })?;
-                Some((key, named))
-            })
-            .collect()
-    };
-    let served = |served: &Path| {
-        BTreeMap::from([
-            ("PANEFLOW_HOST_ENDPOINT".to_string(), served.to_path_buf()),
-            (paneflow_home::SERVER_ENV.to_string(), served.to_path_buf()),
-        ])
-    };
-    assert_eq!(named_endpoints(false), served(&endpoint));
-    let mut sandboxed = served(&pane_endpoint);
-    sandboxed.insert(
-        paneflow_home::PANE_HOST_ENDPOINT_ENV.to_string(),
-        pane_endpoint.clone(),
-    );
-    assert_eq!(named_endpoints(true), sandboxed);
+    let named_endpoints: BTreeMap<String, PathBuf> = host
+        .launch_env(&session, SessionGeneration::FIRST, None, &claimed)
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let named = paneflow_home::server_endpoint_from_url(&value).or_else(|| {
+                let path = PathBuf::from(&value);
+                let pipe = value
+                    .get(..9)
+                    .is_some_and(|head| head.eq_ignore_ascii_case(r"\\.\pipe\"));
+                let socket =
+                    path.is_absolute() && path.extension().is_some_and(|ext| ext == "sock");
+                (pipe || socket).then_some(path)
+            })?;
+            Some((key, named))
+        })
+        .collect();
     assert_eq!(
-        host.sandbox_plan(&session, home.path(), &BTreeMap::new())
-            .shared_endpoints,
-        vec![endpoint]
+        named_endpoints,
+        BTreeMap::from([
+            ("PANEFLOW_HOST_ENDPOINT".to_string(), endpoint.clone()),
+            (paneflow_home::SERVER_ENV.to_string(), endpoint),
+        ])
     );
 }
 
@@ -1803,9 +1846,6 @@ pub(super) fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
             unset_env: Vec::new(),
             cols: 80,
             rows: 24,
-            sandbox: false,
-            sandbox_unix_scope: false,
-            sandbox_folder: None,
             drawn: false,
             host: None,
             profile: Default::default(),
@@ -2460,7 +2500,6 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
         cell: None,
         xt_checksum: crate::runtime::XtChecksum::default(),
         session: None,
-        sandbox: None,
         program_resume: None,
         drawn: None,
         far: None,
@@ -2523,9 +2562,6 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
             unset_env: Vec::new(),
             cols: 80,
             rows: 24,
-            sandbox: false,
-            sandbox_unix_scope: false,
-            sandbox_folder: None,
             drawn: false,
             host: None,
             profile: Default::default(),
@@ -4817,201 +4853,6 @@ fn a_zero_scan_interval_keeps_scanning_at_the_floored_period() {
             > first + 1),
         "a host opened with a zero scan interval stopped scanning"
     );
-}
-
-#[test]
-fn a_late_launch_that_no_longer_owns_its_session_leaves_the_open_pane_endpoint() {
-    let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(
-        home.path(),
-        Path::new("superseded-launch"),
-        HostTimings::default(),
-    )
-    .unwrap();
-    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
-    let superseded = host.next_operation();
-    host.open_pane_endpoint(&session, None, host.next_operation())
-        .unwrap();
-    host.fail_launch(&session, superseded, "the shell did not start".into());
-    assert!(host.pane_endpoint_open(&session));
-    host.close_pane_endpoint(&session);
-    host.stop(&session, None).unwrap();
-}
-
-#[test]
-fn a_launch_that_fails_after_its_session_was_removed_closes_the_pane_endpoint() {
-    let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(
-        home.path(),
-        Path::new("removed-launch"),
-        HostTimings::default(),
-    )
-    .unwrap();
-    let removed = SessionId::new();
-    let launch = host.next_operation();
-    host.open_pane_endpoint(&removed, None, launch).unwrap();
-    host.fail_launch(&removed, launch, "removed".into());
-    assert!(!host.pane_endpoint_open(&removed));
-}
-
-#[test]
-fn a_sandboxed_pane_restarts_in_the_folder_it_was_launched_in_whatever_it_reported() {
-    let home = tempfile::tempdir().unwrap();
-    let launched_in = tempfile::tempdir().unwrap();
-    let reported = tempfile::tempdir().unwrap();
-    let exited = SessionLifecycle::Exited {
-        code: 0,
-        signal: None,
-    };
-    let session = finished_manifest(home.path(), &WorkspaceId::new(), exited, now_ms());
-    let path = crate::manifest::manifest_path(home.path(), &session);
-    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    stored["launch"]["sandbox"] = json!(true);
-    stored["cwd"] = json!(launched_in.path());
-    stored["current_cwd"] = json!(reported.path());
-    std::fs::write(&path, stored.to_string()).unwrap();
-    let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
-    #[cfg(windows)]
-    host.use_sandbox_helper(std::env::var_os("ComSpec").unwrap().into());
-
-    let _ = host.restart(&session, None);
-
-    assert_eq!(
-        host.inspect(&session).unwrap().manifest.cwd,
-        launched_in.path().display().to_string(),
-        "a program in the pane chooses what it reports, so a report must not choose what the sandbox opens"
-    );
-    let _ = host.request_shutdown(true);
-}
-
-fn save_a_finished_sandboxed_pane(home: &Path, folder: &Path) {
-    let exited = SessionLifecycle::Exited {
-        code: 0,
-        signal: None,
-    };
-    let session = finished_manifest(home, &WorkspaceId::new(), exited, now_ms());
-    let path = crate::manifest::manifest_path(home, &session);
-    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    stored["launch"]["sandbox"] = json!(true);
-    stored["cwd"] = json!(folder);
-    std::fs::write(&path, stored.to_string()).unwrap();
-}
-
-#[test]
-fn a_server_without_its_saved_sessions_still_restricts_the_folders_of_their_sandboxed_panes() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    save_a_finished_sandboxed_pane(home.path(), project.path());
-    paneflow_home::serve_without_saved_sessions(home.path());
-    let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
-    assert!(host.list(None).is_empty());
-    assert_eq!(
-        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
-        [project.path().canonicalize().unwrap()]
-    );
-    let _ = host.request_shutdown(true);
-}
-
-#[test]
-fn discarding_the_saved_sessions_still_restricts_the_folders_of_their_sandboxed_panes() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    save_a_finished_sandboxed_pane(home.path(), project.path());
-    crate::bootstrap::discard_saved_sessions(home.path()).unwrap();
-    assert!(
-        crate::manifest::list_manifest_paths(home.path())
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
-        [project.path().canonicalize().unwrap()]
-    );
-}
-
-#[test]
-fn a_server_lists_again_the_folders_of_its_sandboxed_panes_but_none_it_would_refuse() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let scripts = paneflow_home::lua_dir_in(home.path());
-    std::fs::create_dir_all(&scripts).unwrap();
-    for cwd in [project.path(), &scripts] {
-        save_a_finished_sandboxed_pane(home.path(), cwd);
-    }
-
-    let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
-
-    let folder = project.path().canonicalize().unwrap();
-    assert_eq!(
-        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
-        std::slice::from_ref(&folder)
-    );
-    host.trust_folder(&folder).unwrap();
-    let _ = host.request_shutdown(true);
-    drop(host);
-    let host = SessionHost::open(home.path(), &endpoint, after_a_stop()).unwrap();
-    assert_eq!(
-        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
-        Vec::<PathBuf>::new(),
-        "a new server keeps the choice"
-    );
-    let _ = host.request_shutdown(true);
-}
-
-#[cfg(windows)]
-#[test]
-fn a_sandboxed_pane_restarted_while_its_endpoint_closes_on_a_connected_client_gets_it_back() {
-    const PATIENCE: Duration = Duration::from_secs(60);
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    let main_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let host = SessionHost::open(home.path(), &main_endpoint, HostTimings::default()).unwrap();
-    let shell_ignoring_the_sandbox_arguments = std::env::var_os("ComSpec").unwrap();
-    host.use_sandbox_helper(shell_ignoring_the_sandbox_arguments.into());
-    let server =
-        crate::server::ServerHandle::spawn(Arc::clone(&host), main_endpoint.clone()).unwrap();
-    let mut request = shell_request(80, 24);
-    request.sandbox = true;
-    request.cwd = Some(cwd.path().display().to_string());
-    let session = host.create(request).unwrap().manifest.session;
-    let endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
-    let whoami = || {
-        let hello = crate::protocol::ClientHello::control("pane-client");
-        let mut client = crate::HostClient::connect(&endpoint, &hello).unwrap();
-        let answer = client.call("system.whoami", json!({})).unwrap();
-        assert_eq!(answer["session"], session.as_str(), "{answer}");
-        client
-    };
-    let still_connected = whoami();
-
-    let (progress, progressed) = std::sync::mpsc::channel();
-    let finish_closing = host.pane_endpoints.hold_next_close(progress.clone());
-    let stopping = {
-        let (host, session) = (Arc::clone(&host), session.clone());
-        std::thread::spawn(move || host.stop(&session, None))
-    };
-    assert!(wait_until(PATIENCE, || !host.pane_endpoint_open(&session)));
-    let restarting = {
-        let (host, session) = (Arc::clone(&host), session.clone());
-        std::thread::spawn(move || {
-            let restarted = host.restart(&session, None);
-            let _ = progress.send(());
-            restarted
-        })
-    };
-    progressed.recv_timeout(PATIENCE).unwrap();
-    finish_closing.send(()).unwrap();
-    let restarted = restarting.join().unwrap().unwrap();
-    assert!(restarted.manifest.launch.sandbox);
-    stopping.join().unwrap().unwrap();
-    drop(whoami());
-
-    drop(still_connected);
-    host.stop(&session, None).unwrap();
-    server.stop().unwrap();
 }
 
 fn kept_history(host: &SessionHost, session: &SessionId) -> (Option<usize>, Option<usize>) {

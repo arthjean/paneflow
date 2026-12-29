@@ -670,12 +670,12 @@ pub struct ListedClient {
     pub info: Option<ClientDescription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "The process the server read on the client's local connection, shown to a caller on the same computer outside every sandbox; left out for a sandboxed or remote caller, a remote client or an unread peer"
+        description = "The process the server read on the client's local connection, shown to a caller on the same computer; left out for a remote caller, a remote client or an unread peer"
     )]
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
+        description = "Who the server knows the client to be. A caller on another computer reads only the kind and transport of the other clients"
     )]
     pub identity: Option<CallerIdentity>,
     #[serde(default)]

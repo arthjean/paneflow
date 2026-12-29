@@ -187,10 +187,6 @@ impl SurfaceDriver for Viewer {
         })
     }
 
-    fn answers_a_sandboxed_pane(&self) -> bool {
-        false
-    }
-
     fn keep_only(&self, held: &dyn Fn() -> HashSet<u64>) {
         if let Some(unsaved) = &self.unsaved {
             unsaved.keep_only(held);

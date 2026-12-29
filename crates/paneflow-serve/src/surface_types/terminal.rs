@@ -5,13 +5,12 @@ use paneflow_api::methods::surface_type::{
     SurfaceAction, SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant,
 };
 use paneflow_config::schema::{SurfaceDefinition, TERMINAL_SURFACE};
-use paneflow_host::host::InheritedSandbox;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::SurfaceDriver;
 use crate::registry::ServeError;
-use crate::structural::{cwd_or_sandbox_folder, inherit_sandbox, terminal_definition};
+use crate::structural::terminal_definition;
 
 pub(super) struct Terminal;
 
@@ -199,7 +198,6 @@ impl SurfaceDriver for Terminal {
             title: "Terminal".into(),
             description: "Runs a program in a terminal.".into(),
             process: true,
-            sandbox: true,
             features: Vec::new(),
             variants: vec![SurfaceVariant {
                 name: "shell".into(),
@@ -317,18 +315,6 @@ impl SurfaceDriver for Terminal {
                 parsed.prompt,
                 None,
             )
-        })
-    }
-
-    fn confine(
-        &self,
-        sandbox: &InheritedSandbox,
-        definition: SurfaceDefinition,
-    ) -> Option<SurfaceDefinition> {
-        Some(SurfaceDefinition {
-            env: inherit_sandbox(Some(sandbox), definition.env.clone()),
-            cwd: cwd_or_sandbox_folder(Some(sandbox), definition.cwd.clone()),
-            ..definition
         })
     }
 

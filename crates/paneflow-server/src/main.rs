@@ -216,7 +216,7 @@ struct ServeArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Load this Lua file of the state home, or of its lua folder, instead of init.lua (defaults to PANEFLOW_CONFIG)"
+        help = "Load this Lua file instead of init.lua (defaults to PANEFLOW_CONFIG)"
     )]
     config: Option<PathBuf>,
     #[arg(
@@ -320,17 +320,6 @@ enum SessionCommand {
         #[arg(long, default_value_t = 24, help = "Initial rows")]
         rows: u16,
         #[arg(
-            long,
-            help = "Run the shell in the 'paneflow' sandbox, reachable only through its own pane endpoints. On macOS its programs cannot open apps or the browser, control other apps, or compile Metal shaders at run time, but files they change, and Xcode's simulators, can still run code outside the sandbox"
-        )]
-        sandbox: bool,
-        #[arg(
-            long,
-            requires = "sandbox",
-            help = "Also refuse unix sockets created outside the sandbox (Landlock ABI 9); the agent can no longer start its own sandbox"
-        )]
-        sandbox_unix_scope: bool,
-        #[arg(
             last = true,
             help = "Arguments passed to the shell, after `--`; never replayed on restart"
         )]
@@ -370,7 +359,6 @@ enum SessionCommand {
 }
 
 fn main() {
-    paneflow_git::search_path::vet_every_launch();
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some(code) = paneflow_host::ssh::askpass(&argv) {
         std::process::exit(code);
@@ -404,9 +392,6 @@ fn main() {
         let arguments: Vec<_> = raw.collect();
         let _copy = paneflow_serve::server_copy::hold_running_copy();
         std::process::exit(paneflow_host::console_guard::guard_main(&arguments));
-    }
-    if first.is_some_and(|first| first == paneflow_host::sandbox::SANDBOX_EXEC_SUBCOMMAND) {
-        std::process::exit(paneflow_host::sandbox::exec_main(raw.collect()));
     }
     #[cfg(windows)]
     if let Some(code) = console_probe() {
@@ -554,7 +539,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     };
     if let Some(config) = config {
         let config = std::path::absolute(&config).unwrap_or(config);
-        if let Err(reason) = paneflow_home::protected_config(home, &config) {
+        if let Err(reason) = paneflow_home::readable_config(&config) {
             eprintln!("paneflow-server: {reason}");
             return EXIT_USAGE;
         }
@@ -711,7 +696,6 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     if host.is_shutting_down() {
         paneflow_host::console_guard::end_an_unanswering_guard_with_nothing_left();
     }
-    paneflow_host::sandbox::close_folders(home);
     if service::was_asked_to_stop() {
         service::end_restoring(home);
         log::info!("paneflow-server: stopped on request");
@@ -774,17 +758,9 @@ fn session(home: &Path, command: SessionCommand) -> i32 {
             workspace,
             cols,
             rows,
-            sandbox,
-            sandbox_unix_scope,
             args,
         } => {
             let mut params = json!({"cols": cols, "rows": rows, "args": args});
-            if sandbox {
-                params["sandbox"] = json!(true);
-            }
-            if sandbox_unix_scope {
-                params["sandbox_unix_scope"] = json!(true);
-            }
             for (key, value) in [
                 ("cwd", cwd),
                 ("shell", shell),

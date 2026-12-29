@@ -419,11 +419,7 @@ fn launch_browser(url: &str) -> Result<(), CliError> {
                     CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
                 );
             }
-            paneflow_process::vet(&mut command)
-                .and_then(|()| command.spawn())
-                .map(|_| ())
-        } else if cfg!(target_os = "linux") {
-            paneflow_process::spawn_first_detached(open::commands(url))
+            command.spawn().map(|_| ())
         } else {
             open::that_detached(url)
         };

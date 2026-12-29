@@ -684,12 +684,6 @@ method! {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct TrustFolderParams {
-    #[schemars(description = "The restricted folder, as Paneflow lists it")]
-    pub folder: String,
-}
-
 pub const SESSION_CREATE: &str = "session.create";
 pub const SESSION_RESTART: &str = "session.restart";
 pub const SESSION_RECONNECT: &str = "session.reconnect";
@@ -709,24 +703,6 @@ method! {
         params: SessionParams,
         result: Fields,
         examples: [({"session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"} => {"retrying": true})],
-    }
-}
-
-method! {
-    SandboxTrustFolder {
-        name: "sandbox.trust_folder",
-        summary: "Let Paneflow run the Git hooks, filters, and agent settings of a folder a sandboxed pane could write. Refused while a sandboxed pane is open there, or while a program it left behind still runs.",
-        owner: HOST,
-        fallback: NO_FALLBACK,
-        audience: Audience::WindowOnly,
-        reply: Reply::Ready,
-        local: true,
-        notes: &[
-            "Only the Paneflow window may call it.",
-        ],
-        params: TrustFolderParams,
-        result: Fields,
-        examples: [({"folder": "/home/me/project"} => {"trusted": true})],
     }
 }
 

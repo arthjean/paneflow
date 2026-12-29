@@ -49,6 +49,7 @@ mod paired_servers;
 mod pane_authorization;
 #[path = "../../paneflow-host/tests/pane_facts.rs"]
 mod pane_facts;
+mod pane_requests;
 mod ports;
 mod program_events;
 #[path = "../../paneflow-host/tests/program_resume.rs"]
@@ -65,14 +66,6 @@ mod remote_surfaces;
 mod restart;
 #[path = "../../paneflow-host/tests/restore_burst.rs"]
 mod restore_burst;
-#[path = "../../paneflow-host/tests/sandboxed_pane.rs"]
-mod sandboxed_pane;
-mod sandboxed_pane_deletions;
-#[path = "../../paneflow-host/tests/sandboxed_pane_macos.rs"]
-mod sandboxed_pane_macos;
-mod sandboxed_pane_requests;
-#[path = "../../paneflow-host/tests/sandboxed_pane_windows.rs"]
-mod sandboxed_pane_windows;
 #[cfg(windows)]
 mod server_rights;
 mod server_surfaces;

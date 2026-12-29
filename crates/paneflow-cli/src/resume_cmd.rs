@@ -15,7 +15,7 @@ const CLIENT_NAME: &str = "paneflow-cli";
 pub enum ResumeCommand {
     #[command(
         about = "List every OSC 7577 record the host keeps, with whether a restore would run it, under which rule, and the command it would run",
-        long_about = "List every OSC 7577 record the host keeps, with whether a restore would run it, under which rule, and the command it would run. An untrusted record shows only its program name as command when a rule names that program, and the reason it is not trusted. The names of the variables a restore sets follow; their values appear only with --json, and never to a sandboxed pane.\n\nExamples:\n  paneflow resume records\n  paneflow resume records --json\n  paneflow resume records --session 123e4567-e89b-42d3-a456-426614174000"
+        long_about = "List every OSC 7577 record the host keeps, with whether a restore would run it, under which rule, and the command it would run. An untrusted record shows only its program name as command when a rule names that program, and the reason it is not trusted. The names of the variables a restore sets follow; their values appear only with --json.\n\nExamples:\n  paneflow resume records\n  paneflow resume records --json\n  paneflow resume records --session 123e4567-e89b-42d3-a456-426614174000"
     )]
     Records {
         #[arg(long, help = "Print the records as JSON")]

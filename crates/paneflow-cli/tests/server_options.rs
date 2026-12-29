@@ -509,22 +509,22 @@ fn the_logs_of_the_background_server_are_read_and_followed() {
 fn a_check_of_the_chosen_configuration_refuses_the_file_the_server_would_refuse() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
-    let mut answers = [project.path(), home.path()].into_iter().map(|folder| {
-        let file = folder.join("mine.lua");
-        std::fs::write(&file, "").unwrap();
+    let file = project.path().join("mine.lua");
+    std::fs::write(&file, "").unwrap();
+    let check = |chosen: &Path| {
         command(home.path(), &["config", "check"])
-            .env("PANEFLOW_CONFIG", &file)
+            .env("PANEFLOW_CONFIG", chosen)
             .output()
             .unwrap()
-    });
-    let refused = answers.next().unwrap();
+    };
+    let refused = check(project.path());
     assert_eq!(refused.status.code(), Some(1));
     assert!(
-        said(&refused).contains("sandboxed pane"),
+        said(&refused).contains("it is not a file"),
         "{}",
         said(&refused)
     );
-    let accepted = answers.next().unwrap();
+    let accepted = check(&file);
     assert!(accepted.status.success(), "{}", said(&accepted));
 }
 

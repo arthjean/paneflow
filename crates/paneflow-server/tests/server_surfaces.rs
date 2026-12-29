@@ -882,22 +882,6 @@ fn a_variable_chooses_the_folder_of_the_server_socket() {
     assert!(await_exit(server));
 }
 
-#[cfg(windows)]
-fn link_folder(link: &Path, target: &Path) {
-    let made = Command::new("cmd.exe")
-        .args(["/d", "/c", "mklink", "/J"])
-        .args([link, target])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
-}
-
-#[cfg(unix)]
-fn link_folder(link: &Path, target: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
 const ONE_ACTION: &str =
     "paneflow.action{ name = 'first', title = 'First', run = function() end }\n";
 
@@ -950,65 +934,31 @@ fn a_relative_path_in_the_configuration_variable_stops_the_start() {
 }
 
 #[test]
-fn a_server_refuses_to_start_from_a_configuration_a_sandboxed_pane_could_write() {
+fn a_server_starts_from_a_configuration_in_any_folder_and_refuses_one_that_is_no_file() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
-    let write = |folder: &Path| {
-        std::fs::create_dir_all(folder).unwrap();
-        let file = folder.join("mine.lua");
-        std::fs::write(&file, ONE_ACTION).unwrap();
-        file
-    };
-    let outside = write(project.path());
-    let worktree = write(&home.path().join("worktrees").join("app").join("one"));
-    let session_data = write(&home.path().join("host").join("session-data").join("one"));
-    std::fs::create_dir(home.path().join("lua")).unwrap();
-    link_folder(&home.path().join("lua").join("linked"), project.path());
-    let linked = home.path().join("lua").join("linked").join("mine.lua");
-    let twice = home.path().join("twice.lua");
-    std::fs::hard_link(&outside, &twice).unwrap();
-    for file in [&outside, &worktree, &session_data, &linked, &twice] {
-        for by_flag in [true, false] {
-            let mut command = Command::new(server_executable());
-            command.arg("--home").arg(home.path()).arg("serve");
-            if by_flag {
-                command.arg("--config").arg(file);
-            } else {
-                command.env("PANEFLOW_CONFIG", file);
-            }
-            let said = refused_start(home.path(), &mut command);
-            assert!(said.contains("sandboxed pane"), "{said}");
+    for by_flag in [true, false] {
+        let mut command = Command::new(server_executable());
+        command.arg("--home").arg(home.path()).arg("serve");
+        if by_flag {
+            command.arg("--config").arg(project.path());
+        } else {
+            command.env("PANEFLOW_CONFIG", project.path());
         }
+        let said = refused_start(home.path(), &mut command);
+        let reason = if by_flag {
+            "no file at"
+        } else {
+            "it is not a file"
+        };
+        assert!(said.contains(reason), "{said}");
     }
-}
-
-#[test]
-fn a_reload_never_follows_a_chosen_configuration_out_of_the_state_home() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let kept = home.path().join("lua").join("kept");
-    std::fs::create_dir_all(&kept).unwrap();
-    let config = kept.join("mine.lua");
-    std::fs::write(&config, ONE_ACTION).unwrap();
-    std::fs::write(
-        project.path().join("mine.lua"),
-        format!("{ONE_ACTION}paneflow.action{{ name = 'second', title = 'Second', run = function() end }}\n"),
-    )
-    .unwrap();
-    let server = started(home.path(), &["--config", config.to_str().unwrap()]);
+    let file = project.path().join("mine.lua");
+    std::fs::write(&file, ONE_ACTION).unwrap();
+    let server = started(home.path(), &["--config", file.to_str().unwrap()]);
     await_call(home.path(), |client| {
         asked(client, "config.status", json!({}))["actions"] == 1
     });
-    std::fs::remove_dir_all(&kept).unwrap();
-    link_folder(&kept, project.path());
-    let mut client = control(home.path());
-    let refused = asked(&mut client, "config.reload", json!({}));
-    assert_eq!(refused["ok"], false, "{refused}");
-    let said = refused["problems"][0]["message"].as_str().unwrap();
-    assert!(said.contains("sandboxed pane"), "{refused}");
-    let actions = asked(&mut client, "action.list", json!({}));
-    assert!(!actions.to_string().contains("second"), "{actions}");
-    drop(client);
     stop_server(server);
 }
 

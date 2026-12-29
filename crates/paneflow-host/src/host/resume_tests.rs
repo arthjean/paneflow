@@ -93,7 +93,6 @@ fn admission(started_at: u64) -> Admission {
             path: "/".into(),
             source: CwdSource::Spawn,
         },
-        sandbox: None,
         facts: Default::default(),
         user: Default::default(),
     }
@@ -127,7 +126,6 @@ fn own_origin() -> PaneOrigin {
         },
         process_session: paneflow_peer::process_session(pid),
         spawn_cwd: "/".into(),
-        sandbox: None,
         helper_dir: None,
     }
 }
@@ -225,7 +223,6 @@ fn pane_owner() -> PaneOwner {
             },
             process_session: None,
             spawn_cwd: "C:\\".into(),
-            sandbox: None,
             helper_dir: None,
             job: Some(Arc::new(
                 paneflow_peer::PaneJob::contain(pid, None).unwrap(),
@@ -720,7 +717,6 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
         },
         process_session: None,
         spawn_cwd: "C:\\".into(),
-        sandbox: None,
         helper_dir: None,
         job: Some(Arc::new(
             paneflow_peer::PaneJob::contain(pid, None).unwrap(),
@@ -936,7 +932,6 @@ impl ResumingPane {
             },
             process_session: runtime.process_session(),
             spawn_cwd: std::env::temp_dir().display().to_string(),
-            sandbox: None,
             helper_dir: None,
             #[cfg(windows)]
             job: runtime.pane_job(),

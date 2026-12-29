@@ -156,11 +156,6 @@ impl Agents {
         Ok(path)
     }
 
-    pub(crate) fn close(&self, session: &SessionId) {
-        let closed = lock(&self.sessions).remove(session);
-        drop(closed);
-    }
-
     pub(crate) fn close_generation(&self, session: &SessionId, generation: SessionGeneration) {
         let closed = {
             let mut sessions = lock(&self.sessions);

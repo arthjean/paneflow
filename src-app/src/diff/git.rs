@@ -499,10 +499,6 @@ pub fn compute_head_diff(worktree_dir: &Path, options: DiffOptions) -> WorktreeD
         error: Some(error),
         ..Default::default()
     };
-    let _refused = match paneflow_git::shares::refused_where_a_pane_writes(worktree_dir) {
-        Ok(refused) => refused,
-        Err(error) => return failed(error),
-    };
     let toplevel = match try_worktree_toplevel(worktree_dir) {
         Ok(Some(toplevel)) => toplevel,
         Ok(None) => return failed(NOT_A_GIT_REPOSITORY.to_string()),

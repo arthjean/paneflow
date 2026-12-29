@@ -34,7 +34,6 @@ Areas most relevant to Paneflow's threat model:
 - the **agent-facing surface** of that server: how the server identifies each
   caller, and how it admits another machine only through a paired device or a
   listener the user opened. Any local program may act on any pane by design,
-  including from a sandboxed pane,
 - the **in-app updater** (download, signature verification, atomic install),
 - PTY handling and any path where untrusted agent or terminal output reaches a
   privileged surface (for example OS notifications).

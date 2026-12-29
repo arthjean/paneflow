@@ -57,8 +57,6 @@ static GIT_PROBE_SPAWNS: Counter = Counter::new();
 
 static GIT_USER_ACTION_SPAWNS: Counter = Counter::new();
 
-static PATHS_FOLLOWED: Counter = Counter::new();
-
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static COUNTED_ON_THIS_THREAD: std::cell::RefCell<std::collections::BTreeMap<usize, u64>> =
@@ -105,14 +103,6 @@ pub fn profile_counter(probe: bool) -> &'static Counter {
 pub fn record_spawn(probe: bool, subcommand: Option<&str>) {
     count(profile_counter(probe));
     count(subcommand_counter(subcommand));
-}
-
-pub fn paths_followed() -> &'static Counter {
-    &PATHS_FOLLOWED
-}
-
-pub(crate) fn record_a_path_followed() {
-    count(&PATHS_FOLLOWED);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

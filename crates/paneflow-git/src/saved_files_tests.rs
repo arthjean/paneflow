@@ -15,9 +15,6 @@ struct Bench {
 impl Bench {
     fn with(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        crate::hardening::read_sandboxed_folders_from(&home);
         let repo = dir.path().join("repo");
         fixture::committed_repo(&repo, files);
         Self {
@@ -328,27 +325,6 @@ fn commits_no_branch_holds_come_back() {
     assert_eq!(read(&restored, "a.txt"), "committed here\n");
 }
 
-#[test]
-fn a_tracked_file_behind_an_ignored_link_out_is_never_stored() {
-    let bench = Bench::with(&[("local/key", "committed\n"), ("a.txt", "a\n")]);
-    write(&bench.repo, ".gitignore", "local\n");
-    fixture::commit_all(&bench.repo, "ignore");
-    let checkout = bench.checkout();
-    paneflow_home::record_sandboxed_folder(&bench.at("home"), &checkout).unwrap();
-    write(&bench.at("outside"), "key", "secret\n");
-    std::fs::remove_dir_all(checkout.join("local")).unwrap();
-    fixture::link_directory(&bench.at("outside"), &checkout.join("local"));
-
-    let snapshot = bench.remove(&checkout).unwrap();
-
-    let stored = fixture::run(
-        &bench.repo,
-        &["ls-tree", "-r", "--name-only", &snapshot.commit],
-    );
-    assert_eq!(stored, ".gitignore\na.txt\n");
-    assert_eq!(read(&bench.at("outside"), "key"), "secret\n");
-}
-
 #[cfg(windows)]
 #[test]
 fn a_file_deeper_than_windows_paths_go_by_default_comes_back() {
@@ -582,70 +558,6 @@ fn a_worktree_whose_branch_has_no_commit_says_how_to_go_on() {
     assert_eq!(bench.remove(&deleted), None);
 }
 
-#[test]
-fn a_link_inside_a_submodule_never_leads_git_out_of_a_sandboxed_folder() {
-    let (bench, checkout) = bench_with_a_submodule();
-    let submodule = checkout.join("libs/sub");
-    let outside = bench.at("outside");
-    fixture::committed_repo(&outside, &[("a.txt", "a\n")]);
-    let ran = bench.at("ran");
-    let marker = ran.display().to_string().replace('\\', "/");
-    for (key, value) in [
-        ("core.repositoryformatversion", "1".to_string()),
-        ("extensions.partialclone", "origin".to_string()),
-        ("remote.origin.promisor", "true".to_string()),
-        ("remote.origin.url", outside.display().to_string()),
-        (
-            "remote.origin.uploadpack",
-            format!("echo fetched >> '{marker}'; git-upload-pack"),
-        ),
-    ] {
-        fixture::run(&outside, &["config", key, &value]);
-    }
-    let missing = "1111111111111111111111111111111111111111";
-    write(&outside, ".git/refs/heads/planted", &format!("{missing}\n"));
-    write(&outside, ".git/refs/heads/main", &format!("{missing}\n"));
-    let gitlink = format!("160000,{missing},inner");
-    fixture::run(
-        &submodule,
-        &["update-index", "--add", "--cacheinfo", &gitlink],
-    );
-    fixture::link_directory(&outside, &submodule.join("inner"));
-    paneflow_home::record_sandboxed_folder(&bench.at("home"), &checkout).unwrap();
-
-    let _ = worktree::is_clean(&checkout);
-    let refused = worktree::snapshot_and_remove(&bench.repo, &checkout).unwrap_err();
-
-    assert!(
-        refused.contains("libs/sub has uncommitted changes"),
-        "{refused}"
-    );
-    assert!(!ran.exists(), "{refused}");
-}
-
-#[test]
-fn an_index_that_names_a_file_outside_a_sandboxed_folder_is_refused() {
-    for (kept, planted) in [
-        ("zz/outside.txt", "../outside.txt"),
-        ("zz127.0.0.1/share", "//127.0.0.1/share"),
-    ] {
-        let bench = Bench::with(&[(kept, "a\n")]);
-        let checkout = bench.checkout();
-        paneflow_home::record_sandboxed_folder(&bench.at("home"), &checkout).unwrap();
-        let index = fixture::run(&checkout, &["rev-parse", "--absolute-git-dir"]);
-        let index = Path::new(index.trim()).join("index");
-        let mut bytes = std::fs::read(&index).unwrap();
-        let at = bytes
-            .windows(kept.len())
-            .position(|name| name == kept.as_bytes())
-            .unwrap();
-        bytes[at..at + planted.len()].copy_from_slice(planted.as_bytes());
-        std::fs::write(&index, bytes).unwrap();
-
-        bench.refuses_to_remove(&checkout, "its index names a file outside of it");
-    }
-}
-
 #[cfg(windows)]
 #[test]
 fn a_folder_git_cannot_read_is_never_taken_for_an_empty_one() {
@@ -670,9 +582,6 @@ fn a_folder_git_cannot_read_is_never_taken_for_an_empty_one() {
 }
 
 type Case<Act> = (&'static str, Act);
-
-#[cfg(windows)]
-type InABench = fn(&Bench, &Path);
 
 const NO_REMOTE: &str = "has commits no remote holds";
 
@@ -935,116 +844,6 @@ fn a_branch_name_never_enters_a_command_shown_to_the_user() {
 }
 
 #[cfg(windows)]
-fn link_to_a_share(link: &Path) {
-    std::os::windows::fs::symlink_dir(r"\\127.0.0.1\none", link)
-        .unwrap_or_else(|error| panic!("turn on Developer Mode to make links: {error}"));
-}
-
-#[cfg(windows)]
-#[test]
-fn a_share_named_inside_a_sandboxed_folder_is_never_opened() {
-    let plant: [Case<InABench>; 16] = [
-        ("pointer", |_, checkout| {
-            write(checkout, "deps/x/.git", "gitdir: //127.0.0.1/none/x\n");
-        }),
-        ("device", |_, checkout| {
-            write(
-                checkout,
-                "deps/x/.git",
-                "gitdir: \\\\?\\UNC\\127.0.0.1\\none\n",
-            );
-        }),
-        ("untracked pointer", |_, checkout| {
-            write(checkout, "x/.git", "gitdir: \\/127.0.0.1/none/x\n");
-        }),
-        ("commondir", |_, checkout| {
-            fixture::init(&checkout.join("deps/x"));
-            write(checkout, "deps/x/.git/commondir", "//127.0.0.1/none/x\n");
-        }),
-        ("alternates", |bench, _| {
-            let list = ".git/objects/info/alternates";
-            write(&bench.repo, list, "//127.0.0.1/none/objects\n");
-        }),
-        ("quoted alternates", |bench, _| {
-            let list = ".git/objects/info/alternates";
-            let quoted = "\"\\057\\057127.0.0.1/none/objects\"\n";
-            write(&bench.repo, list, quoted);
-        }),
-        ("alternates that are not UTF-8", |bench, _| {
-            let list = bench.repo.join(".git/objects/info/alternates");
-            std::fs::write(list, b"\xff\n//127.0.0.1/none/objects\n").unwrap();
-        }),
-        ("long alternates", |bench, _| {
-            let list = format!("{}//127.0.0.1/none/objects\n", "#\n".repeat(64 * 1024));
-            write(&bench.repo, ".git/objects/info/alternates", &list);
-        }),
-        ("commondir that is not UTF-8", |_, checkout| {
-            fixture::init(&checkout.join("deps/x"));
-            let shared = checkout.join("deps/x/.git/commondir");
-            std::fs::write(shared, b"//127.0.0.1/none/\xff\n").unwrap();
-        }),
-        ("pointer after a carriage return", |_, checkout| {
-            write(checkout, "deps/x/.git", "gitdir:\r//127.0.0.1/none/x\n");
-        }),
-        ("commondir after a carriage return", |_, checkout| {
-            fixture::init(&checkout.join("deps/x"));
-            write(checkout, "deps/x/.git/commondir", "\r//127.0.0.1/none/x\n");
-        }),
-        ("alternates without end", |bench, _| {
-            let named: String = (0..200).map(|at| format!("../{at}\n")).collect();
-            write(&bench.repo, ".git/objects/info/alternates", &named);
-        }),
-        ("a link among the submodules", |bench, checkout| {
-            let git_dir = fixture::run(checkout, &["rev-parse", "--absolute-git-dir"]);
-            let modules = Path::new(git_dir.trim()).join("modules");
-            std::fs::create_dir(&modules).unwrap();
-            fixture::link_directory(&bench.repo, &modules.join("planted"));
-        }),
-        ("a link in the way of a pointer", |_, checkout| {
-            link_to_a_share(&checkout.join("deps"));
-            write(checkout, "x/.git", "gitdir: ../deps/x\n");
-        }),
-        ("a git directory that is a link", |_, checkout| {
-            std::fs::create_dir_all(checkout.join("deps/x")).unwrap();
-            link_to_a_share(&checkout.join("deps/x/.git"));
-        }),
-        ("another worktree", |bench, _| {
-            let pointer = ".git/worktrees/other/gitdir";
-            write(&bench.repo, pointer, "//127.0.0.1/none/.git\n");
-        }),
-    ];
-    let mut opened = Vec::new();
-    for (how, plant) in plant {
-        let bench = Bench::with(&[(".gitignore", "deps/\n")]);
-        let checkout = bench.checkout();
-        for folder in [&bench.repo, &checkout] {
-            paneflow_home::record_sandboxed_folder(&bench.at("home"), folder).unwrap();
-        }
-        plant(&bench, &checkout);
-
-        let outcome = match worktree::snapshot_and_remove(&bench.repo, &checkout) {
-            Ok(_) => "removed".to_string(),
-            Err(refused) => refused,
-        };
-        let is_refused = [
-            "names a folder on another computer: ",
-            "quotes a path",
-            "invalid gitfile format",
-            "more than 64 repositories",
-            "is a link, which Paneflow does not follow",
-            "is a link that Git would write through",
-            "Paneflow cannot read",
-        ]
-        .iter()
-        .any(|reason| outcome.contains(reason));
-        if !is_refused || !checkout.join(".gitignore").exists() {
-            opened.push(format!("{how}: {outcome}"));
-        }
-    }
-    assert_eq!(opened, [""; 0], "{opened:#?}");
-}
-
-#[cfg(windows)]
 #[test]
 fn a_committed_name_that_leaves_the_folder_is_never_looked_up() {
     let bench = Bench::with(&[("a.txt", "a\n")]);
@@ -1071,44 +870,13 @@ fn a_committed_name_that_leaves_the_folder_is_never_looked_up() {
     let committed = super::parse_listing(fixture::run(&checkout, &list).as_bytes()).unwrap();
     assert!(committed.contains_key(outside.as_bytes()));
     let patience = std::time::Duration::from_secs(60);
-    let seed = super::Seed::read(&checkout, &committed, &[], false, patience).unwrap();
+    let seed = super::Seed::read(&checkout, &committed, patience).unwrap();
     assert!(!seed.followed.contains_key(outside.as_bytes()));
 
     let snapshot = bench.remove(&checkout).expect("the index differs");
 
     let list = ["ls-tree", "-r", "--name-only", &snapshot.commit];
     assert_eq!(fixture::run(&bench.repo, &list), "a.txt\n");
-}
-
-#[test]
-fn a_filter_planted_in_a_submodule_never_runs_when_a_sandboxed_worktree_is_saved() {
-    let (bench, checkout) = bench_with_a_submodule();
-    let submodule = checkout.join("libs/sub");
-    let git_dir = fixture::run(&submodule, &["rev-parse", "--absolute-git-dir"]);
-    let ran = bench.at("ran");
-    let marker = ran.display().to_string().replace('\\', "/");
-    let command = format!("echo ran >> '{marker}'; cat");
-    fixture::run(&submodule, &["config", "filter.planted.clean", &command]);
-    write(
-        Path::new(git_dir.trim()),
-        "info/attributes",
-        "* filter=planted\n",
-    );
-    write(&submodule, "lib.rs", "lib\n");
-    let touched = std::fs::File::options()
-        .write(true)
-        .open(submodule.join("lib.rs"))
-        .unwrap();
-    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    touched.set_modified(earlier).unwrap();
-    drop(touched);
-    write(&checkout, "a.txt", "edited\n");
-    paneflow_home::record_sandboxed_folder(&bench.at("home"), &checkout).unwrap();
-
-    let outcome = worktree::snapshot_and_remove(&bench.repo, &checkout);
-
-    assert!(!ran.exists(), "{outcome:?}");
-    assert!(outcome.is_ok_and(|snapshot| snapshot.is_some()));
 }
 
 #[test]
@@ -1255,12 +1023,9 @@ fn a_clean_submodule_taken_away_never_stops_a_removal() {
             std::fs::remove_dir_all(checkout.join("libs")).unwrap();
         }),
     ];
-    for (at, (how, take_away)) in ways.into_iter().enumerate() {
+    for (how, take_away) in ways {
         let (bench, checkout) = bench_with_a_submodule();
         take_away(&checkout);
-        if at == 0 {
-            paneflow_home::record_sandboxed_folder(&bench.at("home"), &checkout).unwrap();
-        }
         let outcome = worktree::snapshot_and_remove(&bench.repo, &checkout);
         assert!(matches!(outcome, Ok(Some(_))), "{how}: {outcome:?}");
         assert!(!checkout.exists(), "{how}");
@@ -1345,29 +1110,24 @@ fn a_commit_left_behind_on_a_detached_head_is_kept_and_comes_back_in_the_log() {
         left.push(fixture::run(&checkout, &["rev-parse", "HEAD"]));
         fixture::run(&checkout, &["switch", "-q", "feat/x"]);
     }
-    for sandboxed in [false, true] {
-        if sandboxed {
-            paneflow_home::record_sandboxed_folder(&bench.at("home"), &checkout).unwrap();
-        }
-        let snapshot = bench.remove(&checkout).expect("the commits are kept");
-        let forget = ["reflog", "expire", "--expire=all", "--all"];
-        fixture::run(&bench.repo, &forget);
-        fixture::run(&bench.repo, &["gc", "-q", "--prune=now"]);
+    let snapshot = bench.remove(&checkout).expect("the commits are kept");
+    let forget = ["reflog", "expire", "--expire=all", "--all"];
+    fixture::run(&bench.repo, &forget);
+    fixture::run(&bench.repo, &["gc", "-q", "--prune=now"]);
 
-        let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
+    let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
 
-        assert_eq!(restored, checkout);
-        let branch = ["symbolic-ref", "--short", "HEAD"];
-        assert_eq!(fixture::run(&restored, &branch), "feat/x\n");
-        assert_eq!(status(&restored), "");
-        let log = ["log", "--walk-reflogs", "--format=%H", "HEAD"];
-        let log = fixture::run(&restored, &log);
-        assert!(
-            left.iter().all(|commit| log.contains(commit.trim())),
-            "{log}"
-        );
-        assert_eq!(fixture::run(&restored, &["stash", "list"]), "");
-    }
+    assert_eq!(restored, checkout);
+    let branch = ["symbolic-ref", "--short", "HEAD"];
+    assert_eq!(fixture::run(&restored, &branch), "feat/x\n");
+    assert_eq!(status(&restored), "");
+    let log = ["log", "--walk-reflogs", "--format=%H", "HEAD"];
+    let log = fixture::run(&restored, &log);
+    assert!(
+        left.iter().all(|commit| log.contains(commit.trim())),
+        "{log}"
+    );
+    assert_eq!(fixture::run(&restored, &["stash", "list"]), "");
 }
 
 const FORMATS: [&str; 2] = ["files", "reftable"];
@@ -2207,7 +1967,7 @@ fn commits_made_in_a_clone_after_a_cut_removal_are_never_deleted_unsaid() {
 
 #[test]
 fn a_folder_swapped_for_a_link_during_a_removal_never_costs_the_repository_behind_it() {
-    use crate::hardening::{Moment, while_a_live_pane};
+    use crate::moments::{Moment, while_another_program};
     const ONCE_CHECKED: Option<usize> = None;
     for was_emptied in [true, false] {
         for at in [Some(1), Some(6), ONCE_CHECKED] {
@@ -2224,7 +1984,7 @@ fn a_folder_swapped_for_a_link_during_a_removal_never_costs_the_repository_behin
                 let (outside, aside) = (outside.clone(), aside.clone());
                 let parent = checkout.parent().unwrap().to_path_buf();
                 move |moment| {
-                    let is_a_check = matches!(moment, Moment::BeforeGit | Moment::BeforeTheClaim);
+                    let is_a_check = moment == Moment::BeforeGit;
                     calls.set(calls.get() + usize::from(is_a_check));
                     let is_now = at.map_or(!is_a_check, |at| is_a_check && at == calls.get());
                     if !is_now || aside.exists() {
@@ -2240,7 +2000,7 @@ fn a_folder_swapped_for_a_link_during_a_removal_never_costs_the_repository_behin
                 }
             };
 
-            let removed = while_a_live_pane(swap, || {
+            let removed = while_another_program(swap, || {
                 worktree::snapshot_and_remove(&bench.repo, &checkout)
             });
 
@@ -2289,4 +2049,59 @@ fn a_gitignore_held_open_leaves_no_snapshot_of_its_line_ends() {
     cut_a_removal(&bench, &checkout, ".gitignore");
 
     assert_eq!(bench.remove(&checkout), None);
+}
+
+#[test]
+fn a_restored_worktree_whose_place_is_unreadable_is_not_said_to_exist() {
+    let bench = Bench::with(&[("a.txt", "a\n")]);
+    let checkout = bench.checkout();
+    write(&checkout, "new", "saved\n");
+    let snapshot = bench.remove(&checkout).unwrap();
+    std::fs::create_dir_all(&checkout).unwrap();
+    let hidden = fixture::Hidden::at(&checkout);
+
+    let refused = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap_err();
+
+    assert!(refused.contains("cannot check"), "{refused}");
+    drop(hidden);
+    let refused = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap_err();
+    assert!(refused.contains("exists; remove it first"), "{refused}");
+}
+
+#[test]
+fn a_restored_worktree_waits_for_the_checkout_hook_of_the_repository() {
+    let bench = Bench::with(&[("a.txt", "a\n")]);
+    let checkout = bench.checkout();
+    write(&checkout, "a.txt", "work\n");
+    let snapshot = bench.remove(&checkout).unwrap();
+    let slow = "#!/bin/sh\ngit symbolic-ref -q HEAD >/dev/null && sleep 11\nexit 0\n";
+    write(&bench.repo, ".git/hooks/post-checkout", slow);
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        bench.repo.join(".git/hooks/post-checkout"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+
+    let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
+
+    assert_eq!(read(&restored, "a.txt"), "work\n");
+}
+
+#[test]
+fn a_worktree_is_saved_and_removed_even_when_every_git_call_starts_slowly() {
+    use crate::moments::{Moment, while_another_program};
+    let bench = Bench::with(&[("a.txt", "a\n")]);
+    let checkout = bench.checkout();
+    write(&checkout, "a.txt", "work\n");
+    let start_slowly = |moment| {
+        if moment == Moment::BeforeGit {
+            std::thread::sleep(std::time::Duration::from_millis(2_500));
+        }
+    };
+
+    let snapshot = while_another_program(start_slowly, || bench.remove(&checkout)).unwrap();
+
+    let saved = format!("{}:a.txt", snapshot.commit);
+    assert_eq!(fixture::run(&bench.repo, &["show", &saved]), "work\n");
 }

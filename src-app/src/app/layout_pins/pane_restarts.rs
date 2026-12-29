@@ -1,0 +1,276 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext};
+use paneflow_config::schema::{SessionId, SurfaceDefinition};
+use paneflow_layout::{Direction, Edge, NewPane, NewSurface, Op, SlotId, SurfaceId};
+
+use super::Rig;
+use crate::pane::PaneSurface;
+use crate::terminal::TerminalView;
+use crate::terminal::host_link::HostLinkState;
+use crate::terminal::view::DisplayOnlyTerminals;
+
+const PATIENCE: Duration = Duration::from_secs(60);
+const PANE: SlotId = SlotId(9_000);
+const SURFACE: SurfaceId = SurfaceId(9_001);
+
+fn real(folder: &Path) -> PathBuf {
+    paneflow_launch::cwd::strip_verbatim_prefix(folder.canonicalize().expect("a folder"))
+}
+
+struct Bench<'a> {
+    folder: tempfile::TempDir,
+    started_in: PathBuf,
+    host: Arc<paneflow_host::SessionHost>,
+    server: paneflow_host::ServerHandle,
+    rig: Rig<'a>,
+}
+
+impl<'a> Bench<'a> {
+    fn open(cx: &'a mut TestAppContext) -> Self {
+        let folder = tempfile::tempdir().expect("the test folder");
+        let started_in = std::env::current_dir().expect("the test folder");
+        std::env::set_current_dir(folder.path()).expect("a temporary current folder");
+        assert!(
+            real(&std::env::current_dir().expect("the current folder"))
+                .starts_with(real(&std::env::temp_dir())),
+            "the pane may open only in a temporary folder"
+        );
+        let mut rig = Rig::mount(cx);
+        rig.workspace("alpha");
+        let config = serde_json::json!({"default_shell": "cmd.exe", "shell_integration": false});
+        let home = paneflow_home::paneflow_home().expect("the isolated home");
+        std::fs::write(home.join("paneflow.json"), config.to_string()).expect("the config");
+        let config = serde_json::from_value(config).expect("a config");
+        rig.cx.update(|_, cx| {
+            crate::config_snapshot::publish(&config, cx);
+            cx.remove_global::<DisplayOnlyTerminals>();
+        });
+        let endpoint = paneflow_home::host_endpoint_path(&home);
+        let host =
+            paneflow_host::SessionHost::open(&home, &endpoint, Default::default()).expect("a host");
+        let server =
+            paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).expect("a server");
+        Self {
+            folder,
+            started_in,
+            host,
+            server,
+            rig,
+        }
+    }
+
+    fn show(&mut self, definition: SurfaceDefinition) {
+        self.change(|state| Op::Split {
+            target: state.workspaces[0]
+                .slots()
+                .next()
+                .expect("the first pane")
+                .id,
+            direction: Direction::Vertical,
+            edge: Edge::After,
+            pane: NewPane {
+                id: PANE,
+                surfaces: vec![NewSurface {
+                    id: SURFACE,
+                    definition: SurfaceDefinition {
+                        surface_type: Some("terminal".into()),
+                        ..definition
+                    },
+                }],
+                active: 0,
+            }
+            .into(),
+            focus: true,
+            ratio: None,
+        });
+    }
+
+    fn change(&mut self, op: impl FnOnce(&paneflow_layout::State) -> Op) {
+        self.rig.act(|app, _, cx| {
+            let mut server = app.layout.model().clone();
+            for id in [PANE.0, SURFACE.0] {
+                server.reserve_exact(id);
+            }
+            let op = op(server.state());
+            server.apply(op, 0).expect("the server changes the layout");
+            app.reconcile_layout(server.snapshot(), cx);
+        });
+    }
+
+    fn view(&mut self) -> Entity<TerminalView> {
+        self.rig
+            .cx
+            .read(|cx| match self.rig.app.read(cx).layout.surface(SURFACE) {
+                Some(PaneSurface::Terminal(view)) => view,
+                _ => panic!("the pane shows no terminal"),
+            })
+    }
+
+    fn settle(&mut self, what: &str, done: impl Fn(&HostLinkState) -> bool) -> HostLinkState {
+        let view = self.view();
+        self.settle_view(&view, what, done)
+    }
+
+    fn settle_view(
+        &mut self,
+        view: &Entity<TerminalView>,
+        what: &str,
+        done: impl Fn(&HostLinkState) -> bool,
+    ) -> HostLinkState {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            self.rig.cx.run_until_parked();
+            let link = self
+                .rig
+                .cx
+                .read(|cx| view.read(cx).terminal.host_link.clone());
+            if done(&link) {
+                return link;
+            }
+            assert!(Instant::now() < deadline, "not {what}: {link:?}");
+            std::thread::sleep(Duration::from_millis(20));
+            self.rig
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(20));
+        }
+    }
+
+    fn ended(&mut self) {
+        self.settle("ended", |link| matches!(link, HostLinkState::Ended(_)));
+    }
+
+    fn start_again(&mut self) {
+        let view = self.view();
+        self.rig
+            .cx
+            .update(|_, cx| view.update(cx, |view, cx| view.resume_hosted_session(cx)));
+    }
+
+    fn launched(&mut self) -> paneflow_host::manifest::SessionManifest {
+        self.settle("attached", |link| {
+            assert!(
+                !matches!(link, HostLinkState::Unavailable(_)),
+                "the pane does not come back: {link:?}"
+            );
+            *link == HostLinkState::Attached
+        });
+        let view = self.view();
+        let session = self
+            .rig
+            .cx
+            .read(|cx| view.read(cx).terminal.session_id.clone());
+        self.host
+            .inspect(&session)
+            .expect("the launched program")
+            .manifest
+    }
+
+    fn close(mut self) {
+        self.change(|_| Op::ClosePane {
+            pane: PANE,
+            undoable_for_secs: 0,
+        });
+        let _ = self.host.request_shutdown(true);
+        self.server.stop().expect("the server stops");
+        std::env::set_current_dir(self.started_in).expect("the test folder");
+    }
+}
+
+#[gpui::test]
+fn a_pane_whose_session_the_server_lost_starts_as_the_layout_describes_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_pane_whose_session_the_server_lost_starts_as_the_layout_describes_it,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let env = HashMap::from([("PF_PROFILE".to_string(), "work".to_string())]);
+    let folder = real(bench.folder.path());
+    bench.show(SurfaceDefinition {
+        session: Some(SessionId::new()),
+        cwd: Some(folder.display().to_string()),
+        env: Some(env),
+        ..SurfaceDefinition::default()
+    });
+    bench.ended();
+    bench.start_again();
+    let launched = bench.launched();
+    assert_eq!(real(Path::new(&launched.cwd)), folder);
+    assert_eq!(
+        launched.launch.env.get("PF_PROFILE").map(String::as_str),
+        Some("work")
+    );
+    bench.close();
+}
+
+#[gpui::test]
+fn a_floated_pane_docked_again_moves_off_a_removed_worktree(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_floated_pane_docked_again_moves_off_a_removed_worktree) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let [worktree, repository] = ["worktree", "repository"].map(|name| {
+        let folder = bench.folder.path().join(name);
+        std::fs::create_dir(&folder).expect("a test folder");
+        real(&folder)
+    });
+    let session = SessionId::new();
+    bench
+        .host
+        .create(paneflow_host::CreateSession {
+            session: Some(session.clone()),
+            cwd: Some(worktree.display().to_string()),
+            shell: Some("cmd.exe".into()),
+            ..Default::default()
+        })
+        .expect("a program in the worktree");
+    bench.show(SurfaceDefinition {
+        session: Some(session.clone()),
+        ..SurfaceDefinition::default()
+    });
+    assert_eq!(real(Path::new(&bench.launched().cwd)), worktree);
+    bench.change(|_| Op::FloatPane {
+        pane: PANE,
+        bounds: paneflow_layout::Bounds {
+            x: 0.2,
+            y: 0.2,
+            width: 0.5,
+            height: 0.5,
+        },
+    });
+    bench.change(|state| Op::MovePane {
+        pane: PANE,
+        target: state.workspaces[0]
+            .slots()
+            .next()
+            .expect("the first pane")
+            .id,
+        direction: Direction::Vertical,
+        edge: Edge::After,
+        ratio: None,
+    });
+    let view = bench.view();
+    let moved_to = repository.clone();
+    bench
+        .rig
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.relaunch_in(moved_to, cx)));
+    bench.host.stop(&session, None).expect("the program stops");
+    let deadline = Instant::now() + PATIENCE;
+    while bench
+        .rig
+        .cx
+        .read(|cx| view.read(cx).terminal.session_id == session)
+    {
+        assert!(Instant::now() < deadline, "the pane never started again");
+        bench.rig.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(real(Path::new(&bench.launched().cwd)), repository);
+    bench.close();
+}

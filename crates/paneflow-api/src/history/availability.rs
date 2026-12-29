@@ -93,10 +93,11 @@ mod tests {
                 "workspace.list_surfaces",
                 &|given| json!({"surfaces": [surface(given)]}),
             ),
-            (
-                "surface_type.list",
-                &|given| json!({"types": [surface(given)]}),
-            ),
+            ("surface_type.list", &|given| {
+                let mut listed = surface(given);
+                listed["sandbox"] = json!(false);
+                json!({"types": [listed]})
+            }),
         ];
         for (method, answer) in answers {
             let down = |revision| {

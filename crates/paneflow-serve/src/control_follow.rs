@@ -44,8 +44,7 @@ pub fn follow(
     caller: &Caller<'_>,
     sink: FrameSink,
 ) -> Result<Value, ServeError> {
-    let (params, authority) =
-        registry()?.authorize_stream(worker, method, params, caller.principal)?;
+    let (params, authority) = registry()?.authorize_stream(method, params, caller.principal)?;
     match method {
         "agent.follow" => follow_agents(worker, sink),
         "events.follow" => follow_events(worker, &params, sink),

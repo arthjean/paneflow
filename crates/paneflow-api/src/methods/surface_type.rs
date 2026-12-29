@@ -242,10 +242,6 @@ pub struct SurfaceType {
         description = "Whether a surface of this type is a process the server runs. Without one, the type says when the surface ends"
     )]
     pub process: bool,
-    #[schemars(
-        description = "Whether a sandboxed pane may create one, which then stays in the same sandbox. When false such a pane is refused"
-    )]
-    pub sandbox: bool,
     #[schemars(description = "Optional abilities of the type, by name")]
     pub features: Vec<String>,
     #[schemars(description = "The ways to create the type; the first one is the default")]
@@ -551,7 +547,6 @@ method! {
                 "title": "Document",
                 "description": "Shows a Markdown file.",
                 "process": false,
-                "sandbox": false,
                 "features": [],
                 "variants": [{
                     "name": "markdown",
@@ -581,9 +576,8 @@ method! {
         ordered: true,
         notes: &[
             "The answer comes once the surface runs. A surface that cannot start is not created. A type whose availability says it is unavailable refuses with the code surface_unavailable.",
-            "A sandboxed pane creates only the types whose sandbox field is true, and brings back only a surface that stays in its sandbox. It cannot create one on a host.",
             "With host, the variant, its options and paths are those of the host. A host that is unknown, cannot be reached or lacks the type creates nothing, and the error says why.",
-            "The terminal.shell options also accept initial theme colors. An explicit but invalid working directory falls back to the account directory outside a sandbox or worktree. Strings and numbers set environment variables, while false or null remove a variable before Paneflow supplies its managed environment.",
+            "The terminal.shell options also accept initial theme colors. An explicit but invalid working directory falls back to the account directory outside a worktree. Strings and numbers set environment variables, while false or null remove a variable before Paneflow supplies its managed environment.",
         ],
         params: CreateParams,
         result: Created,

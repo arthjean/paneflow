@@ -3,8 +3,6 @@ use super::*;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
-const RESTRICTED_FOLDER_TOOLTIP: &str = "Restricted: Paneflow ignores this folder's Git hooks, filters, and agent settings, because a sandboxed pane could write it. Close that pane, then trust the folder in Settings › Worktrees.";
-
 impl PaneFlowApp {
     pub(super) fn render_workspace_row(
         &self,
@@ -27,15 +25,9 @@ impl PaneFlowApp {
         let pick = SidebarPick::Workspace(ws_id);
         let shape = self.sidebar_pick_shape(pick);
         let picked = shape.picked;
-        let restricted = crate::sandbox_panes::is_restricted(&ws.cwd);
         let row_name: SharedString = format!(
-            "{}{}{}",
+            "{}{}",
             ws.title,
-            if restricted {
-                ", restricted folder"
-            } else {
-                ""
-            },
             if picked >= 0.5 { ", selected" } else { "" }
         )
         .into();
@@ -128,22 +120,11 @@ impl PaneFlowApp {
             .child(self.sidebar_filter_label(title, cx));
 
         let row_content_width = sidebar_heading_content_width(self.sidebar_width());
-        let title_main = div()
-            .child(sidebar_title_with_trailing(
-                title_el,
-                self.render_workspace_branch_label(ws, cx),
-                SIDEBAR_BRANCH_GAP,
-            ))
-            .children(restricted.then(|| {
-                div()
-                    .id(SharedString::from(format!("ws-restricted-{ws_id}")))
-                    .debug_selector(move || format!("ws-restricted-{ws_id}"))
-                    .flex_none()
-                    .delayed_tooltip(crate::ui_primitives::text_tooltip(
-                        RESTRICTED_FOLDER_TOOLTIP,
-                    ))
-                    .child(crate::pane_group::sandbox_tab_marker(ui.text_muted_color))
-            }));
+        let title_main = div().child(sidebar_title_with_trailing(
+            title_el,
+            self.render_workspace_branch_label(ws, cx),
+            SIDEBAR_BRANCH_GAP,
+        ));
         let diffstat = self.render_workspace_diffstat(ws);
         let has_diffstat = diffstat.is_some();
         let lane_slot = lane.is_some().then(|| {

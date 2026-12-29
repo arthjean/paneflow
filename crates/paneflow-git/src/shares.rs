@@ -14,10 +14,6 @@ const QUESTION_DEADLINE: Duration = crate::command::time_allowed(Duration::from_
 
 const SETTINGS_CAP: u64 = 4 * 1024 * 1024;
 
-const LISTING_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(60));
-
-const LISTING_CAP: u64 = 256 * 1024 * 1024;
-
 const NAMES_ANOTHER_FILE: &[&[u8]] = &[b"include", b"excludesfile", b"attributesfile"];
 
 pub struct SharesRefused {
@@ -32,23 +28,7 @@ pub fn refuse_indirect_shares(path: &Path) -> Result<Option<SharesRefused>, Stri
     }
 }
 
-pub fn refused_where_a_pane_writes(folder: &Path) -> Result<Option<SharesRefused>, String> {
-    if cfg!(windows)
-        && (NoNetworkShares::already_on_this_thread()
-            || crate::hardening::reads_without_shares(folder)?)
-    {
-        refused_here().map(Some)
-    } else {
-        Ok(None)
-    }
-}
-
-pub(crate) fn refused_for_a_read(question: &Command) -> Result<Option<SharesRefused>, String> {
-    let is_refused = cfg!(windows) && crate::hardening::asks_without_shares(question)?;
-    is_refused.then(refused_here).transpose()
-}
-
-pub(crate) fn refused_here() -> Result<SharesRefused, String> {
+fn refused_here() -> Result<SharesRefused, String> {
     NoNetworkShares::on_this_thread()
         .map(|refused| SharesRefused {
             _on_this_thread: refused,
@@ -103,7 +83,7 @@ pub(crate) fn refuse_settings_kept_there(command: &Command) -> Result<(), String
     }
 }
 
-pub(crate) fn variable_of(command: &Command, name: &str) -> Option<OsString> {
+fn variable_of(command: &Command, name: &str) -> Option<OsString> {
     command
         .get_envs()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -113,13 +93,13 @@ pub(crate) fn variable_of(command: &Command, name: &str) -> Option<OsString> {
         )
 }
 
-pub(crate) struct UsersPlaces {
-    pub settings: Vec<PathBuf>,
-    pub rules: [Option<PathBuf>; 2],
+struct UsersPlaces {
+    settings: Vec<PathBuf>,
+    rules: [Option<PathBuf>; 2],
 }
 
 impl UsersPlaces {
-    pub(crate) fn by(variable: impl Fn(&str) -> Option<OsString>) -> Self {
+    fn by(variable: impl Fn(&str) -> Option<OsString>) -> Self {
         let home = home_git_uses(&variable);
         let config_home = variable("XDG_CONFIG_HOME")
             .filter(|folder| !folder.is_empty())
@@ -142,7 +122,7 @@ impl UsersPlaces {
     }
 }
 
-pub(crate) fn home_git_uses(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn home_git_uses(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let home_of_windows = || {
         let mut home = variable("HOMEDRIVE")?;
         home.push(variable("HOMEPATH")?);
@@ -159,7 +139,7 @@ pub(crate) fn home_git_uses(variable: impl Fn(&str) -> Option<OsString>) -> Opti
         .or_else(|| variable("USERPROFILE").map(PathBuf::from))
 }
 
-pub(crate) fn system_settings() -> Option<PathBuf> {
+fn system_settings() -> Option<PathBuf> {
     static SYSTEM: OnceLock<Option<PathBuf>> = OnceLock::new();
     SYSTEM
         .get_or_init(|| {
@@ -220,7 +200,7 @@ fn refuse_named_files_kept_there(command: &Command) -> Result<(), String> {
     refuse_the_file_git_cannot_read(&answer.stderr)
 }
 
-pub(crate) fn refuse_the_file_git_cannot_read(complaint: &[u8]) -> Result<(), String> {
+fn refuse_the_file_git_cannot_read(complaint: &[u8]) -> Result<(), String> {
     let complaint = String::from_utf8_lossy(complaint);
     let file = complaint
         .split_once("unable to access '")
@@ -228,45 +208,26 @@ pub(crate) fn refuse_the_file_git_cannot_read(complaint: &[u8]) -> Result<(), St
     file.map_or(Ok(()), |(file, _)| refuse_if_kept_there(Path::new(file)))
 }
 
-pub(crate) fn answer_to(mut question: Command) -> Result<BoundedOutput, ProcError> {
-    crate::command::record_question(&mut question)?;
+fn answer_to(question: Command) -> Result<BoundedOutput, ProcError> {
+    crate::command::record_spawn(&question);
     let question = Launch::without_network_shares(question);
     paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)
-}
-
-pub(crate) fn answer_with_shares(mut question: Command) -> Result<BoundedOutput, ProcError> {
-    crate::command::record_question(&mut question)?;
-    paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)
-}
-
-pub(crate) fn answer_without_shares(
-    mut question: Command,
-    stdin: Vec<u8>,
-) -> Option<(Vec<u8>, Option<i32>)> {
-    crate::command::record_question(&mut question).ok()?;
-    let question = Launch::without_network_shares(question);
-    let (answer, is_cut) = paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
-        question,
-        stdin,
-        LISTING_DEADLINE,
-        LISTING_CAP,
-    )
-    .inspect_err(|error| log::warn!("git: ignored folders are not known: {error}"))
-    .ok()?;
-    (!is_cut).then(|| (answer.stdout, answer.status.code()))
 }
 
 fn refuse_if_kept_there(file: &Path) -> Result<(), String> {
     let _refused = refused_here()?;
     let is_kept_there = is_on_a_share(file)
         || file.metadata().is_err_and(|error| !is_absent(&error))
-            && is_on_a_share(&crate::work_tree::Way::to(file).real);
+            && is_on_a_share(&crate::paths::where_it_leads(file));
     if !is_kept_there {
         return Ok(());
     }
     Err(format!(
-        "your Git settings need {}, which is on a network share: trust the folder in Settings, \
-         Worktrees, or move the file to a local drive",
-        crate::work_tree::shown(file)
+        "your Git settings need {}, which is on a network share: move the file to a local drive",
+        crate::paths::shown(file)
     ))
 }
+
+#[cfg(all(test, windows))]
+#[path = "shares_tests.rs"]
+mod tests;

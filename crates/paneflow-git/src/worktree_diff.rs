@@ -35,7 +35,6 @@ pub fn diff_stat_listing(
     deadline: Instant,
     stdout_cap: u64,
 ) -> Result<RawListing, String> {
-    let _refused = crate::shares::refused_where_a_pane_writes(cwd)?;
     let (_, records, truncated) =
         records_against(cwd, base, Flavor::DiffStat, deadline, stdout_cap)?;
     let fitting = records_within(&records, stdout_cap);
@@ -64,7 +63,6 @@ pub fn name_status_listing(
     stdout_cap: u64,
 ) -> Result<Vec<u8>, String> {
     let over_cap = || format!("the worktree diff is over {stdout_cap} bytes");
-    let _refused = crate::shares::refused_where_a_pane_writes(cwd)?;
     let (snapshot, records, truncated) = records_against(
         cwd,
         base,
@@ -316,11 +314,7 @@ fn submodule_head(
     path: &[u8],
     deadline: Instant,
 ) -> Result<Option<String>, String> {
-    let toplevel = &snapshot.location().toplevel;
-    let submodule = toplevel.join(path_from_bytes(path));
-    if crate::submodules::leads_out_of(toplevel, &submodule) {
-        return Ok(None);
-    }
+    let submodule = snapshot.location().toplevel.join(path_from_bytes(path));
     let mut command = git(GitProfile::Probe, ["rev-parse", "-q", "--verify", "HEAD"]);
     command.current_dir(submodule);
     let output = crate::command::run(command, remaining(deadline)?, 4096)

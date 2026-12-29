@@ -80,17 +80,12 @@ impl Entry {
             .map_err(|violation| ServeError::invalid_params(violation.message))
     }
 
-    fn admit(
-        &self,
-        worker: &Worker,
-        params: &Value,
-        caller: &Principal,
-    ) -> Result<(Value, Authority), ServeError> {
+    fn admit(&self, params: &Value, caller: &Principal) -> Result<(Value, Authority), ServeError> {
         let mut params = params.clone();
         paneflow_api::params::require_object(&mut params)
             .map_err(|error| ServeError::invalid_params(format!("{}: {error}", self.name())))?;
         let valid = self.validate(&params);
-        let authority = authorize_call(worker, caller, &self.descriptor, &mut params)?;
+        let authority = authorize_call(caller, &self.descriptor, &mut params)?;
         valid?;
         Ok((params, authority))
     }
@@ -270,7 +265,7 @@ impl Registry {
         let entry = self
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
-        let (params, mut authority) = entry.admit(worker, params, acting)?;
+        let (params, mut authority) = entry.admit(params, acting)?;
         authority.client = client;
         let params = &params;
         match &entry.serve {
@@ -303,7 +298,7 @@ impl Registry {
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
         let principal = worker.principal_of(connection);
-        let (params, mut authority) = entry.admit(worker, params, &principal)?;
+        let (params, mut authority) = entry.admit(params, &principal)?;
         authority.client = Some(connection);
         authority.ticket_issuer = ticket_issuer;
         authority.launch_output = launch_output;
@@ -330,7 +325,6 @@ impl Registry {
 
     pub(crate) fn authorize_stream(
         &self,
-        worker: &Arc<Worker>,
         method: &str,
         params: &Value,
         acting: &Principal,
@@ -343,7 +337,7 @@ impl Registry {
                 "{method} is not a stream; call it instead of following it"
             )));
         }
-        entry.admit(worker, params, acting)
+        entry.admit(params, acting)
     }
 }
 

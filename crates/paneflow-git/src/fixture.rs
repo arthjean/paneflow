@@ -6,10 +6,14 @@ use std::time::{Duration, Instant};
 
 use crate::command::{GitProfile, git};
 
+#[cfg(test)]
+mod hidden;
 #[cfg(windows)]
 mod link_to_a_share;
 #[cfg(windows)]
 mod watched_share;
+#[cfg(test)]
+pub use hidden::Hidden;
 #[cfg(windows)]
 pub use link_to_a_share::LinkToAShare;
 #[cfg(windows)]

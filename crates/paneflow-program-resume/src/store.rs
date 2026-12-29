@@ -47,19 +47,12 @@ pub struct RecordCwd {
     pub source: CwdSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SandboxStamp {
-    pub root: String,
-    pub unix_scope: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
     pub started_at: u64,
     pub ancestors: Vec<ProcessStamp>,
     pub first_process: bool,
     pub fallback_cwd: RecordCwd,
-    pub sandbox: Option<SandboxStamp>,
     pub facts: OwnerFacts,
     pub user: Fact<String>,
 }
@@ -198,8 +191,6 @@ pub struct Record {
     pub exited_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<Attempt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<SandboxStamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handed_off: bool,
     #[serde(default)]
@@ -809,7 +800,6 @@ impl RecordStore {
             revision,
             exited_at_ms: None,
             attempt: None,
-            sandbox: admission.sandbox,
             handed_off: false,
             facts: admission.facts,
             user: admission.user,
@@ -864,7 +854,6 @@ mod tests {
                 path: "/home/user".to_owned(),
                 source: CwdSource::Owner,
             },
-            sandbox: None,
             facts: OwnerFacts::default(),
             user: Fact::Unreadable,
         }
@@ -1658,27 +1647,6 @@ mod tests {
             Ok(id)
         );
         assert!(store.is_empty());
-    }
-
-    #[test]
-    fn a_sandbox_stamp_from_the_admission_is_kept_on_the_record_and_survives_a_round_trip() {
-        let mut store = RecordStore::new();
-        let stamp = SandboxStamp {
-            root: "/work".to_owned(),
-            unix_scope: true,
-        };
-        let mut admitted = admission(1, vec![]);
-        admitted.sandbox = Some(stamp.clone());
-        assert!(store.apply(
-            Outcome::Accepted(argv_report(4242, &["nvim"])),
-            |_| Some(admitted),
-            started_now,
-            NOW_MS
-        ));
-        assert_eq!(store.records()[0].sandbox.as_ref(), Some(&stamp));
-        let json = serde_json::to_string(&store).expect("the store serializes");
-        let read: RecordStore = serde_json::from_str(&json).expect("the store reads back");
-        assert_eq!(read.records()[0].sandbox.as_ref(), Some(&stamp));
     }
 
     #[test]

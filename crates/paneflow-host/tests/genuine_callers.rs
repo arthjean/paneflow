@@ -172,20 +172,10 @@ fn a_process_outside_every_pane_that_is_not_paneflow_is_external_whatever_its_he
 }
 
 #[test]
-fn a_foreign_process_that_claims_an_engine_cannot_trust_a_folder_or_stop_the_host() {
+fn a_foreign_process_that_claims_an_engine_cannot_stop_the_host() {
     let host = DetachedHost::start();
     let endpoint = endpoint_arg(&host.endpoint);
     for (claim, method, params) in [
-        (
-            "engine",
-            "sandbox.trust_folder",
-            json!({"folder": "anywhere"}),
-        ),
-        (
-            "control",
-            "sandbox.trust_folder",
-            json!({"folder": "anywhere"}),
-        ),
         ("engine", "host.shutdown", json!({"force": true})),
         ("worker", "host.shutdown", json!({"force": true})),
     ] {

@@ -133,11 +133,6 @@ impl Folder {
         })
     }
 
-    pub fn delete_known_whole(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<()> {
-        self.known_to_delete(name, known)?
-            .map_or(Ok(()), |folder| self.delete_opened_whole(folder))
-    }
-
     pub fn rename_known(
         &self,
         name: &OsStr,
@@ -830,7 +825,7 @@ mod tests {
 
         std::fs::rename(real.join("made"), real.join("aside")).unwrap();
         plant_files_in(&real.join("made"));
-        assert!(parent.delete_known_whole(name, &known).is_err());
+        assert!(parent.delete_known_if_empty(name, &known).is_err());
         assert!(real.join("made").join(FILES[0]).exists());
         std::fs::remove_dir_all(real.join("made")).unwrap();
         std::fs::create_dir(real.join("made")).unwrap();
@@ -838,9 +833,10 @@ mod tests {
         assert!(real.join("made").exists());
 
         std::fs::remove_dir(real.join("made")).unwrap();
-        parent.delete_known_whole(name, &known).unwrap();
+        parent.delete_known_if_empty(name, &known).unwrap();
         std::fs::rename(real.join("aside"), real.join("made")).unwrap();
-        parent.delete_known_whole(name, &known).unwrap();
+        std::fs::remove_file(real.join("made/file")).unwrap();
+        parent.delete_known_if_empty(name, &known).unwrap();
         assert!(is_empty(&real));
     }
 
@@ -926,5 +922,50 @@ mod tests {
 
         folder.publish(&file, OsStr::new("n"), false).unwrap();
         assert!(real.join("a/b/n").exists());
+    }
+
+    #[test]
+    fn a_folder_goes_whole_and_what_its_links_lead_to_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        let folder = real.join("folder");
+        let outside = real.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("kept"), "").unwrap();
+        for number in 0..2000 {
+            let inside = folder.join(format!("{}", number % 7));
+            std::fs::create_dir_all(&inside).unwrap();
+            std::fs::write(inside.join(format!("a-file-{number}")), "").unwrap();
+        }
+        let read_only = folder.join("read-only");
+        std::fs::write(&read_only, "").unwrap();
+        let mut permissions = read_only.metadata().unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&read_only, permissions).unwrap();
+        let target = crate::strip_verbatim_prefix(outside.clone());
+        crate::links::link_directory(&target, &folder.join("0/link")).unwrap();
+
+        Folder::delete_whole_at(&folder).unwrap();
+
+        assert!(!folder.exists());
+        assert!(outside.join("kept").exists());
+        Folder::delete_whole_at(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_reached_through_a_link_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        let outside = real.join("outside");
+        std::fs::create_dir_all(outside.join("named")).unwrap();
+        let target = crate::strip_verbatim_prefix(outside.clone());
+        crate::links::link_directory(&target, &real.join("link")).unwrap();
+
+        for folder in [real.join("link"), real.join("link/named")] {
+            let error = Folder::delete_whole_at(&folder).unwrap_err().to_string();
+            assert!(error.contains("leads to another folder"), "{error}");
+        }
+
+        assert!(outside.join("named").exists());
     }
 }

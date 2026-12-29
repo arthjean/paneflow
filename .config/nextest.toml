@@ -1,10 +1,7 @@
-experimental = ["setup-scripts", "wrapper-scripts"]
+experimental = ["setup-scripts"]
 
 [scripts.setup.temporary-folder]
 command = ["pwsh", "-NoProfile", "-File", "scripts/give-test-run-its-temporary-folder.ps1"]
-
-[scripts.wrapper.list-tests]
-command = { command-line = "scripts/list-tests.sh", relative-to = "workspace-root" }
 
 [profile.default]
 default-filter = """
@@ -16,11 +13,6 @@ not (
   | test(a_restore_burst_against_a_real_host_is_never_refused_for_capacity)
 )
 """
-
-[[profile.default.scripts]]
-platform = 'cfg(target_os = "linux")'
-filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host) | package(paneflow-serve) | package(paneflow-server)"
-list-wrapper = "list-tests"
 
 [[profile.default.scripts]]
 platform = 'cfg(windows)'
@@ -38,27 +30,14 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 path = "junit.xml"
 
 [[profile.ci.scripts]]
-platform = 'cfg(target_os = "linux")'
-filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host) | package(paneflow-serve) | package(paneflow-server)"
-list-wrapper = "list-tests"
-
-[[profile.ci.scripts]]
 platform = 'cfg(windows)'
 filter = "all()"
 setup = "temporary-folder"
 
 [[profile.default.overrides]]
-filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane) | test(a_token_closed_to_its_owner) | test(a_process_closed_to_its_owner) | test(a_program_closed_to_its_owner) | test(a_hidden_program_that_ran_before_the_pane) | test(a_hidden_program_counts_unless) | test(a_hidden_program_keeps_a_folder_open)"
-threads-required = "num-test-threads"
-
-[[profile.default.overrides]]
-filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | test(a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving) | test(a_window_that_starts_after_the_pane_opens_its_endpoint_from_the_host_list) | test(rasterizes) | test(flag_of_japan_is_a_red_disc_on_white) | test(a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal) | test(a_real_wsl_pane_keeps_its_token_out_of_linux) | test(the_macos_kernel_holds_input_the_way_the_writer_expects) | test(fish_delivers_the_same_exact_argv) | test(zsh_delivers_the_same_exact_argv) | test(symlink) | test(an_include_that_cannot_be_copied_is_reported_by_the_created_checkout) | test(zsh_runs_the_launcher_once) | test(without_a_handoff_the_first_prompt_runs_nothing_new) | test(a_pre_base_vowel_sign_after_latin_letters_is_shaped_as_it_is_alone) | test(the_windows_french_layout_sends_what_the_azerty_keyboard_of_the_tests_sends)"
+filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | test(a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving) | test(rasterizes) | test(flag_of_japan_is_a_red_disc_on_white) | test(a_real_wsl_pane_keeps_its_token_out_of_linux) | test(the_macos_kernel_holds_input_the_way_the_writer_expects) | test(fish_delivers_the_same_exact_argv) | test(zsh_delivers_the_same_exact_argv) | test(symlink) | test(an_include_that_cannot_be_copied_is_reported_by_the_created_checkout) | test(zsh_runs_the_launcher_once) | test(without_a_handoff_the_first_prompt_runs_nothing_new) | test(a_pre_base_vowel_sign_after_latin_letters_is_shaped_as_it_is_alone) | test(the_windows_french_layout_sends_what_the_azerty_keyboard_of_the_tests_sends)"
 success-output = "immediate"
 
 [[profile.ci.overrides]]
-filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane) | test(a_token_closed_to_its_owner) | test(a_process_closed_to_its_owner) | test(a_program_closed_to_its_owner) | test(a_hidden_program_that_ran_before_the_pane) | test(a_hidden_program_counts_unless) | test(a_hidden_program_keeps_a_folder_open)"
-threads-required = "num-test-threads"
-
-[[profile.ci.overrides]]
-filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | test(a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving) | test(a_window_that_starts_after_the_pane_opens_its_endpoint_from_the_host_list) | test(rasterizes) | test(flag_of_japan_is_a_red_disc_on_white) | test(a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal) | test(a_real_wsl_pane_keeps_its_token_out_of_linux) | test(the_macos_kernel_holds_input_the_way_the_writer_expects) | test(fish_delivers_the_same_exact_argv) | test(zsh_delivers_the_same_exact_argv) | test(symlink) | test(an_include_that_cannot_be_copied_is_reported_by_the_created_checkout) | test(zsh_runs_the_launcher_once) | test(without_a_handoff_the_first_prompt_runs_nothing_new) | test(a_pre_base_vowel_sign_after_latin_letters_is_shaped_as_it_is_alone) | test(the_windows_french_layout_sends_what_the_azerty_keyboard_of_the_tests_sends)"
+filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | test(a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving) | test(rasterizes) | test(flag_of_japan_is_a_red_disc_on_white) | test(a_real_wsl_pane_keeps_its_token_out_of_linux) | test(the_macos_kernel_holds_input_the_way_the_writer_expects) | test(fish_delivers_the_same_exact_argv) | test(zsh_delivers_the_same_exact_argv) | test(symlink) | test(an_include_that_cannot_be_copied_is_reported_by_the_created_checkout) | test(zsh_runs_the_launcher_once) | test(without_a_handoff_the_first_prompt_runs_nothing_new) | test(a_pre_base_vowel_sign_after_latin_letters_is_shaped_as_it_is_alone) | test(the_windows_french_layout_sends_what_the_azerty_keyboard_of_the_tests_sends)"
 success-output = "immediate"

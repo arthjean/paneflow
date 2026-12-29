@@ -14,7 +14,7 @@ These rules win over `AGENTS.md`. Cite an ID when a change touches its rule.
 
 ## Security and privacy
 
-- **R4.2** Any identified local program, a sandboxed agent included, may act on any pane without a prompt.
+- **R4.2** Any identified local program may act on any pane without a prompt.
 - **R4.3** A remote caller needs a paired device or a listener the user opened; an unidentified caller is refused.
 - **R4.4** Telemetry is opt-in and never sends terminal content, paths, or prompts.
 

@@ -49,33 +49,6 @@ pub fn validate_dimensions(cols: u16, rows: u16) -> Result<(), HostError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InheritedSandbox {
-    pub profile: paneflow_config::schema::ProfileSandbox,
-    pub folder: Option<PathBuf>,
-}
-
-impl InheritedSandbox {
-    pub fn default_cwd(&self) -> Option<String> {
-        self.folder
-            .as_ref()
-            .map(|folder| folder.display().to_string())
-    }
-
-    pub fn folder_request(&self) -> String {
-        self.default_cwd().unwrap_or_default()
-    }
-
-    pub(super) fn of(launch: &crate::manifest::SessionLaunch) -> Option<Self> {
-        launch.sandbox.then(|| Self {
-            profile: paneflow_config::schema::ProfileSandbox {
-                unix_scope: launch.sandbox_unix_scope,
-            },
-            folder: launch.sandbox_folder.clone(),
-        })
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct WriteTarget<'a> {
     pub session: &'a SessionId,
@@ -153,10 +126,6 @@ pub struct CreateSession {
     pub appearance: Option<SessionAppearance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<CellSize>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandbox: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandbox_unix_scope: bool,
     #[serde(default, skip_serializing_if = "TerminalSurfaceProfile::is_normal")]
     pub profile: TerminalSurfaceProfile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,8 +145,6 @@ pub enum ResumeRefusal {
     DirGone,
     #[error("this shell cannot resume programs")]
     ShellUnsupported,
-    #[error("the sandbox changed since the program reported")]
-    SandboxChanged,
     #[error("the record belongs to the pane's first process")]
     FirstProcess,
     #[error("the previous resume of this record did not complete, so it is not tried again")]
@@ -217,7 +184,6 @@ impl ResumeRefusal {
         match self {
             Self::DirGone => "dir_gone",
             Self::ShellUnsupported => "shell_unsupported",
-            Self::SandboxChanged => "sandbox_changed",
             Self::FirstProcess => "first_process",
             Self::AlreadyTried => "already_tried",
             Self::UserDiffers => "user_differs",
@@ -563,12 +529,6 @@ pub struct SessionRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub shell: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandboxed: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sandbox_unix_scope: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox_folder: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     pub lifecycle: SessionLifecycle,
@@ -598,9 +558,6 @@ impl SessionRow {
             title: manifest.title,
             cwd: manifest.current_cwd.unwrap_or(manifest.cwd),
             agent: manifest.last_hook.map(|hook| hook.tool),
-            sandboxed: manifest.launch.sandbox,
-            sandbox_unix_scope: manifest.launch.sandbox && manifest.launch.sandbox_unix_scope,
-            sandbox_folder: manifest.launch.sandbox_folder,
             shell: manifest.launch.shell,
             pid: manifest.process.map(|process| process.pid),
             lifecycle: manifest.lifecycle,

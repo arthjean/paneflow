@@ -299,7 +299,6 @@ impl crate::server::Worker {
         connection: ConnectionId,
         key_revision: Option<u64>,
     ) -> Result<Invoked, ServeError> {
-        crate::authority::refuse_in_sandbox(self, principal, "a configured action")?;
         let mut context = params.ctx.take().unwrap_or_default();
         context.client_id = self.run_client(&context, principal, connection)?;
         let wait_ms = agent_run_wait(params.wait_ms.take())?;
@@ -374,9 +373,7 @@ impl crate::server::Worker {
     ) -> Result<bool, ServeError> {
         let typed_by_an_agent = self.agent_caller(connection, principal).is_some()
             || calling_session(principal).is_some_and(|session| self.agent_runs_in(session));
-        if typed_by_an_agent
-            || crate::authority::refuse_in_sandbox(self, principal, "a key function").is_err()
-        {
+        if typed_by_an_agent {
             return Ok(false);
         }
         context.client_id = self.run_client(&context, principal, connection)?;

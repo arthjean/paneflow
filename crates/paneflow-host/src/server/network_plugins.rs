@@ -426,14 +426,12 @@ impl Plugin {
                 patience: ACCEPT,
             },
         )?;
-        let mut command = Command::new(program);
-        command
+        let mut child = Command::new(program)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .current_dir(&self.home);
-        paneflow_process::vet(&mut command)?;
-        let mut child = command.spawn()?;
+            .current_dir(&self.home)
+            .spawn()?;
         let input = child
             .stdin
             .take()

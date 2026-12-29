@@ -161,7 +161,7 @@ impl Bench {
 
     fn with_a_running_terminal() -> Self {
         let bench = Self::new();
-        bench.open(FIXTURE, &["idle"], false, &[]);
+        bench.open(FIXTURE, &["idle"], &[]);
         wait_for("the first terminal", || {
             let fixtures = bench.everything.named("paneflow-session-fixture.exe");
             fixtures
@@ -176,7 +176,7 @@ impl Bench {
         self.root.path().join("work").join(name)
     }
 
-    fn open(&self, shell: &str, args: &[&str], sandbox: bool, env: &[(&str, &Path)]) {
+    fn open(&self, shell: &str, args: &[&str], env: &[(&str, &Path)]) {
         let endpoint = paneflow_host::endpoint::host_endpoint_path(&self.root.path().join("home"));
         let client = wait_for("the server answering", || {
             HostClient::connect(&endpoint, &ClientHello::local("killed-launch-test")).ok()
@@ -189,7 +189,6 @@ impl Bench {
                 .iter()
                 .map(|(name, path)| ((*name).to_owned(), path.display().to_string()))
                 .collect::<BTreeMap<_, _>>(),
-            sandbox,
             ..CreateSession::default()
         };
         std::thread::spawn(move || {
@@ -198,9 +197,9 @@ impl Bench {
         });
     }
 
-    fn launch_held_at(&self, gate: &str, sandbox: bool) -> PathBuf {
+    fn launch_held_at(&self, gate: &str) -> PathBuf {
         let held = self.file("gate");
-        self.open(SHELL, &["/D", "/Q"], sandbox, &[(gate, &held)]);
+        self.open(SHELL, &["/D", "/Q"], &[(gate, &held)]);
         wait_for("the held launch", || held.exists().then_some(()));
         held
     }
@@ -259,7 +258,7 @@ impl Bench {
 
     fn open_a_shell_that_starts_a_child(&self, how: &str, env: &[(&str, &Path)]) {
         let told = self.file("child").display().to_string();
-        self.open(FIXTURE, &["start-child", how, &told], false, env);
+        self.open(FIXTURE, &["start-child", how, &told], env);
     }
 
     fn child_of_the_open_shell(&self) -> u32 {
@@ -399,7 +398,7 @@ impl Drop for Bench {
 #[test]
 fn a_server_killed_before_the_console_exists_leaves_nothing() {
     let mut bench = Bench::with_a_running_terminal();
-    bench.launch_held_at(CONSOLE_GATE, false);
+    bench.launch_held_at(CONSOLE_GATE);
     bench.kill_server();
     bench.everything.all_end();
 }
@@ -407,7 +406,7 @@ fn a_server_killed_before_the_console_exists_leaves_nothing() {
 #[test]
 fn a_server_killed_as_it_creates_its_guard_leaves_nothing() {
     let mut bench = Bench::new();
-    let gate = bench.launch_held_at(CONSOLE_GATE, false);
+    let gate = bench.launch_held_at(CONSOLE_GATE);
     bench.start_no_program_it_creates().for_good();
     std::fs::remove_file(gate).unwrap();
     bench.held_before_its_first_instruction(SERVER);
@@ -418,7 +417,7 @@ fn a_server_killed_as_it_creates_its_guard_leaves_nothing() {
 #[test]
 fn a_server_killed_between_the_console_and_the_program_leaves_nothing() {
     let mut bench = Bench::with_a_running_terminal();
-    bench.launch_held_at(PROGRAM_GATE, false);
+    bench.launch_held_at(PROGRAM_GATE);
     assert_eq!(bench.everything.named(CONSOLE).len(), 2);
     bench.kill_server();
     bench.everything.all_end();
@@ -432,7 +431,6 @@ fn a_server_killed_before_it_ties_a_starting_program_leaves_nothing() {
     bench.open(
         FIXTURE,
         &["idle"],
-        false,
         &[
             (PROGRAM_GATE, &gate),
             ("PANEFLOW_FIXTURE_START_GATE", &start),
@@ -452,9 +450,9 @@ fn a_server_killed_before_it_ties_a_starting_program_leaves_nothing() {
     bench.everything.all_end();
 }
 
-fn nothing_stays_of_a_launch_killed_as_it_creates(program: &str, gate: &str, sandbox: bool) {
+fn nothing_stays_of_a_launch_killed_as_it_creates(program: &str, gate: &str) {
     let mut bench = Bench::with_a_running_terminal();
-    let held = bench.launch_held_at(gate, sandbox);
+    let held = bench.launch_held_at(gate);
     bench.start_no_program_it_creates().for_good();
     std::fs::remove_file(held).unwrap();
     bench.held_before_its_first_instruction(program);
@@ -462,41 +460,31 @@ fn nothing_stays_of_a_launch_killed_as_it_creates(program: &str, gate: &str, san
     bench.everything.all_end();
 }
 
-fn nothing_stays_of_a_launch_killed_once_it_created(program: &str, gate: &str, sandbox: bool) {
+fn nothing_stays_of_a_launch_killed_once_it_created(program: &str, gate: &str) {
     let mut bench = Bench::with_a_running_terminal();
-    let held = bench.launch_held_at(gate, sandbox);
+    let held = bench.launch_held_at(gate);
     bench.kill_server_once_it_created(program, &held);
     bench.everything.all_end();
 }
 
 #[test]
 fn a_server_killed_as_it_creates_the_console_leaves_nothing() {
-    nothing_stays_of_a_launch_killed_as_it_creates(CONSOLE, CONSOLE_GATE, false);
+    nothing_stays_of_a_launch_killed_as_it_creates(CONSOLE, CONSOLE_GATE);
 }
 
 #[test]
 fn a_server_killed_before_the_console_runs_leaves_nothing() {
-    nothing_stays_of_a_launch_killed_once_it_created(CONSOLE, CONSOLE_GATE, false);
+    nothing_stays_of_a_launch_killed_once_it_created(CONSOLE, CONSOLE_GATE);
 }
 
 #[test]
 fn a_server_killed_as_it_creates_the_program_leaves_nothing() {
-    nothing_stays_of_a_launch_killed_as_it_creates(SHELL, PROGRAM_GATE, false);
+    nothing_stays_of_a_launch_killed_as_it_creates(SHELL, PROGRAM_GATE);
 }
 
 #[test]
 fn a_server_killed_before_the_program_runs_leaves_nothing() {
-    nothing_stays_of_a_launch_killed_once_it_created(SHELL, PROGRAM_GATE, false);
-}
-
-#[test]
-fn a_server_killed_as_it_creates_a_sandboxed_program_leaves_nothing() {
-    nothing_stays_of_a_launch_killed_as_it_creates(SERVER, PROGRAM_GATE, true);
-}
-
-#[test]
-fn a_server_killed_before_a_sandboxed_program_runs_leaves_nothing() {
-    nothing_stays_of_a_launch_killed_once_it_created(SERVER, PROGRAM_GATE, true);
+    nothing_stays_of_a_launch_killed_once_it_created(SHELL, PROGRAM_GATE);
 }
 
 #[test]
@@ -537,13 +525,13 @@ fn a_program_never_started_by_a_shell_the_server_had_not_tied_ends_too() {
 #[test]
 fn terminals_open_while_the_launch_of_their_guard_is_held() {
     let mut bench = Bench::new();
-    let gate = bench.launch_held_at(CONSOLE_GATE, false);
+    let gate = bench.launch_held_at(CONSOLE_GATE);
     let creating = bench.start_no_program_it_creates();
     std::fs::remove_file(gate).unwrap();
     bench.held_before_its_first_instruction(SERVER);
     creating.only_for_the_thread_in_it();
     for _ in 0..9 {
-        bench.open(SHELL, &["/D", "/Q"], false, &[]);
+        bench.open(SHELL, &["/D", "/Q"], &[]);
     }
     wait_for("the ten terminals", || {
         (bench.everything.named(SHELL).len() == 10).then_some(())

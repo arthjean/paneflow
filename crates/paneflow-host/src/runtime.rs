@@ -83,7 +83,6 @@ pub struct SpawnSpec {
     pub cell: Option<CellSize>,
     pub xt_checksum: XtChecksum,
     pub session: Option<paneflow_config::schema::SessionId>,
-    pub sandbox: Option<crate::sandbox::SandboxPlan>,
     pub program_resume: Option<crate::program_resume::PaneToken>,
     pub drawn: Option<DrawnProgram>,
     pub far: Option<Arc<crate::far::Far>>,
@@ -114,7 +113,6 @@ pub struct CompletedRecord {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeNotice {
-    SandboxFolderOpened(PathBuf),
     ChildStarting(Option<paneflow_peer::StartBound>),
     ChildStarted(paneflow_peer::PaneLeader),
     Title(String, Option<crate::pane_facts::ProcessRef>),
@@ -1264,7 +1262,6 @@ struct Session {
     reader_eof: bool,
     exit: Option<ExitOutcome>,
     exit_published: bool,
-    sandbox_hold: Option<crate::sandbox::FolderHold>,
     descendants_unresolved: usize,
     generation: SessionGeneration,
     observer: RuntimeObserver,
@@ -1522,7 +1519,6 @@ struct Started {
     master: Box<dyn portable_pty::MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     child_pid: u32,
-    sandbox_hold: Option<crate::sandbox::FolderHold>,
 }
 
 fn start_far(spec: &SpawnSpec, far: &Arc<crate::far::Far>, observer: &RuntimeObserver) -> Started {
@@ -1533,7 +1529,6 @@ fn start_far(spec: &SpawnSpec, far: &Arc<crate::far::Far>, observer: &RuntimeObs
         master: Box::new(crate::far::FarPty(Arc::clone(far))),
         child: Box::new(crate::far::FarChild(Arc::clone(far))),
         child_pid: 0,
-        sandbox_hold: None,
     };
     if let Err(error) = started.master.resize(pty_size(
         spec.cols,
@@ -1558,45 +1553,16 @@ fn start_child(
     hold_at_test_gate(&spec.env, "PANEFLOW_TEST_CONSOLE_GATE");
     let pair = crate::pty::open(pty_size(spec.cols, spec.rows, cell))
         .map_err(|e| format!("failed to open a native PTY: {e}"))?;
-    let mut hold = None;
-    let (program, args, sandbox_env, cwd) = match &spec.sandbox {
-        Some(plan) => {
-            let wrapped = plan.wrap(&spec.shell, &spec.args)?;
-            log::debug!(
-                "paneflow-host: session {} runs sandboxed under {}",
-                plan.session,
-                plan.describe()
-            );
-            hold = Some(plan.hold_folder(&wrapped)?);
-            observer(RuntimeNotice::SandboxFolderOpened(wrapped.folder.clone()));
-            let cwd = if cfg!(unix) {
-                wrapped.folder
-            } else {
-                spec.cwd.clone()
-            };
-            (wrapped.program, wrapped.args, wrapped.env, cwd)
-        }
-        None => (
-            spec.shell.clone(),
-            spec.args.clone(),
-            Vec::new(),
-            spec.cwd.clone(),
-        ),
-    };
-    let mut command = CommandBuilder::new(&program);
-    command.args(&args);
-    command.cwd(&cwd);
+    let mut command = CommandBuilder::new(&spec.shell);
+    command.args(&spec.args);
+    command.cwd(&spec.cwd);
     for key in crate::env::inherited_env_keys_to_strip() {
         command.env_remove(&key);
     }
     for key in &spec.unset_env {
         command.env_remove(key);
     }
-    for (key, value) in spec
-        .env
-        .iter()
-        .chain(sandbox_env.iter().map(|(key, value)| (key, value)))
-    {
+    for (key, value) in &spec.env {
         command.env(key, value);
     }
     if let Some(token) = &spec.program_resume {
@@ -1624,14 +1590,8 @@ fn start_child(
         child,
         pid: child_pid,
         containment,
-    } = crate::peer::start_contained(
-        &pair,
-        command,
-        spec.session.as_ref(),
-        generation,
-        spec.sandbox.is_some(),
-    )
-    .map_err(|e| format!("failed to spawn {program} in the PTY: {e}"))?;
+    } = crate::peer::start_contained(&pair, command, spec.session.as_ref(), generation)
+        .map_err(|e| format!("failed to spawn {} in the PTY: {e}", spec.shell))?;
     shared.contain(containment);
     #[cfg(unix)]
     shared.watch_foreground_of(pair.master.as_ref());
@@ -1653,7 +1613,6 @@ fn start_child(
         master: pair.master,
         child,
         child_pid,
-        sandbox_hold: hold,
     })
 }
 
@@ -1682,7 +1641,6 @@ fn start(
         master,
         child,
         child_pid,
-        sandbox_hold,
     } = match &spec.far {
         Some(far) => start_far(&spec, far, &observer),
         None => start_child(&spec, generation, shared, &observer)?,
@@ -1692,8 +1650,8 @@ fn start(
         .then(|| crate::program_resume::unreadable_start_time_notice(child_pid));
     let mut session = Session {
         image_sources: Arc::new(match &spec.far {
-            Some(_) => ImageSources::only_in(Vec::new()),
-            None => ImageSources::of(spec.sandbox.as_ref()),
+            Some(_) => ImageSources::on_another_host(),
+            None => ImageSources::everywhere(vec![std::env::temp_dir()]),
         }),
         far: spec.far.clone(),
         master: Some(master),
@@ -1706,7 +1664,6 @@ fn start(
         resume_origin,
         resume_token: spec.program_resume.clone(),
         resume_unavailable,
-        sandbox_hold,
         ..Session::around(&spec, terminal, generation, listing_wake, shared, observer)
     };
     session.request_listing(Instant::now());
@@ -1768,7 +1725,7 @@ impl Session {
             rest: Rest::of(spec),
             images: ImageRelay::default(),
             unsent_replies: Vec::new(),
-            image_sources: Arc::new(ImageSources::of(spec.sandbox.as_ref())),
+            image_sources: Arc::new(ImageSources::everywhere(vec![std::env::temp_dir()])),
             image_read: None,
             stuck_read: None,
             unfed: Vec::new(),
@@ -1803,7 +1760,6 @@ impl Session {
             reader_eof: false,
             exit: None,
             exit_published: false,
-            sandbox_hold: None,
             descendants_unresolved: 0,
             generation,
             observer,
@@ -1877,10 +1833,6 @@ fn resume_origin(
         },
         process_session: shared.process_session(),
         spawn_cwd: spec.cwd.display().to_string(),
-        sandbox: spec
-            .sandbox
-            .as_ref()
-            .map(crate::program_resume::sandbox_stamp),
         helper_dir: spec.env.get(crate::program_resume::HELPER_DIR_ENV).cloned(),
         #[cfg(windows)]
         job: shared.pane_job(),
@@ -3213,23 +3165,7 @@ impl Session {
         };
         self.shared.set_unverified(None);
         self.exit_published = true;
-        self.leave_the_sandbox();
         (self.observer)(RuntimeNotice::Exited(outcome));
-    }
-
-    fn leave_the_sandbox(&mut self) {
-        let was_sandboxed = self.sandbox_hold.take().is_some();
-        #[cfg(not(windows))]
-        let _ = was_sandboxed;
-        #[cfg(windows)]
-        if was_sandboxed
-            && let Some(job) = self.shared.pane_job()
-            && let Err(error) = job.let_programs_outlive_this_process()
-        {
-            log::warn!(
-                "paneflow-host: the programs a sandboxed pane leaves running end with this server: {error}"
-            );
-        }
     }
 
     fn record_exit(&mut self, outcome: ExitOutcome) {
@@ -4070,7 +4006,6 @@ pub(crate) mod tests {
             cell: None,
             xt_checksum: XtChecksum::default(),
             session: None,
-            sandbox: None,
             drawn: None,
             program_resume: None,
             far: None,
@@ -5102,7 +5037,7 @@ pub(crate) mod tests {
         );
         assert!(secret.exists());
 
-        session.image_sources = Arc::new(ImageSources::only_in(vec![folder.path().join("own")]));
+        session.image_sources = Arc::new(ImageSources::on_another_host());
         session.feed(&named_image("a=T,f=100,t=f,i=7", &png_path));
         assert!(shown_images(session.terminal.as_ref().unwrap()).is_empty());
     }
@@ -6389,7 +6324,6 @@ pub(crate) mod tests {
                 },
                 process_session: None,
                 spawn_cwd: "/".into(),
-                sandbox: None,
                 #[cfg(windows)]
                 job: None,
                 helper_dir: None,

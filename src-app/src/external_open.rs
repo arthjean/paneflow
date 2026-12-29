@@ -32,11 +32,7 @@ pub(crate) async fn run_workspace_command_polling(
             CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
         );
     }
-    let result = smol::unblock(move || {
-        paneflow_process::vet(&mut command)?;
-        command.spawn()
-    })
-    .await;
+    let result = smol::unblock(move || command.spawn()).await;
     let mut child = match result {
         Ok(child) => child,
         Err(error) => {
@@ -85,7 +81,7 @@ pub(crate) fn open_path(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn open_target(target: &std::ffi::OsStr) -> std::io::Result<()> {
-    paneflow_process::spawn_first_detached(open::commands(target))
+    open::that_detached(target)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]

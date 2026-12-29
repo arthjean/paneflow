@@ -16,7 +16,7 @@ use crate::layout_authority::{ConnectionId, Requester};
 use crate::registry::{Call, ServeError};
 use crate::server::{Worker, to_value};
 use crate::typing::Typed;
-use paneflow_host::host::{CreatedSession, InheritedSandbox};
+use paneflow_host::host::CreatedSession;
 
 const DEFAULT_SPACE_NAME: &str = "Default";
 
@@ -218,73 +218,8 @@ fn env_map(env: Option<paneflow_api::methods::EnvMap>) -> Option<HashMap<String,
     env.map(|env| env.into_iter().collect())
 }
 
-pub fn inherit_sandbox(
-    sandbox: Option<&InheritedSandbox>,
-    env: Option<HashMap<String, String>>,
-) -> Option<HashMap<String, String>> {
-    let Some(inherited) = sandbox else {
-        return env;
-    };
-    let mut env = env.unwrap_or_default();
-    let key = paneflow_config::schema::SANDBOX_REQUEST_ENV;
-    let stronger = env
-        .get(key)
-        .is_some_and(|asked| asked == paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE);
-    if !stronger {
-        env.insert(
-            key.to_string(),
-            inherited.profile.request_value().to_string(),
-        );
-    }
-    env.insert(
-        paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
-        inherited.folder_request(),
-    );
-    Some(env)
-}
-
-pub(crate) fn cwd_or_sandbox_folder(
-    sandbox: Option<&InheritedSandbox>,
-    cwd: Option<String>,
-) -> Option<String> {
+fn named_cwd(cwd: Option<String>) -> Option<String> {
     cwd.filter(|cwd| !cwd.trim().is_empty())
-        .or_else(|| sandbox?.default_cwd())
-}
-
-fn confine_layout(
-    worker: &Worker,
-    authority: &crate::authority::Authority,
-    node: LayoutNode,
-) -> Result<LayoutNode, ServeError> {
-    Ok(match node {
-        LayoutNode::Pane { surfaces } => {
-            let surfaces = if surfaces.is_empty() {
-                vec![terminal_definition(None, None, None, None, None)]
-            } else {
-                surfaces
-            };
-            LayoutNode::Pane {
-                surfaces: surfaces
-                    .into_iter()
-                    .map(|definition| worker.confined(authority, definition))
-                    .collect::<Result<_, _>>()?,
-            }
-        }
-        LayoutNode::Split {
-            direction,
-            ratio,
-            ratios,
-            children,
-        } => LayoutNode::Split {
-            direction,
-            ratio,
-            ratios,
-            children: children
-                .into_iter()
-                .map(|child| confine_layout(worker, authority, child))
-                .collect::<Result<_, _>>()?,
-        },
-    })
 }
 
 pub(crate) struct Built {
@@ -431,7 +366,7 @@ pub(crate) fn surface_split(
     worker: &Arc<Worker>,
     call: Call<'_, surface::SplitParams>,
 ) -> Result<Value, ServeError> {
-    split(worker, call.params, call.authority, false)
+    split(worker, call.params, false)
 }
 
 pub(crate) fn split_by_key(
@@ -442,15 +377,14 @@ pub(crate) fn split_by_key(
 ) -> Result<Value, ServeError> {
     let descriptor = paneflow_api::Descriptor::of::<surface::Split>();
     let mut raw = json!({"surface_id":surface_id, "direction":direction});
-    let authority = crate::authority::authorize_call(worker, principal, &descriptor, &mut raw)?;
+    crate::authority::authorize_call(principal, &descriptor, &mut raw)?;
     let params = serde_json::from_value(raw).map_err(|error| invalid(error.to_string()))?;
-    split(worker, params, &authority, true)
+    split(worker, params, true)
 }
 
 fn split(
     worker: &Arc<Worker>,
     params: surface::SplitParams,
-    authority: &crate::authority::Authority,
     focus: bool,
 ) -> Result<Value, ServeError> {
     let (direction, direction_name) = match params.direction {
@@ -459,9 +393,6 @@ fn split(
     };
     if params.worktree.is_some() && params.managed_worktree.is_some() {
         return Err(invalid("worktree and managed_worktree are exclusive"));
-    }
-    if params.worktree.is_some() || params.managed_worktree.is_some() {
-        authority.refuse_in_sandbox("a worktree")?;
     }
     let state = worker.layout.current_state();
     let (ws_index, anchor_tab, anchor) = divided(&state, &params)?;
@@ -493,7 +424,7 @@ fn split(
     };
     let split_cwd = match &created {
         Some((_, cwd)) => Some(cwd.display().to_string()),
-        None => cwd_or_sandbox_folder(authority.sandbox.as_ref(), params.cwd.clone()),
+        None => named_cwd(params.cwd.clone()),
     };
     let fallback = (!ws.cwd.is_empty()).then(|| PathBuf::from(&ws.cwd));
     let decision = decide_split(
@@ -508,7 +439,7 @@ fn split(
     let pane = SlotId(worker.layout.reserve_id());
     let definition = terminal_definition(
         decision.cwd.as_deref(),
-        inherit_sandbox(authority.sandbox.as_ref(), env_map(params.env)),
+        env_map(params.env),
         params.command.clone(),
         None,
         label_of(params.label.as_ref(), params.name.as_ref()),
@@ -633,12 +564,10 @@ pub(crate) fn surface_rename(
 pub(crate) fn team_split(
     worker: &Arc<Worker>,
     leader: &paneflow_api::Principal,
-    leader_sandbox: Option<InheritedSandbox>,
     params: surface::SplitParams,
 ) -> Result<Value, ServeError> {
     let authority = crate::authority::Authority {
         principal: leader.clone(),
-        sandbox: leader_sandbox,
         client: None,
         ticket_issuer: None,
         launch_output: None,
@@ -999,10 +928,7 @@ pub(crate) fn workspace_create(
     let params = call.params;
     let name = params.name.unwrap_or_else(|| "Terminal".to_string());
     let layout = layout_param(params.layout)?;
-    let layout = layout
-        .map(|layout| confine_layout(worker, call.authority, layout))
-        .transpose()?;
-    let cwd = cwd_or_sandbox_folder(call.authority.sandbox.as_ref(), params.cwd)
+    let cwd = named_cwd(params.cwd)
         .as_deref()
         .map(canonical_cwd)
         .transpose()?;
@@ -1023,13 +949,7 @@ pub(crate) fn workspace_create(
         }
         None => plant(
             &LayoutNode::Pane {
-                surfaces: vec![terminal_definition(
-                    cwd.as_deref(),
-                    inherit_sandbox(call.authority.sandbox.as_ref(), None),
-                    None,
-                    None,
-                    None,
-                )],
+                surfaces: vec![terminal_definition(cwd.as_deref(), None, None, None, None)],
             },
             &mut next,
         ),
@@ -1091,10 +1011,9 @@ pub(crate) fn workspace_restore_layout(
     worker: &Arc<Worker>,
     call: Call<'_, workspace::RestoreLayoutParams>,
 ) -> Result<Value, ServeError> {
-    let Some(layout) = layout_param(call.params.layout)? else {
+    let Some(mut layout) = layout_param(call.params.layout)? else {
         return Err(invalid("missing 'layout' parameter"));
     };
-    let mut layout = confine_layout(worker, call.authority, layout)?;
     layout.adopt_surface_names();
     check_pane_count(worker, layout.leaf_count())?;
     let state = worker.layout.current_state();
@@ -1179,15 +1098,12 @@ pub(crate) fn workspace_up(
                 "pane {i}: worktree and managed_worktree are exclusive"
             )));
         }
-        if spec.worktree.is_some() || spec.managed_worktree.is_some() {
-            call.authority.refuse_in_sandbox("a worktree")?;
-        }
         requests.push(
             spec.worktree
                 .clone()
                 .map(|request| crate::worktrees::request_of(request, spec.cwd.clone())),
         );
-        let cwd = cwd_or_sandbox_folder(call.authority.sandbox.as_ref(), spec.cwd)
+        let cwd = named_cwd(spec.cwd)
             .as_deref()
             .filter(|_| spec.worktree.is_none())
             .map(canonical_cwd)
@@ -1204,7 +1120,7 @@ pub(crate) fn workspace_up(
             cwd,
             command: spec.command,
             prompt: spec.prompt,
-            env: inherit_sandbox(call.authority.sandbox.as_ref(), env_map(spec.env)),
+            env: env_map(spec.env),
             focus: spec.focus.unwrap_or(false),
             label,
             worktree: worktree_of(spec.managed_worktree.as_ref()),

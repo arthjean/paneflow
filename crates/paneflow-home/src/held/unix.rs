@@ -1,9 +1,9 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions, Permissions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use super::{ANY_ROOM, FileState, Held, Names, Room, Walk, changed, failed, joined, refused};
@@ -11,8 +11,6 @@ use super::{ANY_ROOM, FileState, Held, Names, Room, Walk, changed, failed, joine
 const FILE_MODE: libc::c_uint = 0o666;
 
 const OWNER_ONLY: libc::c_uint = 0o600;
-
-const EVERY_PERMISSION: u32 = 0o7777;
 
 const FOLDER_MODE: libc::mode_t = 0o777;
 
@@ -173,10 +171,6 @@ impl Folder {
         Ok(file)
     }
 
-    pub fn file_never_moved(&self, name: &OsStr) -> io::Result<File> {
-        self.file(name)
-    }
-
     pub fn to_read(&self, name: &OsStr) -> io::Result<File> {
         open(&self.handle, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)
             .map_err(|error| failed(&joined(&self.path, name), &error))
@@ -239,7 +233,7 @@ impl Folder {
             return Ok(());
         };
         let itself = format!("/proc/self/fd/{}", folder.handle.as_raw_fd());
-        std::fs::set_permissions(itself, Permissions::from_mode(0o700))
+        std::fs::set_permissions(itself, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .map_err(|error| failed(&folder.path, &error))
     }
 
@@ -424,37 +418,20 @@ impl Folder {
         Ok(NewFile { handle, path })
     }
 
-    pub fn new_file_like(
-        &self,
-        name: &OsStr,
-        contents: &[u8],
-        existing: &Metadata,
-    ) -> io::Result<NewFile> {
-        let file = self.new_private_file(name)?;
-        let permissions = Permissions::from_mode(existing.mode() & EVERY_PERMISSION);
-        let ready = file
-            .handle
-            .set_permissions(permissions)
-            .map_err(|error| failed(&file.path, &error));
-        self.filled(file, ready, contents)
-    }
-
     pub fn new_private_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
         let file = self.new_private_file(name)?;
-        self.filled(file, Ok(()), contents)
+        self.filled(file, contents)
     }
 
     pub fn new_file(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
         let file = self.new_empty_file(name, FILE_MODE)?;
-        self.filled(file, Ok(()), contents)
+        self.filled(file, contents)
     }
 
-    fn filled(&self, file: NewFile, ready: io::Result<()>, contents: &[u8]) -> io::Result<NewFile> {
-        let written = ready.and_then(|()| {
-            (&file.handle)
-                .write_all(contents)
-                .map_err(|error| failed(&file.path, &error))
-        });
+    fn filled(&self, file: NewFile, contents: &[u8]) -> io::Result<NewFile> {
+        let written = (&file.handle)
+            .write_all(contents)
+            .map_err(|error| failed(&file.path, &error));
         if let Err(error) = written {
             let _ = self.discard(&file);
             return Err(error);
@@ -546,10 +523,6 @@ impl Folder {
         self.folder(name)
     }
 
-    pub(super) fn delete_opened_whole(&self, folder: Self) -> io::Result<()> {
-        self.delete_opened_in(folder, &mut Walk::to_delete())
-    }
-
     pub(super) fn delete_opened_in(&self, folder: Self, walk: &mut Walk) -> io::Result<()> {
         folder.walk(walk)?;
         self.delete_emptied(&folder)
@@ -585,7 +558,7 @@ impl Folder {
             handle,
             path: path.to_path_buf(),
         };
-        parent.delete_opened_whole(folder)
+        parent.delete_opened_in(folder, &mut Walk::to_delete())
     }
 
     pub(super) fn walk(&self, walk: &mut Walk) -> io::Result<()> {

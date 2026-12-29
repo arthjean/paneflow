@@ -214,10 +214,6 @@ impl SurfaceDriver for Driver {
         CREATE_TIMEOUT + Duration::from_secs(1)
     }
 
-    fn answers_a_sandboxed_pane(&self) -> bool {
-        false
-    }
-
     fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
         let workspace = starting
             .workspace

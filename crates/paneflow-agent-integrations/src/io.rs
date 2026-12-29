@@ -36,13 +36,13 @@ pub fn backup(path: &Path) -> Result<Option<PathBuf>> {
     let mut bak = path.as_os_str().to_owned();
     bak.push(".bak");
     let bak = PathBuf::from(bak);
-    paneflow_git::confinement::copy_file(path, &bak)
+    std::fs::copy(path, &bak)
         .with_context(|| format!("backup {} -> {} failed", path.display(), bak.display()))?;
     Ok(Some(bak))
 }
 
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
-    paneflow_git::confinement::write_file(path, contents)
+    paneflow_home::write_atomically(path, contents)
         .with_context(|| format!("atomic write into {} failed", path.display()))
 }
 

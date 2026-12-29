@@ -88,13 +88,12 @@ pub(in crate::terminal) fn roots() -> Option<Arc<WslRoots>> {
 #[cfg(windows)]
 fn probe() -> Option<String> {
     use std::os::windows::process::CommandExt;
-    let mut wsl = std::process::Command::new("wsl.exe");
-    wsl.args(["--exec", "sh", "-c", PROBE_SCRIPT])
+    let output = std::process::Command::new("wsl.exe")
+        .args(["--exec", "sh", "-c", PROBE_SCRIPT])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let output = paneflow_process::vet(&mut wsl)
-        .and_then(|()| wsl.output())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .output()
         .inspect_err(|error| log::warn!("WSL probe: could not start wsl.exe: {error}"))
         .ok()?;
     if !output.status.success() {

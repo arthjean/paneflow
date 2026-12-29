@@ -2151,16 +2151,16 @@ required_jobs_cases() {
   expect "a platform check without its jobs fails" 2 "JOBS must hold the needs context" env JOBS= "$check"
 }
 
-bwrap_sandbox_cases() {
+bwrap_cases() {
   local bin="$WORK/bwrap-bin"
   mkdir -p "$bin"
   printf '#!/usr/bin/env bash\necho "${FAKE_RESTRICTION:?}"\n' > "$bin/sysctl"
   printf '#!/usr/bin/env bash\n[ -z "${FAKE_REFUSAL:-}" ] || { echo "$FAKE_REFUSAL" >&2; exit 1; }\n' > "$bin/bwrap"
   chmod +x "$bin/sysctl" "$bin/bwrap"
-  expect "a runner that lets bwrap create the sandbox passes" 0 "bwrap creates the sandbox of a pane" \
-    env PATH="$bin:$PATH" FAKE_RESTRICTION=0 "$ROOT/scripts/allow-bwrap-sandbox.sh"
-  expect "a runner whose bwrap is refused fails with its reason" 1 "every test of a sandboxed pane would fail: bwrap: setting up uid map: Permission denied" \
-    env PATH="$bin:$PATH" FAKE_RESTRICTION=0 FAKE_REFUSAL="bwrap: setting up uid map: Permission denied" "$ROOT/scripts/allow-bwrap-sandbox.sh"
+  expect "a runner that lets bwrap create user namespaces passes" 0 "bwrap can create user namespaces" \
+    env PATH="$bin:$PATH" FAKE_RESTRICTION=0 "$ROOT/scripts/allow-bwrap.sh"
+  expect "a runner whose bwrap is refused fails with its reason" 1 "the test of a full disk would fail: bwrap: setting up uid map: Permission denied" \
+    env PATH="$bin:$PATH" FAKE_RESTRICTION=0 FAKE_REFUSAL="bwrap: setting up uid map: Permission denied" "$ROOT/scripts/allow-bwrap.sh"
 }
 
 ci_verdict_checks() {
@@ -2249,7 +2249,7 @@ crate_licenses_cases
 vendored_advisories_cases
 test_slices_cases
 required_jobs_cases
-bwrap_sandbox_cases
+bwrap_cases
 ci_verdict_cases
 
 if [ "$failures" -ne 0 ]; then

@@ -119,8 +119,7 @@ impl WorkerBackend {
         if matches!(acting, Principal::Worker) {
             return Ok(());
         }
-        let worker = self.worker()?;
-        crate::authority::authorize_call(&worker, acting, descriptor, params)
+        crate::authority::authorize_call(acting, descriptor, params)
             .map(drop)
             .map_err(|error| CallError::new(error.message, error.code))
     }

@@ -132,13 +132,10 @@ impl Preset {
         }
     }
 
-    fn env(
-        &self,
-        config: &PaneFlowConfig,
-    ) -> Result<Option<std::collections::HashMap<String, String>>, String> {
+    fn env(&self) -> Option<std::collections::HashMap<String, String>> {
         match &self.source {
-            PresetSource::Agent(launch) => launch.launch_env(config),
-            _ => Ok(None),
+            PresetSource::Agent(launch) => launch.process_env(),
+            _ => None,
         }
     }
 
@@ -210,7 +207,7 @@ pub(crate) struct PanePaletteState {
 impl PaneFlowApp {
     pub(crate) fn launch_preset(&mut self, preset: &Preset) -> Result<PresetLaunch, String> {
         preset.ensure_launchable()?;
-        let mut env = preset.env(&self.cached_config)?;
+        let mut env = preset.env();
         if preset.opens_a_team() {
             env.get_or_insert_with(Default::default).insert(
                 crate::tmux_compat::TEAM_ENV.to_string(),
@@ -1664,7 +1661,7 @@ mod tests {
     #[test]
     fn a_refused_launch_is_a_status_that_reads_its_reason() {
         let ui = crate::theme::active_palette();
-        let reason = "invalid config key agents.hermes.sandbox: Sandbox 'paneflow' is not available on macos; the agent profile hermes does not start";
+        let reason = "Hermes is not installed - install its CLI, or hide it in Settings > Agents";
         let (role, node) = exposed(&palette_refusal(reason.to_string(), ui));
         assert_eq!(role, Role::Status);
         assert_eq!(node.label(), Some(reason));

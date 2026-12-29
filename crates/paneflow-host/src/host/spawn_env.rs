@@ -13,16 +13,6 @@ pub(super) fn resolve_cwd(requested: Option<&str>) -> PathBuf {
     account_home().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
-pub(super) fn launch_cwd(requested: Option<&str>, sandboxed: bool) -> PathBuf {
-    if cfg!(windows)
-        && sandboxed
-        && let Some(asked) = requested.map(str::trim).filter(|asked| !asked.is_empty())
-    {
-        return PathBuf::from(asked);
-    }
-    resolve_cwd(requested)
-}
-
 pub fn account_home() -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = std::env::var_os("USERPROFILE");
@@ -51,9 +41,8 @@ fn usable_executable(candidate: &str) -> Option<String> {
     if path.is_absolute() {
         return path.is_file().then(|| candidate.to_string());
     }
-    which::which_all(candidate)
-        .ok()?
-        .find(|program| paneflow_process::may_run(program))
+    which::which(candidate)
+        .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -101,9 +90,6 @@ pub fn launch_env(
         "PANEFLOW_RUNTIME_GENERATION",
         "PANEFLOW_HOME",
         paneflow_home::SERVER_ENV,
-        paneflow_home::PANE_HOST_ENDPOINT_ENV,
-        paneflow_config::schema::SANDBOX_REQUEST_ENV,
-        paneflow_config::schema::SANDBOX_FOLDER_ENV,
     ];
     let mut env = BTreeMap::new();
     for (key, value) in user {
@@ -177,17 +163,6 @@ pub fn launch_env(
     env
 }
 
-pub fn sandbox_env(env: &mut BTreeMap<String, String>, home: &Path, session: &SessionId) {
-    let endpoint = paneflow_home::pane_endpoint_path(home, session.as_str());
-    env.insert(
-        paneflow_home::SERVER_ENV.to_string(),
-        paneflow_home::server_url(&endpoint),
-    );
-    let endpoint = endpoint.display().to_string();
-    env.insert("PANEFLOW_HOST_ENDPOINT".to_string(), endpoint.clone());
-    env.insert(paneflow_home::PANE_HOST_ENDPOINT_ENV.to_string(), endpoint);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,20 +194,5 @@ mod tests {
             Some(endpoint)
         );
         assert!(paneflow_home::PANE_CONTEXT_ENV.contains(&paneflow_home::SERVER_ENV));
-    }
-
-    #[test]
-    fn a_sandboxed_pane_names_its_server_and_never_the_retired_window_socket() {
-        let home = tempfile::tempdir().expect("a home");
-        let session = SessionId::new();
-        let mut env = BTreeMap::new();
-        sandbox_env(&mut env, home.path(), &session);
-        let host = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
-        assert_eq!(
-            env.get(paneflow_home::SERVER_ENV),
-            Some(&paneflow_home::server_url(&host)),
-            "{env:?}"
-        );
-        assert!(!env.contains_key(paneflow_home::SOCKET_PATH_ENV), "{env:?}");
     }
 }

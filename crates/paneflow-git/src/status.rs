@@ -76,7 +76,6 @@ impl Status {
 }
 
 pub fn status(cwd: &Path, options: &StatusOptions, deadline: Instant) -> Result<Status, String> {
-    let _refused = crate::shares::refused_where_a_pane_writes(cwd)?;
     status_nested(cwd, options, 0, deadline)
 }
 

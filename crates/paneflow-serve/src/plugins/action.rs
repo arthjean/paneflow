@@ -162,8 +162,6 @@ fn action_caller<'a>(
         .as_deref()
         .filter(|client| worker.core.host().client_connected(client))
         .ok_or("the action's window is no longer connected")?;
-    crate::authority::refuse_in_sandbox(&worker, &caller.principal, "a surface action")
-        .map_err(|error| error.message)?;
     Ok((worker, client))
 }
 

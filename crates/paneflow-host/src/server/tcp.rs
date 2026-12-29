@@ -29,7 +29,7 @@ use crate::protocol::ClientHello;
 
 const SECOND_LOOK_DELAY: Duration = Duration::from_millis(50);
 const NETWORK_CLIENT: &str = "paneflow-network";
-const WHO_MAY_USE_THE_LISTENER: &str = "any program of this computer may use this listener, and on Linux and macOS a sandboxed pane is not reliably kept out of it";
+const WHO_MAY_USE_THE_LISTENER: &str = "any program of this computer may use this listener";
 const UNIDENTIFIED_PROGRAM: &str = "the server cannot tell which program of this computer opened this network connection, and its log says why; use the paneflow command or the local endpoint";
 const UNDECIDED_PROGRAM: &str = "the server cannot tell yet whether the program that opened this network connection belongs to a pane that is still starting; connect again in a moment";
 const OWN_TAILNET_PROGRAM: &str = "the tailnet address serves other devices, not the programs of this computer; use the paneflow command or the local endpoint";

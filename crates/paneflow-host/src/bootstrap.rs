@@ -1187,8 +1187,6 @@ pub fn discard_saved_sessions(home: &Path) -> Result<(), String> {
         }
         Err(OwnerLockError::Io(error)) => return Err(error.to_string()),
     };
-    crate::manifest::keep_folders_of_saved_sandboxed_panes(home)
-        .map_err(|error| format!("the saved sessions were kept: {error}"))?;
     paneflow_home::delete_saved_sessions(home)
         .map_err(|error| format!("the saved sessions could not all be deleted: {error}"))
 }
@@ -2508,8 +2506,7 @@ mod tests {
                 }),
             );
             busy.serve(accepted());
-            let caller = paneflow_api::Principal::External;
-            crate::server::serve_pane_connection(host, accepted(), caller);
+            crate::server::api_lane::front_door(host, Default::default()).serve(accepted());
         });
 
         let outcome = probe(home.path(), &endpoint, &ClientHello::local("patient"));

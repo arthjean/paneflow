@@ -142,10 +142,6 @@ impl SurfaceDriver for Tunnel {
         Ok(definition)
     }
 
-    fn answers_a_sandboxed_pane(&self) -> bool {
-        false
-    }
-
     fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
         let config = Configured::from(&starting.definition, self, starting.surface)?;
         let agent = match &config.flavor {

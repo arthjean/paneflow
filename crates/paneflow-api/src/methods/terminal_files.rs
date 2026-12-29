@@ -15,7 +15,6 @@ pub const MOST_ITEMS_DROPPED: usize = 1000;
 
 const HOST: Owner = Owner::Host;
 const TARGET: &str = "Name the terminal with session, or with workspace_id and surface_id.";
-const NOT_IN_A_SANDBOX: &str = "A pane in a sandbox is refused.";
 const WHERE_IT_READS: &str = "A relative path starts from the folder of the program that has the terminal, and ~ is the home folder of the server's account.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -85,7 +84,7 @@ method! {
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
-        notes: &[TARGET, WHERE_IT_READS, NOT_IN_A_SANDBOX],
+        notes: &[TARGET, WHERE_IT_READS],
         params: ListDirParams,
         result: DirListing,
         examples: [({"session": "123e4567-e89b-42d3-a456-426614174000", "path": "~/dev", "prefix": "pane"} => {
@@ -124,8 +123,7 @@ method! {
         reply: Reply::Ready,
         notes: &[
             TARGET,
-            "It gives what the program itself sent with OSC 52, for a minute, and never the clipboard of the user: nothing the user copied elsewhere is there. It fails with not_found when there is no such copy any more.",
-            NOT_IN_A_SANDBOX
+            "It gives what the program itself sent with OSC 52, for a minute, and never the clipboard of the user: nothing the user copied elsewhere is there. It fails with not_found when there is no such copy any more."
         ],
         params: ClipboardReadParams,
         result: super::terminal::Blob,
@@ -177,8 +175,7 @@ method! {
             TARGET,
             "Give surface_id and ref to data.connect, send the bytes of the file, then finish writing. The stream ends with ok once the file arrived, and the paths of the batch are typed in order when its last file did, quoted for the program that has the terminal and without a line end.",
             "Any other code means that nothing was typed and nothing was left on the disk; the stream then gives the reason as text before it ends. A batch that failed cannot be used again: start one with a new UUID.",
-            "A file takes at most 100 MiB and a batch 1 GiB. The server keeps 2 GiB for each terminal, drops the oldest files first, and all of them when the terminal closes. It leaves 2 GiB of the disk free.",
-            NOT_IN_A_SANDBOX
+            "A file takes at most 100 MiB and a batch 1 GiB. The server keeps 2 GiB for each terminal, drops the oldest files first, and all of them when the terminal closes. It leaves 2 GiB of the disk free."
         ],
         params: UploadParams,
         result: UploadReady,
@@ -237,8 +234,7 @@ method! {
         notes: &[
             TARGET,
             WHERE_IT_READS,
-            "The server opens the file at once, so the stream gives that file even when another one takes its name. Give surface_id and ref to data.connect: the stream holds size bytes and ends with ok, or with internal when the file was cut meanwhile.",
-            NOT_IN_A_SANDBOX
+            "The server opens the file at once, so the stream gives that file even when another one takes its name. Give surface_id and ref to data.connect: the stream holds size bytes and ends with ok, or with internal when the file was cut meanwhile."
         ],
         params: DownloadParams,
         result: DownloadReady,
@@ -311,8 +307,7 @@ method! {
             TARGET,
             "For each entry of send, give surface_id and ref to data.connect and send one PAX tar with a single top-level entry of the kind of the item, then finish writing. At most 1000 items can need a copy. Send a few items at a time, and open each stream within a minute.",
             "At the prompt of a shell the copies go to its folder and ./name is pasted. Otherwise they go to a folder of the server, under the limits of terminal.upload_begin, and their full paths are pasted. A name that is taken gets a number, and nothing is replaced. When the program is no shell, a path that no quoting makes safe for every shell behind it is refused.",
-            "The paths are pasted together in the order of the items once every copy arrived, quoted for the program that has the terminal and without a line end. The code of the last stream is the result of the whole drop: any code but ok means that nothing was pasted and no copy was left. The stream then gives the reason as text before it ends.",
-            NOT_IN_A_SANDBOX
+            "The paths are pasted together in the order of the items once every copy arrived, quoted for the program that has the terminal and without a line end. The code of the last stream is the result of the whole drop: any code but ok means that nothing was pasted and no copy was left. The stream then gives the reason as text before it ends."
         ],
         params: DropParams,
         result: Dropped,

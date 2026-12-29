@@ -29,7 +29,6 @@ impl LayoutTree {
                                     name,
                                     custom_name: tv_ref.terminal.custom_name.clone(),
                                     cwd,
-                                    env: tv_ref.persisted_env(),
                                     focus: Some(index == active),
                                     agent: tv_ref
                                         .terminal

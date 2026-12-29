@@ -420,13 +420,6 @@ impl WorkerLane for ControlLane {
         }
     }
 
-    fn save_layout(&self) -> Result<(), String> {
-        self.worker()
-            .map_err(|error| error.message)?
-            .layout
-            .checkpoint()
-    }
-
     fn layout_status(&self) -> Value {
         self.worker
             .upgrade()
@@ -877,7 +870,7 @@ impl WorkerLane for ControlLane {
             worktree: None,
             idempotency_key: None,
         };
-        crate::structural::team_split(&worker, split.leader, split.leader_sandbox, params)
+        crate::structural::team_split(&worker, split.leader, params)
             .map_err(lane_error)?
             .get("surface_id")
             .and_then(Value::as_u64)
@@ -1278,7 +1271,6 @@ mod tests {
                 std::fs::canonicalize(&opened.manifest.cwd).unwrap(),
                 std::fs::canonicalize(cwd.path()).unwrap()
             );
-            assert!(!opened.manifest.launch.sandbox);
         }
         running.stop();
         host.request_shutdown(true).unwrap();

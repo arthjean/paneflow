@@ -17,9 +17,7 @@ use paneflow_api::methods::layout::{
     Lease, NO_CONNECTION, NOT_ATTACHED, NOT_SAVED, OpResult, SHUTTING_DOWN, SweepParams, Swept,
     UNSAVED, UnsavedTab, View, ZoomResult,
 };
-use paneflow_config::schema::{
-    SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SurfaceDefinition,
-};
+use paneflow_config::schema::{SessionGeneration, SessionId, SurfaceDefinition};
 use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
     AskedBy, Bounds, Closer, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId,
@@ -35,7 +33,7 @@ use crate::state_store::{Notice, OpenedState, Origin, SetAside, StateStore, Stor
 use crate::surface_types::Surfaces;
 use crate::typing::Typed;
 use paneflow_host::drawn::DrawnProgram;
-use paneflow_host::host::{CreatedSession, InheritedSandbox};
+use paneflow_host::host::CreatedSession;
 use paneflow_host::manifest::SessionLaunch;
 
 const _: () = assert!(
@@ -365,10 +363,6 @@ pub(crate) fn surface_ids(state: &paneflow_layout::State, surface: SurfaceId) ->
     })
 }
 
-fn asks_for_a_sandbox(env: Option<&HashMap<String, String>>) -> bool {
-    env.is_some_and(|env| env.contains_key(SANDBOX_REQUEST_ENV))
-}
-
 fn workspace_of(
     state: &paneflow_layout::State,
     surface: SurfaceId,
@@ -474,7 +468,6 @@ struct LaunchesAhead {
     link: Option<Box<dyn SessionLink>>,
     started: Vec<AheadSession>,
     failed: Vec<(SurfaceId, ServeError)>,
-    sandboxes: HashMap<SessionId, InheritedSandbox>,
 }
 
 impl LaunchesAhead {
@@ -626,12 +619,6 @@ fn try_batch(
         keeps_unsaved(
             core,
             requester.connection,
-            core.model.state(),
-            trial.state(),
-        )?;
-        keeps_in_the_sandbox(
-            &core.surfaces,
-            requester.authority,
             core.model.state(),
             trial.state(),
         )?;
@@ -981,30 +968,6 @@ fn offers_the_new_types(
         })
 }
 
-fn keeps_in_the_sandbox(
-    surfaces: &Surfaces,
-    authority: Option<&Authority>,
-    before: &paneflow_layout::State,
-    after: &paneflow_layout::State,
-) -> Result<(), ServeError> {
-    let Some((authority, sandbox)) =
-        authority.and_then(|authority| Some((authority, authority.sandbox.as_ref()?)))
-    else {
-        return Ok(());
-    };
-    let escaping = after.surfaces().find(|surface| {
-        before.surface(surface.id).is_none()
-            && !surfaces.is_process(surface.type_name())
-            && !surfaces.stays_in(sandbox, &surface.definition)
-    });
-    match escaping {
-        Some(surface) => {
-            authority.refuse_in_sandbox(&format!("a surface of type {}", surface.type_name()))
-        }
-        None => Ok(()),
-    }
-}
-
 fn event_data(
     published: &Published<'_>,
     events: &[Event],
@@ -1091,43 +1054,6 @@ fn shown_terminals(
         .filter_map(|surface| Some((surface, surface.session()?)))
 }
 
-fn launched_in(sandbox: &InheritedSandbox, shown: &SurfaceDefinition) -> SurfaceDefinition {
-    let mut definition = shown.clone();
-    let env = definition.env.get_or_insert_default();
-    env.insert(
-        SANDBOX_REQUEST_ENV.to_string(),
-        sandbox.profile.request_value().to_string(),
-    );
-    match sandbox.default_cwd() {
-        Some(folder) => env.insert(SANDBOX_FOLDER_ENV.to_string(), folder),
-        None => env.remove(SANDBOX_FOLDER_ENV),
-    };
-    definition
-}
-
-fn record_launches(model: &mut Model, launched: &HashMap<SessionId, InheritedSandbox>) -> bool {
-    let outdated: Vec<Op> = shown_terminals(model.state())
-        .filter_map(|(surface, session)| {
-            let sandbox = launched.get(session)?;
-            let definition = launched_in(sandbox, &surface.definition);
-            (definition.env != surface.definition.env).then(|| Op::UpdateSurface {
-                surface: surface.id,
-                definition: Box::new(definition),
-            })
-        })
-        .collect();
-    let mut recorded = false;
-    for op in outdated {
-        match model.apply_for(None, op, 0) {
-            Ok(_) => recorded = true,
-            Err(error) => {
-                log::warn!("paneflow-serve: a pane's sandbox is not in the layout: {error}")
-            }
-        }
-    }
-    recorded
-}
-
 fn host_work_of(state: &paneflow_layout::State, effect: &Effect) -> Option<HostWork> {
     match effect {
         Effect::Stop { session } => Some(HostWork::Stop(session.clone())),
@@ -1137,14 +1063,6 @@ fn host_work_of(state: &paneflow_layout::State, effect: &Effect) -> Option<HostW
         }),
         Effect::Spawn { .. } | Effect::Reattach { .. } | Effect::Hold { .. } => None,
     }
-}
-
-fn awaits_its_sandbox_folder(state: &paneflow_layout::State) -> bool {
-    shown_terminals(state).any(|(surface, _)| {
-        surface.definition.env.as_ref().is_some_and(|env| {
-            env.contains_key(SANDBOX_REQUEST_ENV) && !env.contains_key(SANDBOX_FOLDER_ENV)
-        })
-    })
 }
 
 fn session_sessions(model: &Model) -> HashSet<SessionId> {
@@ -1579,7 +1497,7 @@ impl LayoutAuthority {
             surfaces: &self.surfaces,
             ended: &ended,
         };
-        let mut ahead = self.knowing_the_bound_sessions([&op]);
+        let mut ahead = LaunchesAhead::default();
         let committed = loop {
             let mut store = self.lock_store();
             if store.is_none() {
@@ -1599,12 +1517,6 @@ impl LayoutAuthority {
                 };
                 self.try_op(&mut core, attempt).and_then(|tried| {
                     keeps_unsaved(&core, connection, core.model.state(), tried.0.state())?;
-                    keeps_in_the_sandbox(
-                        &self.surfaces,
-                        requester.authority,
-                        core.model.state(),
-                        tried.0.state(),
-                    )?;
                     Ok(tried)
                 })
             };
@@ -1692,38 +1604,10 @@ impl LayoutAuthority {
         events
     }
 
-    fn knowing_the_bound_sessions<'a>(
-        &self,
-        ops: impl IntoIterator<Item = &'a Op>,
-    ) -> LaunchesAhead {
-        let bound: Vec<SessionId> = ops
-            .into_iter()
-            .filter_map(|op| match op {
-                Op::BindSession { session, .. } => Some(session.clone()),
-                _ => None,
-            })
-            .collect();
-        LaunchesAhead {
-            sandboxes: if bound.is_empty() {
-                HashMap::new()
-            } else {
-                self.host.host().sandboxes_of(&bound)
-            },
-            ..LaunchesAhead::default()
-        }
-    }
-
     fn finish_change(&self, ahead: LaunchesAhead) {
         Self::discard_ahead(&mut self.lock(), ahead);
-        self.note_sandboxes();
         self.follow_moved_terminals();
         self.wake_the_worker();
-    }
-
-    fn note_sandboxes(&self) {
-        if self.record_sandboxes().is_err() {
-            log::debug!("paneflow-serve: the sandbox of a pane is recorded with a later save");
-        }
     }
 
     fn wake_the_worker(&self) {
@@ -1865,14 +1749,6 @@ impl LayoutAuthority {
                 }
             }
         }
-        let started: Vec<SessionId> = ahead
-            .started
-            .iter()
-            .map(|started| started.session.clone())
-            .collect();
-        ahead
-            .sandboxes
-            .extend(self.host.host().sandboxes_of(&started));
         Ok(())
     }
 
@@ -1932,7 +1808,6 @@ impl LayoutAuthority {
                 }
             }
         }
-        record_launches(trial, &ahead.sandboxes);
         bound.launch_error = not_started(failed);
         bound
     }
@@ -2054,7 +1929,6 @@ impl LayoutAuthority {
         if let Some(earlier) = &given_back_if_refused {
             self.lock().unplaced.remove(earlier);
         }
-        self.note_sandboxes();
         self.follow_moved_terminals();
         self.wake_the_worker();
         let runs = started
@@ -2077,7 +1951,6 @@ impl LayoutAuthority {
         when_refused: Option<HostWork>,
         log_events: LogEvents<'_>,
     ) -> Result<(), HostError> {
-        let launched = self.host.host().sandboxes_of(std::slice::from_ref(session));
         let mut store = self.lock_store();
         let mut core = self.lock();
         core.settle_launch(session);
@@ -2128,7 +2001,6 @@ impl LayoutAuthority {
         }
         core.unplaced.insert(session.clone());
         drop(core);
-        record_launches(&mut trial, &launched);
         let now_in = workspace_of(trial.state(), surface);
         let moved = now_in
             .filter(|_| now_in != workspace)
@@ -2243,9 +2115,7 @@ impl LayoutAuthority {
             }
             Err(error) => return Err(not_started_in(&error)),
         };
-        if let Some(folder) = self.folder_of_its_conversation(surface.get())
-            && !asks_for_a_sandbox(inputs.env.as_ref())
-        {
+        if let Some(folder) = self.folder_of_its_conversation(surface.get()) {
             inputs.cwd = Some(folder);
             inputs.confine_to = None;
         }
@@ -2954,7 +2824,6 @@ impl LayoutAuthority {
         };
         let source = self.lock().model.ids();
         let (ops, assigned) = resolve_batch(ops, || source.allocate())?;
-        *ahead = self.knowing_the_bound_sessions(ops.iter().map(|resolved| &resolved.op));
         let (mut store, mut trial, now_ms) = loop {
             let store = self.lock_store();
             if store.is_none() {
@@ -3077,24 +2946,6 @@ impl LayoutAuthority {
         })
     }
 
-    fn record_sandboxes(&self) -> Result<(), Unsaved> {
-        let shown: Vec<SessionId> = shown_terminals(self.lock().model.state())
-            .map(|(_, session)| session.clone())
-            .collect();
-        let launched = self.host.host().sandboxes_of(&shown);
-        if launched.is_empty() {
-            return Ok(());
-        }
-        let mut store = self.lock_store();
-        let mut trial = self.lock().model.clone();
-        if store.is_none() || !record_launches(&mut trial, &launched) {
-            return Ok(());
-        }
-        self.commit(&mut store, &trial)?;
-        self.lock().model = trial;
-        Ok(())
-    }
-
     pub fn saved_status(&self) -> Value {
         let core = self.lock();
         json!({
@@ -3192,22 +3043,12 @@ impl LayoutAuthority {
         }
     }
 
-    pub(crate) fn checkpoint(&self) -> Result<(), String> {
-        match self.record_sandboxes() {
-            Err(Unsaved::Failed(error)) => Err(format!("cannot save the layout: {error}")),
-            Ok(()) | Err(Unsaved::Closed) => Ok(()),
-        }
-    }
-
     pub(crate) fn stop_background_work(&self) {
         self.lock().closed = true;
         self.wake_the_worker();
     }
 
     pub fn close(&self) {
-        if let Err(error) = self.checkpoint() {
-            log::warn!("paneflow-serve: {error}");
-        }
         let mut store = self.lock_store();
         let mut core = self.lock();
         let held = core.model.held_sessions();
@@ -3279,7 +3120,6 @@ impl LayoutAuthority {
     }
 
     fn run(&self) {
-        let mut sandboxes_read = Instant::now();
         loop {
             let retry_due = {
                 let mut core = self.lock();
@@ -3288,9 +3128,7 @@ impl LayoutAuthority {
                         return;
                     }
                     let wait = self.next_deadline(&core);
-                    let folder_due = sandboxes_read.elapsed() >= IDLE_WAKE
-                        && awaits_its_sandbox_folder(core.model.state());
-                    if wait.is_zero() || folder_due || core.freed || !core.host_work.is_empty() {
+                    if wait.is_zero() || core.freed || !core.host_work.is_empty() {
                         break core.retry_at.is_some_and(|at| at <= Instant::now());
                     }
                     core = self
@@ -3301,10 +3139,9 @@ impl LayoutAuthority {
                 }
             };
             self.stop_expired_holds();
-            if self.record_sandboxes().is_ok() && retry_due {
+            if retry_due {
                 self.save_again();
             }
-            sandboxes_read = Instant::now();
             let (work, freed) = {
                 let mut core = self.lock();
                 let work: Vec<HostWork> = core.host_work.drain(..).collect();
@@ -3385,23 +3222,6 @@ mod tests {
             started.extend(request.session.clone());
             Ok(None)
         }
-    }
-
-    #[test]
-    fn a_moved_sandboxed_pane_leaves_its_old_folder_while_it_starts() {
-        let started_in = |folder: Option<&str>| paneflow_host::host::InheritedSandbox {
-            profile: paneflow_config::schema::ProfileSandbox { unix_scope: false },
-            folder: folder.map(PathBuf::from),
-        };
-        let folder_of = |definition: &SurfaceDefinition| {
-            definition.env.as_ref()?.get(SANDBOX_FOLDER_ENV).cloned()
-        };
-        let first = launched_in(&started_in(Some("worktree")), &SurfaceDefinition::default());
-        assert_eq!(folder_of(&first).as_deref(), Some("worktree"));
-        let starting = launched_in(&started_in(None), &first);
-        assert_eq!(folder_of(&starting), None, "the folder is read again later");
-        let moved = launched_in(&started_in(Some("repository")), &starting);
-        assert_eq!(folder_of(&moved).as_deref(), Some("repository"));
     }
 
     #[test]

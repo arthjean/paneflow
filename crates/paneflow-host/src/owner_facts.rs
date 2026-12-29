@@ -778,7 +778,7 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(
             user,
-            Fact::Known(crate::sandbox::current_user_sid().unwrap())
+            Fact::Known(paneflow_process::rights::user_of_this_process().unwrap())
         );
     }
 

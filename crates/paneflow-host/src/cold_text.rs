@@ -65,11 +65,7 @@ fn cold_files(root: &Folder) -> Vec<ColdFile> {
         .collect()
 }
 
-pub fn enforce_budget(
-    home: &Path,
-    budget_bytes: u64,
-    is_a_pane_without_a_sandbox: impl Fn(&OsStr) -> bool,
-) -> usize {
+pub fn enforce_budget(home: &Path, budget_bytes: u64) -> usize {
     let Ok(root) = Folder::led_to(&paneflow_home::host_session_data_root_in(home)) else {
         return 0;
     };
@@ -80,7 +76,6 @@ pub fn enforce_budget(
         .iter()
         .filter(|file| evict(&root, &file.session))
         .count();
-    texts.retain(|file| is_a_pane_without_a_sandbox(&file.session));
     texts.sort_by_key(|file| file.modified);
     let mut total: u64 = texts.iter().map(|file| file.bytes).sum();
     for file in texts {
@@ -131,7 +126,7 @@ mod tests {
         file.set_modified(earlier).unwrap();
         drop(file);
         seed(home.path(), &new, &"n".repeat(600));
-        assert_eq!(enforce_budget(home.path(), 1_000, |_| true), 1);
+        assert_eq!(enforce_budget(home.path(), 1_000), 1);
         assert_eq!(read(home.path(), &old), None);
         assert_eq!(read(home.path(), &new).unwrap().len(), 600);
         assert!(

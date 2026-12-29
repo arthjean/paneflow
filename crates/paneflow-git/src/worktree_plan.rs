@@ -57,13 +57,8 @@ pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {
     let git_dir = crate::repo::find_git_dir(&cwd).ok_or_else(|| {
         format!("pane {idx}: cwd '{cwd}' is not inside a git repository (required by `worktree`)")
     })?;
-    let restricted = crate::hardening::common_dir_of_a_restricted(Path::new(&cwd))
-        .map_err(|error| format!("pane {idx}: {error}"))?;
-    let repo_root = match restricted {
-        Some(common_dir) => common_dir.parent().map(Path::to_path_buf),
-        None => crate::repo::resolve_repo_root(&git_dir).0,
-    };
-    let repo_root = repo_root
+    let repo_root = crate::repo::resolve_repo_root(&git_dir)
+        .0
         .ok_or_else(|| format!("pane {idx}: cannot resolve the repository root from '{cwd}'"))?;
     let legacy_path = worktree::worktree_dir(&repo_root, branch);
     let hashed_path = worktree::worktree_dir_hashed(&repo_root, branch);
@@ -252,22 +247,20 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
         kept.iter()
             .map(|kept| format!("pane {}: {kept}", plan.pane_idx)),
     );
-    let hold = crate::work_tree::hold_for_a_new_worktree(&plan.repo_root, &plan.path)
-        .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
-    let commit = worktree::add_held_worktree(
-        &hold,
+    let commit = worktree::add_worktree_at(
         &plan.repo_root,
+        &plan.path,
         &plan.branch,
         create_branch,
         plan.base.as_deref(),
     )
     .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
-    if let Some(commit) = commit.filter(|_| create_branch) {
+    if let Some(commit) = commit {
         let _ = plan.branch_made_at.set(commit);
     }
 
     if plan.copy_env {
-        let outcome = worktree::copy_included_files(&hold);
+        let outcome = worktree::copy_include_files(&plan.repo_root, &plan.path);
         if !outcome.copied.is_empty() {
             notices.push(format!(
                 "pane {}: copied {} into {}",
@@ -280,8 +273,6 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
             notices.push(format!("pane {}: {failure}", plan.pane_idx));
         }
     }
-
-    drop(hold);
 
     if let Some(setup) = plan.setup.as_deref().filter(|s| !s.is_empty())
         && let Err(reason) = run_setup(setup, &plan.path, plan.setup_timeout)
@@ -346,9 +337,6 @@ fn run_setup_until(
 ) -> Result<(), String> {
     let mut command = setup_command(setup);
     command.current_dir(cwd);
-    let ssh = crate::hardening::keep_panes_out_of_a_setup(&mut command, cwd)?;
-    let left_out = crate::search_path::keep_panes_out_of_the_search_of(&mut command)
-        .map_err(|error| error.to_string())?;
     let sink = tail.clone();
     let result = paneflow_process::run_cancelable_tapping_stderr(
         command,
@@ -365,16 +353,7 @@ fn run_setup_until(
     );
     match result {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => {
-            let reason = format!("exit {}", out.status.code().unwrap_or(-1));
-            let said = tail.lock().map(|tail| tail.clone()).unwrap_or_default();
-            let said = String::from_utf8_lossy(&said);
-            let ssh = ssh.filter(|told| said.contains(told));
-            Err(match left_out.explains(&said).or(ssh) {
-                Some(why) => format!("{reason}. {why}"),
-                None => reason,
-            })
-        }
+        Ok(out) => Err(format!("exit {}", out.status.code().unwrap_or(-1))),
         Err(paneflow_process::ProcError::Timeout | paneflow_process::ProcError::Canceled) => {
             let last_lines = tail
                 .lock()
@@ -418,7 +397,7 @@ pub fn rollback(plans: &[&Plan]) -> Vec<String> {
         }
         let deleted = match plan.branch_made_at.get() {
             Some(commit) => {
-                crate::beside::delete_untouched_branch(&plan.repo_root, &plan.branch, commit)
+                worktree::delete_untouched_branch(&plan.repo_root, &plan.branch, commit)
             }
             None => Err("Paneflow does not know the commit it gave it".to_string()),
         };
@@ -453,6 +432,7 @@ pub fn expand_tilde(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::fixture;
+    use crate::worktree::test_support::{RootGuard, scoped_root};
     use std::sync::atomic::Ordering;
 
     #[cfg(unix)]
@@ -684,5 +664,147 @@ mod tests {
         assert!(expand_tilde("~\\dev").starts_with(&home));
         assert_eq!(expand_tilde("/abs/path"), "/abs/path");
         assert_eq!(expand_tilde("rel/~nothome"), "rel/~nothome");
+    }
+
+    struct Bench {
+        _root: RootGuard,
+        dir: tempfile::TempDir,
+        repo: PathBuf,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("repo");
+            fixture::committed_repo(&repo, &[("a.txt", "a\n")]);
+            fixture::run(&repo, &["switch", "-q", "-c", "other"]);
+            std::fs::write(repo.join("a.txt"), "other\n").unwrap();
+            fixture::commit_all(&repo, "other");
+            fixture::run(&repo, &["switch", "-q", "main"]);
+            Self {
+                _root: scoped_root(dir.path().join("worktrees")),
+                dir,
+                repo,
+            }
+        }
+
+        fn planned(&self, idx: usize, branch: &str, base: Option<&str>) -> Result<Plan, String> {
+            let request = Request {
+                branch: branch.to_string(),
+                cwd: Some(self.repo.display().to_string()),
+                base: base.map(str::to_string),
+                ..Request::default()
+            };
+            plan(idx, &request)
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            fixture::run(&self.repo, args)
+        }
+    }
+
+    #[test]
+    fn a_rollback_deletes_the_branch_it_made_and_nothing_else() {
+        let bench = Bench::new();
+        let fetched = "+refs/heads/*:refs/remotes/origin/*";
+        bench.git(&["config", "remote.origin.url", "nowhere"]);
+        bench.git(&["config", "remote.origin.fetch", fetched]);
+        bench.git(&["update-ref", "refs/remotes/origin/topic", "other"]);
+        let config = std::fs::read(bench.repo.join(".git/config")).unwrap();
+        for pack in [false, true] {
+            let refs = bench.git(&["for-each-ref"]);
+            let new = bench.planned(0, "topic", Some("origin/topic")).unwrap();
+            let existing = bench.planned(0, "other", None).unwrap();
+            for plan in [&new, &existing] {
+                execute(plan).unwrap();
+            }
+            let tracked = bench.git(&["config", "branch.topic.remote"]);
+            assert_eq!(tracked.trim(), "origin");
+            if pack {
+                bench.git(&["pack-refs", "--all", "--prune"]);
+            }
+
+            let notices = rollback(&[&new, &existing]);
+
+            assert_eq!(notices, Vec::<String>::new(), "packed {pack}");
+            assert_eq!(bench.git(&["for-each-ref"]), refs, "packed {pack}");
+            assert_eq!(
+                std::fs::read(bench.repo.join(".git/config")).unwrap(),
+                config
+            );
+            assert!(!new.path.exists() && !existing.path.exists());
+        }
+    }
+
+    #[test]
+    fn a_rollback_names_the_branch_it_leaves() {
+        type Change = fn(&Path, &Path, &Path);
+        let changes: [(&str, Change); 5] = [
+            ("no longer points to", |repo, _, _| {
+                fixture::run(repo, &["update-ref", "refs/heads/feat/x", "other"]);
+            }),
+            ("is checked out at", |repo, made, elsewhere| {
+                let elsewhere = elsewhere.display().to_string();
+                fixture::run(made, &["switch", "-q", "--detach"]);
+                fixture::run(repo, &["worktree", "add", "-q", &elsewhere, "feat/x"]);
+            }),
+            ("a rebase or a bisect uses it", |repo, made, elsewhere| {
+                let elsewhere_name = elsewhere.display().to_string();
+                fixture::run(made, &["switch", "-q", "--detach"]);
+                fixture::run(repo, &["worktree", "add", "-q", &elsewhere_name, "feat/x"]);
+                fixture::run(elsewhere, &["bisect", "start"]);
+                fixture::run(elsewhere, &["switch", "-q", "--detach"]);
+            }),
+            ("a rebase or a bisect uses it", |repo, _, _| {
+                let state = repo.join(".git/rebase-merge");
+                std::fs::create_dir(&state).unwrap();
+                std::fs::write(state.join("head-name"), "refs/heads/feat/x\n").unwrap();
+            }),
+            ("could not roll back worktree", |_, made, _| {
+                std::fs::write(made.join("a.txt"), "work\n").unwrap();
+            }),
+        ];
+        for (reason, change) in changes {
+            let bench = Bench::new();
+            let plan = bench.planned(0, "feat/x", None).unwrap();
+            execute(&plan).unwrap();
+            change(&bench.repo, &plan.path, &bench.dir.path().join("elsewhere"));
+
+            let notices = rollback(&[&plan]).join("; ");
+
+            assert!(notices.contains(reason), "{reason}: {notices}");
+            assert!(notices.contains("'feat/x' is left"), "{reason}: {notices}");
+            bench.git(&["show-ref", "--verify", "-q", "refs/heads/feat/x"]);
+        }
+    }
+
+    #[test]
+    fn a_planned_worktree_whose_place_is_unreadable_is_refused_before_it_is_created() {
+        let bench = Bench::new();
+        let mut sharing_a_place = ["feat/x", "feat-x"]
+            .iter()
+            .enumerate()
+            .map(|(idx, branch)| bench.planned(idx, branch, None).ok())
+            .collect::<Vec<_>>();
+        let place = sharing_a_place[0].as_ref().unwrap().path.clone();
+        let second = sharing_a_place[1].as_ref().unwrap();
+        assert_eq!(second.path, place);
+        let place_apart = worktree::worktree_dir_hashed(&second.repo_root, "feat-x");
+        let hidden = [place, place_apart].map(|place| {
+            std::fs::create_dir_all(&place).unwrap();
+            place
+        });
+        let hidden = hidden.map(|place| fixture::Hidden::at(&place));
+
+        let alone = bench.planned(2, "feat/x", None).unwrap_err();
+        let moved_apart = resolve_conflicts(&mut sharing_a_place).unwrap_err();
+
+        for (refused, pane) in [(alone, "pane 2: "), (moved_apart, "pane 1: ")] {
+            assert!(refused.starts_with(pane), "{refused}");
+            assert!(refused.contains("cannot check"), "{refused}");
+        }
+        drop(hidden);
+        let refused = bench.planned(2, "feat/x", None).unwrap_err();
+        assert!(refused.contains("exists but is not"), "{refused}");
     }
 }

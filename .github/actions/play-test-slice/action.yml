@@ -26,10 +26,10 @@ runs:
       with:
         tool: cargo-nextest@0.9.146
 
-    - name: Let bwrap create the user namespaces of the sandboxed panes
+    - name: Let bwrap mount the small disk of the full disk test
       if: runner.os == 'Linux'
       shell: bash
-      run: scripts/allow-bwrap-sandbox.sh
+      run: scripts/allow-bwrap.sh
 
     - name: Download the test archive
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

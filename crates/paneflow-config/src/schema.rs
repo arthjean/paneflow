@@ -1,5 +1,4 @@
 mod agent_panel;
-mod agent_sandbox;
 mod config;
 mod identity;
 mod language_servers;
@@ -12,7 +11,6 @@ mod space;
 mod terminal;
 
 pub use agent_panel::*;
-pub use agent_sandbox::*;
 pub use config::*;
 pub use identity::*;
 pub use language_servers::*;
