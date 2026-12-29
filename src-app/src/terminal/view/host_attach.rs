@@ -537,7 +537,8 @@ impl TerminalView {
                         AttachOutcome::Attached(hosted) => {
                             view.launches.shown = Some(hosted.attachment.generation);
                             view.replaces_its_session = false;
-                            if std::mem::take(&mut view.follows_the_layout) {
+                            let opened_beside = view.launch.beside.take().is_some();
+                            if std::mem::take(&mut view.follows_the_layout) || opened_beside {
                                 view.launch.cwd = Some(hosted.cwd.clone().into());
                             }
                             view.saved_scrollback = None;
@@ -697,6 +698,7 @@ impl TerminalView {
             return;
         }
         self.launch.cwd = Some(cwd);
+        self.launch.beside = None;
         self.launch.confine_to = None;
         self.launch.fallback_to = None;
         self.relaunch_pending = true;
