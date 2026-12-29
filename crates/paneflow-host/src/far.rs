@@ -1,5 +1,5 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use paneflow_api::history::{
     DETACHED_SURFACES_REVISION, REMOTE_SURFACES_REVISION, SURFACE_TYPES_REVISION,
     TERMINAL_FILES_REVISION,
 };
-use paneflow_api::methods::events::{EVENTS_FOLLOW, TERMINAL_PORTS_CHANGED};
+use paneflow_api::methods::events::{EVENTS_FOLLOW, SURFACE_CLOSED, TERMINAL_PORTS_CHANGED};
 use paneflow_api::methods::facts::ForegroundProcess;
 use paneflow_api::methods::hosts::Host;
 use paneflow_api::methods::ports::TerminalPorts;
@@ -28,7 +28,7 @@ use crate::protocol::{
     ERR_LAUNCH_PENDING, ERR_SHUTTING_DOWN,
 };
 use crate::ssh::Questions;
-use crate::worker_lane::ERR_NOT_FOUND;
+use crate::worker_lane::{ERR_NOT_FOUND, LostRemote};
 
 mod blocks;
 mod heard;
@@ -37,6 +37,7 @@ mod records;
 mod relay;
 mod renewal;
 mod runs;
+mod settle;
 mod surface_data;
 mod terminal;
 
@@ -144,7 +145,7 @@ pub struct FarSession {
     pub created: Option<CreatedSession>,
     pub types_its_command: bool,
     pub variant: Option<FarVariant>,
-    pub block: Option<FarBlock>,
+    pub block: Option<Arc<FarBlock>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,51 +176,52 @@ pub enum FarSurfaceRequest {
 
 pub(crate) enum FarOpening {
     Terminal(FarTerminal),
-    Block(FarBlock, FarVariant),
+    Block(Arc<FarBlock>, FarVariant),
+}
+
+#[derive(Debug)]
+struct BlockPlace {
+    surface: u64,
+    workspace: OwnWorkspace,
+    lost: bool,
 }
 
 #[derive(Debug)]
 pub struct FarBlock {
     machine: Arc<Machine>,
-    surface: u64,
-    workspace: OwnWorkspace,
-    found_on: AtomicU64,
-    host: OnceLock<Weak<SessionHost>>,
+    request: FarRequest,
+    place: Mutex<BlockPlace>,
     saved: OnceLock<u64>,
 }
 
 impl FarBlock {
-    pub(crate) fn shown_by(&self, host: Weak<SessionHost>) {
-        let _ = self.host.set(host);
-    }
-
     pub fn request(
         &self,
         client: Option<&str>,
         request: FarSurfaceRequest,
     ) -> Result<Value, FarError> {
-        self.find_again()?;
+        let (surface, workspace) = self.find_again()?;
         self.machine.surface_request(
-            self.surface,
-            client.map(|client| (client, self.workspace.id, self.host.get())),
+            surface,
+            client.map(|client| (client, workspace.id, Some(&self.machine.host))),
             request,
         )
     }
 
     pub fn run(&self) -> Option<String> {
-        self.machine.runs.described(self.surface)
+        self.machine.runs.described(self.surface())
     }
 
     pub fn stream(&self, stream: crate::worker_lane::SurfaceStream) {
-        if self.find_again().is_err() {
+        let Ok((surface, workspace)) = self.find_again() else {
             stream.bytes.end(paneflow_wire::bytes::EndCode::RefNotFound);
             return;
-        }
+        };
         surface_data::relay(
             &self.machine,
-            self.surface,
-            self.workspace.id,
-            self.host.get(),
+            surface,
+            workspace.id,
+            Some(&self.machine.host),
             stream,
         );
     }
@@ -227,18 +229,20 @@ impl FarBlock {
 
 impl Drop for FarBlock {
     fn drop(&mut self) {
-        self.machine.runs.forget(self.surface);
+        let (surface, workspace) = {
+            let place = lock(&self.place);
+            (place.surface, place.workspace.clone())
+        };
+        self.machine.runs.forget(surface);
         if self.saved.get().is_some() {
             self.machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
             return;
         }
         let machine = Arc::clone(&self.machine);
-        let (surface, workspace) = (self.surface, self.workspace.clone());
-        let host = self.host.get().cloned();
         let spawned = std::thread::Builder::new()
             .name("paneflow-far-surface-close".into())
             .spawn(move || {
-                machine.close_block(surface, &workspace, host.as_ref());
+                machine.close_block(surface, &workspace, Some(&machine.host));
                 machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
                 machine.close_if_unused();
             });
@@ -285,8 +289,13 @@ pub struct Machine {
     host_id: Mutex<Option<String>>,
     workspace: Mutex<Option<OwnWorkspace>>,
     terminals: Arc<Terminals>,
-    opening: AtomicUsize,
+    host: Weak<SessionHost>,
+    settling: Arc<settle::Settling>,
+    settled_on: AtomicU64,
+    left_the_list: AtomicBool,
+    openings: Mutex<Openings>,
     live_blocks: AtomicUsize,
+    blocks: Mutex<Vec<Weak<FarBlock>>>,
     surface_clients: surface_data::SurfaceClients,
     runs: runs::Runs,
     relays: Arc<Relays>,
@@ -324,18 +333,28 @@ impl Drop for Relaying {
     }
 }
 
+#[derive(Default)]
+struct Openings {
+    running: usize,
+    placing: HashSet<u64>,
+}
+
 struct Opening<'a>(&'a Machine);
 
 impl<'a> Opening<'a> {
     fn on(machine: &'a Machine) -> Self {
-        machine.opening.fetch_add(1, Ordering::AcqRel);
+        lock(&machine.openings).running += 1;
         Self(machine)
     }
 }
 
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
-        self.0.opening.fetch_sub(1, Ordering::AcqRel);
+        let mut openings = lock(&self.0.openings);
+        openings.running -= 1;
+        if openings.running == 0 {
+            openings.placing.clear();
+        }
     }
 }
 
@@ -348,6 +367,8 @@ struct Known {
 
 #[derive(Debug, Default)]
 pub struct Machines {
+    host: Weak<SessionHost>,
+    block_records: Mutex<()>,
     known: Mutex<HashMap<String, Arc<Mutex<Known>>>>,
     host_ids: Mutex<HashMap<String, String>>,
     relays: Arc<Relays>,
@@ -355,6 +376,13 @@ pub struct Machines {
 }
 
 impl Machines {
+    pub(crate) fn of(host: Weak<SessionHost>) -> Self {
+        Self {
+            host,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn client_ended(&self, client: &str) {
         let slots: Vec<_> = lock(&self.known).values().cloned().collect();
         if !slots.is_empty() {
@@ -372,6 +400,12 @@ impl Machines {
                     }
                 });
         }
+    }
+
+    fn is_connected_to(&self, id: &str) -> bool {
+        let slot = lock(&self.known).get(id).map(Arc::clone);
+        slot.and_then(|slot| lock(&slot).machine.upgrade())
+            .is_some_and(|machine| machine.is_connected())
     }
 
     fn reach(&self, record: &Host, home: &std::path::Path) -> Result<Arc<Machine>, FarError> {
@@ -394,7 +428,7 @@ impl Machines {
         if questions.went_unanswered() {
             return Err(FarError::unreachable(crate::ssh::UNATTENDED));
         }
-        let machine = match Machine::open(record, home, &self.relays, &questions) {
+        let machine = match Machine::open(record, home, self, &questions) {
             Ok(machine) => Arc::new(machine),
             Err(error) => {
                 held.failed = Some((Instant::now(), error.clone()));
@@ -406,6 +440,7 @@ impl Machines {
         }
         held.machine = Arc::downgrade(&machine);
         held.questions = None;
+        settle::start(&machine);
         Ok(machine)
     }
 
@@ -483,12 +518,13 @@ impl Machine {
     fn open(
         record: &Host,
         home: &std::path::Path,
-        relays: &Arc<Relays>,
+        machines: &Machines,
         questions: &Questions,
     ) -> Result<Self, FarError> {
         let terminals: Arc<Terminals> = Arc::default();
+        let settling: Arc<settle::Settling> = Arc::default();
         let (link, _, _) = crate::remote::connect(record, home, questions, |endpoint| {
-            let terminals = Arc::clone(&terminals);
+            let (terminals, settling) = (Arc::clone(&terminals), Arc::clone(&settling));
             Link::open_with_backoff(
                 endpoint,
                 LinkHello::new(
@@ -497,7 +533,7 @@ impl Machine {
                     env!("CARGO_PKG_VERSION"),
                 ),
                 ReconnectBackoff::new(RECONNECT_FIRST, RECONNECT_CEILING),
-                move |_, event| hear(&terminals, event),
+                move |_, event| hear(&terminals, &settling, event),
             )
             .map_err(|error| error.to_string())
         })
@@ -516,8 +552,11 @@ impl Machine {
         if let Err(error) = link.follow(AGENT_FOLLOW, json!({})) {
             log::warn!("paneflow-host: {label} does not report its agents: {error}");
         }
-        if let Err(error) = link.follow(EVENTS_FOLLOW, json!({"types": [TERMINAL_PORTS_CHANGED]})) {
-            log::debug!("paneflow-host: {label} does not report its ports: {error}");
+        if let Err(error) = link.follow(
+            EVENTS_FOLLOW,
+            json!({"types": [TERMINAL_PORTS_CHANGED, SURFACE_CLOSED]}),
+        ) {
+            log::debug!("paneflow-host: {label} does not report its events: {error}");
         }
         Ok(Self {
             record: record.id.clone(),
@@ -531,11 +570,16 @@ impl Machine {
             questions: questions.clone(),
             workspace: Mutex::new(None),
             terminals,
-            opening: AtomicUsize::new(0),
+            host: machines.host.clone(),
+            settling,
+            settled_on: AtomicU64::new(0),
+            left_the_list: AtomicBool::new(false),
+            openings: Mutex::default(),
             live_blocks: AtomicUsize::new(0),
+            blocks: Mutex::default(),
             surface_clients: surface_data::SurfaceClients::default(),
             runs: runs::Runs::default(),
-            relays: Arc::clone(relays),
+            relays: Arc::clone(&machines.relays),
         })
     }
 
@@ -654,8 +698,16 @@ impl Machine {
     }
 
     fn create(&self, asked: &FarRequest) -> Result<Placement, FarError> {
+        self.create_in(&mut lock(&self.workspace), asked)
+    }
+
+    fn create_in(
+        &self,
+        held: &mut Option<OwnWorkspace>,
+        asked: &FarRequest,
+    ) -> Result<Placement, FarError> {
         if self.revision >= DETACHED_SURFACES_REVISION {
-            return self.create_surface(asked);
+            return self.create_surface(held, asked);
         }
         let mut params = Map::new();
         for (name, value) in &asked.options {
@@ -687,8 +739,11 @@ impl Machine {
         }))
     }
 
-    fn create_surface(&self, asked: &FarRequest) -> Result<Placement, FarError> {
-        let mut held = lock(&self.workspace);
+    fn create_surface(
+        &self,
+        held: &mut Option<OwnWorkspace>,
+        asked: &FarRequest,
+    ) -> Result<Placement, FarError> {
         let into = match &*held {
             Some(known) if self.still_has(known)? => known.clone(),
             _ => held.insert(self.open_workspace()?).clone(),
@@ -702,8 +757,18 @@ impl Machine {
         if let Some(label) = &asked.label {
             params["label"] = json!(label);
         }
-        let created = self.call("surface.create", params)?;
+        let created = self.call("surface.create", params).inspect_err(|error| {
+            if error.code == ERR_HOST_UNREACHABLE {
+                self.unsettle();
+            }
+        })?;
         let surface = created["surface_id"].as_u64();
+        {
+            let mut openings = lock(&self.openings);
+            if openings.running > 0 {
+                openings.placing.extend(surface);
+            }
+        }
         match created["session"].as_str() {
             Some(session) => Ok(Placement::Terminal(Remote {
                 session: session.to_owned(),
@@ -756,6 +821,9 @@ impl Machine {
                 Ok(true) => {}
                 Ok(false) => return,
                 Err(error) => {
+                    if error.is_transport() && self.is_unsettled() {
+                        *held = Some(own);
+                    }
                     log::warn!(
                         "paneflow-host: the workspace {id} on {} stays open: {error}",
                         self.label
@@ -780,13 +848,13 @@ impl Machine {
         let mut terminals = lock(&self.terminals);
         terminals.retain(|_, terminal| terminal.strong_count() > 0);
         terminals.is_empty()
-            && self.opening.load(Ordering::Acquire) == 0
+            && lock(&self.openings).running == 0
             && self.live_blocks.load(Ordering::Acquire) == 0
     }
 
     fn close_if_unused(&self) {
         let mut workspace = lock(&self.workspace);
-        if self.holds_nothing() {
+        if self.holds_nothing() && !self.has_saved_places() {
             self.close_workspace(&mut workspace);
         }
     }
@@ -856,6 +924,9 @@ impl Machine {
 
     fn end(&self, remote: &Remote, retry: bool) -> bool {
         let closed = self.stop_terminal(remote, retry);
+        if !closed {
+            self.unsettle();
+        }
         lock(&self.terminals).remove(&remote.session);
         self.close_if_unused();
         closed
@@ -963,10 +1034,11 @@ impl Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         self.link.close();
+        self.settling.ask();
     }
 }
 
-fn hear(terminals: &Terminals, event: LinkEvent) {
+fn hear(terminals: &Terminals, settling: &settle::Settling, event: LinkEvent) {
     match event {
         LinkEvent::Event {
             event_type,
@@ -1001,6 +1073,14 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
                 terminal.hear_ports(payload["data"].take());
             }
         }
+        LinkEvent::Event {
+            event_type,
+            payload,
+        } if event_type == EVENTS_FOLLOW && payload["type"] == SURFACE_CLOSED => {
+            if let Some(surface) = payload["surface_id"].as_u64() {
+                settling.closed_there(surface);
+            }
+        }
         event @ (LinkEvent::Disconnected | LinkEvent::Connected { .. }) => {
             let held: Vec<_> = lock(terminals).values().filter_map(Weak::upgrade).collect();
             for terminal in held {
@@ -1009,6 +1089,7 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
                 }
                 terminal.wake();
             }
+            settling.ask();
         }
         _ => {}
     }
@@ -1047,8 +1128,17 @@ struct Loss {
     told: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Relayed {
+    #[default]
+    Running,
+    StaysThere,
+    Over,
+}
+
 #[derive(Debug, Default)]
 struct Outbox {
+    relayed: Relayed,
     tasks: VecDeque<Task>,
     typed: usize,
     sending: bool,
@@ -1072,6 +1162,8 @@ pub struct Far {
     program: AtomicU64,
     lost_inputs: AtomicU64,
     opened: Mutex<Option<Opened>>,
+    last_text: Mutex<Option<Vec<u8>>>,
+    closes_here: AtomicBool,
     outbox: Mutex<Outbox>,
     changed: Condvar,
     foreground: Mutex<Option<ForegroundProcess>>,
@@ -1129,17 +1221,13 @@ impl Far {
                     machine.close_block(surface, &workspace, None);
                     return Err(machine.unexpected("surface.create"));
                 };
-                machine.live_blocks.fetch_add(1, Ordering::AcqRel);
                 machine.learn_run(surface);
+                let request = FarRequest {
+                    variant: variant.variant.clone(),
+                    ..asked.clone()
+                };
                 Ok(FarOpening::Block(
-                    FarBlock {
-                        found_on: AtomicU64::new(machine.link.connections()),
-                        machine: Arc::clone(&machine),
-                        surface,
-                        workspace,
-                        host: OnceLock::new(),
-                        saved: OnceLock::new(),
-                    },
+                    FarBlock::show(&machine, request, (surface, workspace), OnceLock::new()),
                     variant,
                 ))
             }
@@ -1163,32 +1251,8 @@ impl Far {
                 return Err(error);
             }
         };
-        let types_its_command = machine.revision >= DETACHED_SURFACES_REVISION;
-        let terminal = Arc::new(Self {
-            place: Mutex::new(renewal::Place::at(remote.clone())),
-            request,
-            snapshot: screen.snapshot,
-            program: AtomicU64::new(screen.program),
-            lost_inputs: AtomicU64::new(0),
-            opened: Mutex::new(Some(opened)),
-            outbox: Mutex::default(),
-            changed: Condvar::new(),
-            foreground: Mutex::default(),
-            foreground_runtime: Mutex::default(),
-            ports: Mutex::default(),
-            shown_by: OnceLock::new(),
-            machine: Arc::clone(machine),
-        });
-        {
-            let mut attached = lock(&terminal.machine.terminals);
-            let slot = attached.entry(remote.session.clone()).or_default();
-            if slot.upgrade().is_some() {
-                return Err(FarError::invalid(
-                    "the remote terminal is already attached here",
-                ));
-            }
-            *slot = Arc::downgrade(&terminal);
-        }
+        let terminal = Self::shown_at(machine, remote.clone(), request, screen)?;
+        *lock(&terminal.opened) = Some(opened);
         if let Err(error) = relay::start(&terminal) {
             if stop_if_unreadable {
                 terminal.machine.end(&remote, false);
@@ -1198,10 +1262,109 @@ impl Far {
             )));
         }
         Ok(FarTerminal {
+            types_its_command: machine.revision >= DETACHED_SURFACES_REVISION,
             terminal,
-            types_its_command,
             variant: None,
         })
+    }
+
+    fn shown_at(
+        machine: &Arc<Machine>,
+        remote: Remote,
+        request: FarRequest,
+        screen: Screen,
+    ) -> Result<Arc<Self>, FarError> {
+        let session = remote.session.clone();
+        let terminal = Arc::new(Self {
+            place: Mutex::new(renewal::Place::at(remote)),
+            request,
+            snapshot: screen.snapshot,
+            program: AtomicU64::new(screen.program),
+            lost_inputs: AtomicU64::new(0),
+            opened: Mutex::default(),
+            last_text: Mutex::default(),
+            closes_here: AtomicBool::new(false),
+            outbox: Mutex::default(),
+            changed: Condvar::new(),
+            foreground: Mutex::default(),
+            foreground_runtime: Mutex::default(),
+            ports: Mutex::default(),
+            shown_by: OnceLock::new(),
+            machine: Arc::clone(machine),
+        });
+        let mut attached = lock(&machine.terminals);
+        let slot = attached.entry(session).or_default();
+        if slot
+            .upgrade()
+            .is_some_and(|shown| lock(&shown.outbox).relayed == Relayed::Running)
+        {
+            return Err(FarError::invalid(
+                "the remote terminal is already attached here",
+            ));
+        }
+        *slot = Arc::downgrade(&terminal);
+        Ok(terminal)
+    }
+
+    fn ended_there(
+        machine: &Arc<Machine>,
+        remote: Remote,
+        request: FarRequest,
+        end: renewal::End,
+    ) -> Result<FarTerminal, FarError> {
+        let screen = Screen {
+            program: end.program,
+            snapshot: Vec::new(),
+        };
+        let terminal = Self::shown_at(machine, remote, request, screen)?;
+        *lock(&terminal.last_text) = Some(end.text);
+        {
+            let mut outbox = lock(&terminal.outbox);
+            outbox.exit = Some(end.code);
+            outbox.relayed = Relayed::StaysThere;
+        }
+        Ok(FarTerminal {
+            terminal,
+            types_its_command: true,
+            variant: None,
+        })
+    }
+
+    fn stays_there(&self) -> bool {
+        lock(&self.outbox).relayed == Relayed::StaysThere
+    }
+
+    pub(crate) fn has_ended_there(&self) -> bool {
+        let outbox = lock(&self.outbox);
+        outbox.exit.is_some() && !outbox.ending
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        lock(&self.outbox).relayed == Relayed::Over
+    }
+
+    fn is_shown(&self) -> bool {
+        self.shown_by.get().is_some_and(|(host, session)| {
+            host.upgrade().is_some_and(|host| {
+                host.worker_lane()
+                    .is_some_and(|lane| lane.terminal_address(session.as_str()).is_some())
+            })
+        })
+    }
+
+    fn close_here(&self) {
+        if lock(&self.outbox).ending || self.closes_here.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some((_, session)) = self.shown_by.get() {
+            self.machine.tell_it_is_lost(LostRemote::Session(session));
+        }
+    }
+
+    fn was_closed_there(&self) {
+        if !self.is_over() {
+            self.close_here();
+        }
     }
 
     pub(crate) fn record(&self) -> &str {
@@ -1475,28 +1638,36 @@ impl Far {
         });
     }
 
-    pub(crate) fn end(&self) {
+    pub(crate) fn end(self: &Arc<Self>) {
         self.finish(true);
     }
 
-    pub(crate) fn leave(&self) {
+    pub(crate) fn leave(self: &Arc<Self>) {
         self.finish(false);
     }
 
-    fn finish(&self, close_remote: bool) {
+    fn finish(self: &Arc<Self>, close_remote: bool) {
         let mut outbox = lock(&self.outbox);
-        if !std::mem::replace(&mut outbox.ending, true) {
-            outbox.closes_there = close_remote;
-            if close_remote {
-                self.record_closing();
-            }
-            outbox
-                .tasks
-                .retain(|task| close_remote && matches!(task, Task::Input(_)));
-            outbox.tasks.push_back(Task::End { close_remote });
-            outbox.exit.get_or_insert(STOPPED_EXIT);
-            self.changed.notify_all();
+        if outbox.relayed == Relayed::Over || std::mem::replace(&mut outbox.ending, true) {
+            return;
         }
+        outbox.closes_there = close_remote;
+        if close_remote {
+            self.record_closing();
+        }
+        if outbox.relayed == Relayed::StaysThere {
+            outbox.relayed = Relayed::Over;
+            if close_remote {
+                relay::close(self);
+            }
+            return;
+        }
+        outbox
+            .tasks
+            .retain(|task| close_remote && matches!(task, Task::Input(_)));
+        outbox.tasks.push_back(Task::End { close_remote });
+        outbox.exit.get_or_insert(STOPPED_EXIT);
+        self.changed.notify_all();
     }
 
     fn wake(&self) {

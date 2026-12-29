@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::facts::{SessionLifecycle, exit_closes_surface};
@@ -8,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    CALL_TIMEOUT, Far, FarBlock, FarError, FarRequest, Machine, Placement, Remote, Task, Typed,
-    heard, lock,
+    CALL_TIMEOUT, ERR_HOST_UNREACHABLE, Far, FarBlock, FarError, FarRequest, Machine, Opening,
+    Placement, Remote, Task, Typed, heard, lock,
 };
 use crate::protocol::{
     ERR_BUSY, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN,
@@ -58,12 +57,33 @@ impl Place {
 }
 
 impl FarError {
-    pub(super) fn says_it_is_gone(&self) -> bool {
+    pub(crate) fn says_it_is_gone(&self) -> bool {
         matches!(
             self.code,
             ERR_NOT_FOUND | ERR_SESSION_NOT_FOUND | ERR_SESSION_NOT_LIVE | ERR_SURFACE_GONE
         )
     }
+
+    pub(super) fn may_pass(self) -> Self {
+        if self.says_it_is_gone() {
+            self
+        } else {
+            Self::unreachable(self.message)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    Kept,
+    ClosesItself,
+    Gone,
+}
+
+pub(super) struct End {
+    pub(super) program: u64,
+    pub(super) code: u32,
+    pub(super) text: Vec<u8>,
 }
 
 impl FarRequest {
@@ -121,23 +141,72 @@ impl Machine {
         })
     }
 
-    pub(super) fn keeps_the_end_of(
+    pub(super) fn exit_policy(
+        &self,
+        request: &FarRequest,
+        session: Option<&SessionId>,
+    ) -> TerminalExitPolicy {
+        let mut policy = request.exit_policy();
+        let is_detached = session
+            .zip(self.serving_host())
+            .and_then(|(session, host)| Some(host.worker_lane()?.is_detached(session)));
+        policy.on_completion &= is_detached != Some(true);
+        policy
+    }
+
+    pub(super) fn fate_of(
         &self,
         remote: &Remote,
-        request: &FarRequest,
-    ) -> Result<bool, FarError> {
+        policy: TerminalExitPolicy,
+    ) -> Result<Option<Fate>, FarError> {
         let asked = json!({"session": remote.session});
         let known = match self.call_while_it_starts("session.inspect", asked) {
-            Err(error) if error.says_it_is_gone() => return Ok(false),
+            Err(error) if error.says_it_is_gone() => return Ok(Some(Fate::Gone)),
             known => known?,
         };
-        let has_ended = matches!(
-            serde_json::from_value(known["lifecycle"].clone()),
-            Ok(SessionLifecycle::Exited { .. })
-        );
-        Ok(has_ended
-            && !closed_when_it_ended(&known, request.exit_policy())
-            && self.still_holds(remote)?)
+        if known["live"] != false {
+            return Ok(None);
+        }
+        let lifecycle = serde_json::from_value::<SessionLifecycle>(known["lifecycle"].clone());
+        if lifecycle.as_ref().is_ok_and(SessionLifecycle::is_running) {
+            return Ok(None);
+        }
+        if !matches!(lifecycle, Ok(SessionLifecycle::Exited { .. })) || !self.still_holds(remote)? {
+            return Ok(Some(Fate::Gone));
+        }
+        Ok(Some(if closed_when_it_ended(&known, policy) {
+            Fate::ClosesItself
+        } else {
+            Fate::Kept
+        }))
+    }
+
+    pub(super) fn end_shown_there(
+        &self,
+        remote: &Remote,
+        policy: TerminalExitPolicy,
+    ) -> Result<Option<End>, FarError> {
+        if self.fate_of(remote, policy)? != Some(Fate::Kept) {
+            return Ok(None);
+        }
+        let known = self.call("session.inspect", json!({"session": remote.session}))?;
+        let code = known["lifecycle"]["code"].as_i64().unwrap_or_default();
+        let mut text = String::new();
+        let mut from = 0;
+        loop {
+            let asked = json!({"session": remote.session, "from": from});
+            let part = self.call_while_it_starts("session.text", asked)?;
+            text.push_str(part["text"].as_str().unwrap_or_default());
+            match part["next_offset"].as_u64() {
+                Some(next) if next > from => from = next,
+                _ => break,
+            }
+        }
+        Ok(Some(End {
+            program: known["generation"].as_u64().unwrap_or_default(),
+            code: code as u32,
+            text: heard::screen(&text),
+        }))
     }
 
     fn answer_about(
@@ -189,7 +258,23 @@ impl Machine {
             .map_err(|error| FarError::answered(&self.label, error))
     }
 
-    pub(super) fn prepare_a_renewal(&self, saved: Option<OwnWorkspace>) -> Result<(), FarError> {
+    pub(super) fn still_runs(
+        &self,
+        surface: u64,
+        own: &OwnWorkspace,
+        variant: &str,
+    ) -> Result<bool, FarError> {
+        if !self.still_has(own)? {
+            return Ok(false);
+        }
+        match self.call("surface.describe", json!({"surface_id": surface})) {
+            Ok(described) => Ok(described["surface"]["variant"] == variant),
+            Err(error) if error.code == ERR_HOST_UNREACHABLE => Err(error),
+            Err(error) => Ok(!error.says_it_is_gone()),
+        }
+    }
+
+    pub(super) fn learn_who_answers(&self) {
         if let Some(id) = self
             .link
             .call("server.status", json!({}), CALL_TIMEOUT)
@@ -198,7 +283,13 @@ impl Machine {
         {
             *lock(&self.host_id) = Some(id);
         }
-        let mut held = lock(&self.workspace);
+    }
+
+    fn find_a_workspace(
+        &self,
+        held: &mut Option<OwnWorkspace>,
+        saved: Option<OwnWorkspace>,
+    ) -> Result<(), FarError> {
         let mut found = None;
         for known in [held.clone(), saved].into_iter().flatten() {
             if self.still_has(&known)? {
@@ -211,13 +302,36 @@ impl Machine {
         Ok(())
     }
 
-    pub(super) fn create_again(&self, request: &FarRequest) -> Result<Placement, FarError> {
-        self.create(request).map_err(|error| match error.code {
-            ERR_BUSY | ERR_LAUNCH_PENDING | ERR_SHUTTING_DOWN => {
-                FarError::unreachable(error.message)
-            }
-            _ => error,
-        })
+    pub(super) fn create_again_in(
+        &self,
+        held: &mut Option<OwnWorkspace>,
+        request: &FarRequest,
+        saved: Option<OwnWorkspace>,
+    ) -> Result<Placement, FarError> {
+        self.find_a_workspace(held, saved)
+            .and_then(|()| self.create_in(held, request))
+            .map_err(|error| match error.code {
+                ERR_HOST_UNREACHABLE => error,
+                ERR_BUSY | ERR_LAUNCH_PENDING | ERR_SHUTTING_DOWN => {
+                    FarError::unreachable(error.message)
+                }
+                _ => FarError::new(
+                    ERR_SURFACE_GONE,
+                    format!(
+                        "{} no longer has this surface and cannot create it again: {}",
+                        self.label, error.message
+                    ),
+                ),
+            })
+    }
+
+    pub(super) fn create_again(
+        &self,
+        request: &FarRequest,
+        saved: Option<OwnWorkspace>,
+    ) -> Result<Placement, FarError> {
+        self.learn_who_answers();
+        self.create_again_in(&mut lock(&self.workspace), request, saved)
     }
 
     pub(super) fn create_in_place_of(
@@ -225,12 +339,14 @@ impl Machine {
         lost: &Remote,
         request: &FarRequest,
     ) -> Result<Remote, FarError> {
-        self.prepare_a_renewal(lost.workspace.clone())?;
-        let remote = match self.create_again(request)? {
+        let remote = match self.create_again(request, lost.workspace.clone())? {
             Placement::Terminal(remote) => remote,
             Placement::Block { surface, workspace } => {
                 self.close_block(surface, &workspace, None);
-                return Err(self.unexpected("surface.create"));
+                return Err(FarError::new(
+                    ERR_SURFACE_GONE,
+                    self.unexpected("surface.create").message,
+                ));
             }
         };
         log::info!(
@@ -238,42 +354,35 @@ impl Machine {
             self.label,
             lost.session
         );
+        Ok(remote)
+    }
+
+    pub(super) fn retire(&self, lost: &Remote) {
         if self
             .call("session.inspect", json!({"session": lost.session}))
             .is_ok()
         {
             self.stop_terminal(lost, false);
         }
-        Ok(remote)
     }
 }
 
 impl FarBlock {
-    pub(super) fn find_again(&self) -> Result<(), FarError> {
-        let connection = self.machine.link.connections();
-        if self.found_on.load(Ordering::Acquire) == connection {
-            return Ok(());
-        }
-        if !self.machine.still_has(&self.workspace)? {
-            return Err(FarError::new(
+    pub(super) fn find_again(&self) -> Result<(u64, OwnWorkspace), FarError> {
+        self.machine.settle()?;
+        self.place().ok_or_else(|| {
+            FarError::new(
                 ERR_SURFACE_GONE,
                 format!("{} no longer has this surface", self.machine.label),
-            ));
-        }
-        self.found_on.store(connection, Ordering::Release);
-        Ok(())
+            )
+        })
     }
 }
 
 impl Far {
-    pub(super) fn is_still_listed(&self) -> bool {
-        let host = self.shown_by.get().and_then(|(host, _)| host.upgrade());
-        !host.is_some_and(|host| {
-            matches!(
-                host.known_server(&self.machine.record),
-                Err(error) if error.code == paneflow_wire::ErrorCode::NotFound
-            )
-        })
+    pub(super) fn exit_policy(&self) -> TerminalExitPolicy {
+        let session = self.shown_by.get().map(|(_, session)| session);
+        self.machine.exit_policy(&self.request, session)
     }
 
     pub(super) fn remote(&self) -> Remote {
@@ -288,15 +397,15 @@ impl Far {
     }
 
     pub(super) fn find_again(&self) -> Result<bool, FarError> {
+        self.machine.settle()?;
         let remote = self.remote();
-        if self
-            .machine
-            .still_shows(&remote, self.request.exit_policy())?
-        {
+        if self.machine.still_shows(&remote, self.exit_policy())? {
             return Ok(false);
         }
+        let _opening = Opening::on(&self.machine);
         let renewed = self.machine.create_in_place_of(&remote, &self.request)?;
         self.moves_to(&remote, renewed);
+        self.machine.retire(&remote);
         Ok(true)
     }
 

@@ -6,9 +6,10 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::receipt::Report;
+use super::renewal::Fate;
 use super::{
-    CALL_TIMEOUT, CLOSE_TIMEOUT, Far, Loss, Outbox, REMOTE_SURFACES_REVISION, Relaying, Task,
-    Typed, lock,
+    CALL_TIMEOUT, CLOSE_TIMEOUT, Far, Loss, Outbox, READ_SLICE, REMOTE_SURFACES_REVISION, Relayed,
+    Relaying, Task, Typed, lock,
 };
 use crate::host::{CellSize, SessionAppearance};
 
@@ -27,6 +28,20 @@ pub(super) fn start(far: &Arc<Far>) -> std::io::Result<()> {
             drop(relaying);
         })
         .map(drop)
+}
+
+pub(super) fn close(far: &Arc<Far>) {
+    let closed = Arc::clone(far);
+    let relaying = Relaying::on(&far.machine.relays);
+    let spawned = std::thread::Builder::new()
+        .name("paneflow-host-far-close".into())
+        .spawn(move || {
+            closed.close_there();
+            drop(relaying);
+        });
+    if let Err(error) = spawned {
+        log::warn!("paneflow-host: a remote terminal is closed after the next start: {error}");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,6 +86,35 @@ impl Far {
         outbox.typed = 0;
         drop(outbox);
         self.changed.notify_all();
+    }
+
+    fn close_there(&self) {
+        if self.machine.end(&self.remote(), true) {
+            self.clear_record();
+        }
+    }
+
+    fn fate_there(&self) -> Fate {
+        let mut asked_until = Instant::now() + CLOSE_TIMEOUT;
+        loop {
+            if lock(&self.outbox).ending || self.machine.link.is_closed() {
+                return Fate::ClosesItself;
+            }
+            match self.machine.fate_of(&self.remote(), self.exit_policy()) {
+                Ok(Some(Fate::Kept)) if !self.is_shown() => return Fate::ClosesItself,
+                Ok(Some(fate)) => return fate,
+                Ok(None) if Instant::now() >= asked_until => return Fate::Kept,
+                Ok(None) => {}
+                Err(error) if error.code == super::ERR_HOST_UNREACHABLE => {
+                    asked_until = Instant::now() + CLOSE_TIMEOUT;
+                }
+                Err(_) => return Fate::ClosesItself,
+            }
+            let _woken = self
+                .changed
+                .wait_timeout(lock(&self.outbox), READ_SLICE)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     pub(super) fn lose_input_of(&self, program: u64, mut by_the_user: bool) {
@@ -170,11 +214,25 @@ impl Relay {
             }
         }
         if !lock(&self.far.outbox).ending {
-            self.far.record_closing();
+            let fate = self.far.fate_there();
+            let mut outbox = lock(&self.far.outbox);
+            if !outbox.ending {
+                if fate == Fate::Kept {
+                    outbox.relayed = Relayed::StaysThere;
+                    return;
+                }
+                outbox.relayed = Relayed::Over;
+                drop(outbox);
+                self.far.close_here();
+                self.far.record_closing();
+            } else if !outbox.closes_there {
+                drop(outbox);
+                lock(&self.far.machine.terminals).remove(&self.far.remote().session);
+                return;
+            }
         }
-        if self.far.machine.end(&self.far.remote(), true) {
-            self.far.clear_record();
-        }
+        lock(&self.far.outbox).relayed = Relayed::Over;
+        self.far.close_there();
     }
 
     fn time_left(&self, give_up_at: Instant) -> Option<Duration> {

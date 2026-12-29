@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Far, FarError, FarRequest, FarTerminal, Machine, Machines, Remote, lock};
+use super::settle::SavedPlace;
+use super::{Far, FarError, FarRequest, FarTerminal, Machine, Machines, Remote};
 use paneflow_api::methods::hosts::Host;
 use paneflow_config::schema::SessionId;
 
@@ -18,6 +19,8 @@ struct Record {
     request: FarRequest,
     #[serde(default)]
     closing: bool,
+    #[serde(default)]
+    left_there: bool,
 }
 
 fn a_shell() -> FarRequest {
@@ -35,6 +38,7 @@ impl Record {
             terminal,
             request,
             closing: false,
+            left_there: false,
         }
     }
 }
@@ -55,6 +59,76 @@ fn read(path: &Path) -> io::Result<Record> {
 fn write(path: &Path, record: &Record) -> io::Result<()> {
     let data = serde_json::to_vec(record).map_err(io::Error::other)?;
     paneflow_home::write_atomically(path, &data)
+}
+
+pub(super) fn saved_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .filter(|path| {
+            path.as_ref().map_or(true, |path| {
+                path.extension().is_some_and(|part| part == "json")
+            })
+        })
+        .collect()
+}
+
+pub(super) fn unless_removed<T>(read: io::Result<T>) -> io::Result<Option<T>> {
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
+pub(super) fn places(home: &Path, places: &mut Vec<SavedPlace>) -> io::Result<()> {
+    for path in saved_in(&directory(home))? {
+        let Some(record) = unless_removed(read(&path))? else {
+            continue;
+        };
+        if record.left_there {
+            continue;
+        }
+        if let Some((surface, workspace)) = record.terminal.surface.zip(record.terminal.workspace) {
+            places.push(SavedPlace {
+                host: record.host,
+                workspace,
+                surface,
+                closing: record.closing,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn leave_terminals_on(home: &Path, server: &str) -> io::Result<()> {
+    let mut left = Ok(());
+    for path in saved_in(&directory(home))? {
+        left = left.and(leave(&path, read(&path), write, |record| {
+            let is_left = record.host == server;
+            record.left_there |= is_left;
+            is_left.then_some(record.closing)
+        }));
+    }
+    left
+}
+
+pub(super) fn leave<T>(
+    path: &Path,
+    read: io::Result<T>,
+    write: impl FnOnce(&Path, &T) -> io::Result<()>,
+    mark: impl FnOnce(&mut T) -> Option<bool>,
+) -> io::Result<()> {
+    let Some(mut record) = unless_removed(read)? else {
+        return Ok(());
+    };
+    match mark(&mut record) {
+        Some(true) => unless_removed(std::fs::remove_file(path)).map(drop),
+        Some(false) => write(path, &record),
+        None => Ok(()),
+    }
 }
 
 impl crate::host::SessionHost {
@@ -120,12 +194,36 @@ impl crate::host::SessionHost {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
+        if saved.left_there {
+            std::fs::remove_file(&path)?;
+            return Ok(true);
+        }
         if !saved.closing {
             saved.closing = true;
             write(&path, &saved)?;
         }
         self.resume_remote_closures();
         Ok(true)
+    }
+
+    pub(crate) fn listed_server(&self, id: &str) -> Result<Host, FarError> {
+        self.known_server(id).map_err(|error| {
+            if error.code == paneflow_wire::ErrorCode::NotFound
+                && !self.machines().is_connected_to(id)
+            {
+                self.leave_everything_on(id);
+            }
+            error.into()
+        })
+    }
+
+    pub(super) fn leave_everything_on(&self, server: &str) {
+        let left = leave_terminals_on(self.home(), server).and(self.leave_blocks_on(server));
+        if let Err(error) = left {
+            log::warn!(
+                "paneflow-host: the surfaces of a server that left the list are not all marked: {error}"
+            );
+        }
     }
 
     fn close_saved_remote_terminals(&self) -> bool {
@@ -156,11 +254,14 @@ impl crate::host::SessionHost {
             if !saved.closing {
                 continue;
             }
-            let machine = self
-                .control_shared()
-                .known_host(self.home(), &saved.host)
-                .ok()
-                .and_then(|host| self.machines().reach(&host, self.home()).ok());
+            let machine = match self.known_server(&saved.host) {
+                Ok(host) => self.machines().reach(&host, self.home()).ok(),
+                Err(error) if error.code == paneflow_wire::ErrorCode::NotFound => {
+                    pending |= std::fs::remove_file(path).is_err();
+                    continue;
+                }
+                Err(_) => None,
+            };
             if let Some(machine) = machine
                 && saved.machine.is_some()
                 && machine.host_id() == saved.machine
@@ -194,6 +295,10 @@ impl Far {
     }
 
     pub(super) fn record_closing(&self) {
+        if self.machine.has_left_the_list() {
+            self.clear_record();
+            return;
+        }
         if let Some((host, session)) = self.shown_by.get()
             && let Some(host) = host.upgrade()
             && let Err(error) = self.write_record(host.home(), session, true)
@@ -229,48 +334,47 @@ impl Far {
                 "the saved remote terminal is already closing",
             ));
         }
+        if record.left_there {
+            return Err(FarError::not_found("its server was taken off the list"));
+        }
         if record.host != host.id {
             return Err(FarError::invalid(
                 "the saved terminal belongs to a different host",
             ));
         }
         let machine = machines.reach(host, home)?;
-        let opening = super::Opening::on(&machine);
-        let mut workspace = record.terminal.workspace.clone();
+        machine.settle()?;
+        let _opening = super::Opening::on(&machine);
         let request = record.request;
         let found = Self::attach(&machine, record.terminal.clone(), request.clone(), false);
-        let attached = match found {
-            Err(error) if error.says_it_is_gone() => {
-                if machine.keeps_the_end_of(&record.terminal, &request)? {
-                    return Err(FarError::invalid(format!(
-                        "its program ended on {} while this server was away",
-                        machine.label
-                    )));
-                }
-                let renewed = machine.create_in_place_of(&record.terminal, &request)?;
-                workspace.clone_from(&renewed.workspace);
-                let saved = Record::of(&machine, renewed.clone(), request.clone());
-                let kept = read(&path).and_then(|now| {
-                    if now.closing {
-                        return Err(io::Error::other("it is already closing"));
-                    }
-                    write(&path, &saved)
-                });
-                if let Err(error) = kept {
-                    machine.stop_terminal(&renewed, false);
-                    return Err(FarError::invalid(format!(
-                        "the new remote terminal cannot be saved: {error}"
-                    )));
-                }
-                Self::attach(&machine, renewed, request, false)?
-            }
-            found => found?,
-        };
-        drop(opening);
-        let mut current = lock(&machine.workspace);
-        if current.is_none() {
-            *current = workspace;
+        match found {
+            Err(error) if error.says_it_is_gone() => {}
+            found => return found.map_err(FarError::may_pass),
         }
-        Ok(attached)
+        if let Some(end) = machine
+            .end_shown_there(
+                &record.terminal,
+                machine.exit_policy(&request, Some(session)),
+            )
+            .map_err(FarError::may_pass)?
+        {
+            return Self::ended_there(&machine, record.terminal, request, end);
+        }
+        let renewed = machine.create_in_place_of(&record.terminal, &request)?;
+        let saved = Record::of(&machine, renewed.clone(), request.clone());
+        let kept = read(&path).and_then(|now| {
+            if now.closing || now.left_there {
+                return Err(io::Error::other("it is already closing"));
+            }
+            write(&path, &saved)
+        });
+        if let Err(error) = kept {
+            machine.stop_terminal(&renewed, false);
+            return Err(FarError::invalid(format!(
+                "the new remote terminal cannot be saved: {error}"
+            )));
+        }
+        machine.retire(&record.terminal);
+        Self::attach(&machine, renewed, request, false).map_err(FarError::may_pass)
     }
 }

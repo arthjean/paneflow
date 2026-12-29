@@ -37,6 +37,7 @@ pub const TERMINAL_STARTED: &str = "terminal.started";
 pub const TERMINAL_RESTARTED: &str = "terminal.restarted";
 pub const TERMINAL_PORTS_CHANGED: &str = "terminal.ports_changed";
 pub const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
+pub const SURFACE_CLOSED: &str = "surface.closed";
 pub const USAGE_CHANGED: &str = "usage.changed";
 
 pub const CLIENT_PERFORM: &str = "client.perform";

@@ -34,6 +34,19 @@ pub(super) fn line(text: &str) -> String {
         .collect()
 }
 
+pub(super) fn screen(text: &str) -> Vec<u8> {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.trim_end().chars() {
+        match c {
+            '\n' => shown.push_str("\r\n"),
+            '\t' => shown.push(c),
+            _ if c.is_control() => {}
+            _ => shown.push(c),
+        }
+    }
+    shown.into_bytes()
+}
+
 pub(super) fn token(text: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':');
     (!text.is_empty() && text.len() <= LONGEST_NAME && text.chars().all(plain))
@@ -140,6 +153,14 @@ mod tests {
         assert_eq!(shown.argv0.as_deref(), Some("vim"));
         assert_ne!(shown.pid, std::process::id());
         assert_ne!(crate::process::process_is_running(shown.pid), Some(true));
+    }
+
+    #[test]
+    fn the_last_screen_of_another_host_keeps_its_lines_and_no_control_code() {
+        assert_eq!(
+            screen("one\n\ttwo\u{1b}[2J \u{1f468}\u{200d}\u{1f33e}\u{9b}\r\n\n"),
+            "one\r\n\ttwo[2J \u{1f468}\u{200d}\u{1f33e}".as_bytes()
+        );
     }
 
     #[test]

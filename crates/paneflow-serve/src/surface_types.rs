@@ -289,7 +289,7 @@ impl Surfaces {
     fn keep_remote_block(
         &self,
         surface: u64,
-        block: Option<FarBlock>,
+        block: Option<Arc<FarBlock>>,
         variant: FarVariant,
         host: String,
         session: Option<SessionId>,
@@ -297,7 +297,7 @@ impl Surfaces {
         self.remote_blocks().insert(
             surface,
             RemoteBlock {
-                block: block.map(Arc::new),
+                block,
                 variant,
                 host,
                 session,

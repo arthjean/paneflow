@@ -636,7 +636,7 @@ impl SessionHost {
             announcements: Mutex::default(),
             resume_notices: resume_notices::ResumeNotices::default(),
             launch_slots: std::sync::Condvar::new(),
-            machines: crate::far::Machines::default(),
+            machines: crate::far::Machines::of(weak.clone()),
             transfers: crate::transfers::Transfers::new(home),
             completed_records: std::sync::Condvar::new(),
             shutdown_attempts: AtomicU64::new(0),
@@ -1960,7 +1960,6 @@ impl SessionHost {
         let opened = match crate::far::Far::open(&self.machines, &record, self.home(), asked)? {
             crate::far::FarOpening::Terminal(terminal) => terminal,
             crate::far::FarOpening::Block(block, variant) => {
-                block.shown_by(self.weak_self());
                 return Ok(crate::far::FarSession {
                     created: None,
                     types_its_command: true,
@@ -3528,8 +3527,10 @@ impl SessionHost {
                 .clone()
                 .filter(|runtime| runtime.owns_process() || runtime.unverified().is_some());
             let Some(runtime) = owned else {
-                if record.runtime.is_none()
-                    && record.far.is_none()
+                let shown_there = record.far.as_ref().filter(|far| !far.is_over());
+                if let Some(far) = shown_there {
+                    far.end();
+                } else if record.runtime.is_none()
                     && let Some(host) = &guard.launch.host
                     && self
                         .queue_saved_remote_close(session, host)
@@ -3721,6 +3722,13 @@ impl SessionHost {
             self.settle_started_attempt(&created.session);
         }
         Ok(())
+    }
+
+    pub fn is_still_launching(&self, created: &CreatedSession) -> bool {
+        matches!(
+            self.runtime_of_created(created),
+            Err(HostError::LaunchPending(_))
+        )
     }
 
     fn runtime_of_created(

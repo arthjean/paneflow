@@ -152,6 +152,12 @@ pub enum PluginNotice {
     },
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum LostRemote<'a> {
+    Session(&'a paneflow_config::schema::SessionId),
+    Surface(u64),
+}
+
 pub trait WorkerLane: Send + Sync {
     fn plugin_notice(&self, _notice: PluginNotice) {}
 
@@ -171,6 +177,14 @@ pub trait WorkerLane: Send + Sync {
         _availability: Option<paneflow_api::methods::availability::Availability>,
     ) {
     }
+
+    fn is_detached(&self, _session: &paneflow_config::schema::SessionId) -> bool {
+        false
+    }
+
+    fn remote_is_lost(&self, _shown: LostRemote<'_>) {}
+
+    fn remote_starts_again(&self, _session: &paneflow_config::schema::SessionId) {}
 
     fn handle_binding(
         &self,

@@ -68,6 +68,28 @@ impl Local {
         }
     }
 
+    fn declaring(far_address: &str) -> Self {
+        let near = Machine::start(&[]);
+        let offline = Arc::new(AtomicBool::new(false));
+        let (address, _, open) = relayed_while(far_address.to_owned(), None, Arc::clone(&offline));
+        let declared = format!("paneflow.host{{label = 'lab', endpoints = {{'ws://{address}'}}}}");
+        std::fs::write(near.home.path().join("init.lua"), declared).unwrap();
+        let mut client = Client::of(&near);
+        client.call("config.reload", json!({}));
+        let listed = client.call("hosts.list", json!({}));
+        let host = listed["hosts"][0]["id"].as_str();
+        let host = host.unwrap_or_else(|| panic!("{listed}")).to_owned();
+        let (workspace, _) = client.open_workspace(near.home.path());
+        Self {
+            near,
+            client,
+            workspace,
+            host,
+            offline,
+            open,
+        }
+    }
+
     fn create(&mut self, variant: &str) -> Value {
         let asked = json!({"variant": variant, "host": self.host});
         self.client.call("surface.create", asked)
@@ -104,6 +126,341 @@ fn close_the_only_surface(far: &Machine) {
     there.call("workspace.attach", json!({"workspace_id": workspace}));
     let surface = there.surfaces(workspace)[0]["surface_id"].clone();
     there.call("surface.close", json!({"surface_id": surface}));
+}
+
+fn is_gone(one: &mut Local, created: &Value) -> bool {
+    let asked = json!({"surface_id": created["surface_id"]});
+    let shown = one.client.try_call("surface.describe", asked);
+    shown["error"]["code"] == "not_found"
+}
+
+fn surfaces_there(far: &Machine) -> Vec<Value> {
+    let mut there = Client::of(far);
+    let listed = there.call("workspace.list", json!({}))["workspaces"].clone();
+    let workspaces = listed.as_array().unwrap().iter();
+    workspaces
+        .flat_map(|workspace| {
+            let asked = json!({"workspace_id": workspace["workspace_id"]});
+            let answer = there.try_call("workspace.list_surfaces", asked);
+            let listed = answer["payload"]["surfaces"].as_array();
+            listed.cloned().unwrap_or_default()
+        })
+        .collect()
+}
+
+pub(super) fn running_there(far: &Machine) -> Vec<(Value, Value)> {
+    let listed = surfaces_there(far).into_iter();
+    let mut running: Vec<_> = listed
+        .filter(|surface| surface["live"] == true)
+        .map(|surface| (surface["surface_id"].clone(), surface["session"].clone()))
+        .collect();
+    running.sort_by_key(|(surface, _)| surface.as_u64());
+    running
+}
+
+fn answers(one: &mut Local, created: &Value) -> bool {
+    let (method, args) = match created["variant"].as_str().unwrap() {
+        "opaque.counter" => ("increment", json!({})),
+        "files.service" => ("list", json!({"path": ""})),
+        _ => ("selected", json!({})),
+    };
+    let asked = json!({
+        "surface_id": created["surface_id"], "method": method, "args": args,
+    });
+    let answer = one.client.try_call("surface.call", asked);
+    answer.get("error").is_none()
+}
+
+fn create_as_asked(one: &mut Local, variant: &str) -> Value {
+    let mut asked = json!({"variant": variant, "host": one.host});
+    if variant == "files.service" {
+        asked["detached"] = json!(true);
+        asked["workspace_id"] = json!(one.workspace);
+    }
+    let mut created = one.client.call("surface.create", asked);
+    created["variant"] = json!(variant);
+    created
+}
+
+fn comes_back_when_the_link_does(variant: &str) {
+    let far = start_counter_server();
+    let address = far.address();
+    let (mut one, mut other) = (Local::beside(&address), Local::beside(&address));
+    let ours = create_as_asked(&mut one, variant);
+    let lost = surfaces_there(&far)[0]["surface_id"].clone();
+    let theirs = other.create("opaque.counter");
+    assert_eq!(other.increment(&theirs)["payload"], 1);
+    assert_eq!(surfaces_there(&far).len(), 2);
+    one.cut();
+    Client::of(&far).call("surface.close", json!({"surface_id": lost}));
+    assert_eq!(surfaces_there(&far).len(), 1);
+    one.connect_again();
+    wait_for("a new surface there for the same pane", || {
+        (surfaces_there(&far).len() == 2).then_some(())
+    });
+    wait_for("the pane to answer again", || {
+        answers(&mut one, &ours).then_some(())
+    });
+    assert_eq!(surfaces_there(&far).len(), 2);
+    assert_eq!(far_workspaces(&far), 2);
+    assert_eq!(other.increment(&theirs)["payload"], 2);
+
+    one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    wait_for("the new surface to be found after a restart", || {
+        answers(&mut one, &ours).then_some(())
+    });
+    assert_eq!(surfaces_there(&far).len(), 2);
+    one.close(&ours);
+    wait_for("the new surface to close with its pane", || {
+        (surfaces_there(&far).len() == 1 && far_workspaces(&far) == 1).then_some(())
+    });
+    assert_eq!(other.increment(&theirs)["payload"], 3);
+}
+
+#[test]
+fn a_plugin_surface_closed_there_during_a_cut_comes_back_without_a_restart() {
+    comes_back_when_the_link_does("opaque.counter");
+}
+
+#[test]
+fn a_file_browser_closed_there_during_a_cut_comes_back_without_a_restart() {
+    comes_back_when_the_link_does("files.browser");
+}
+
+#[test]
+fn a_file_service_closed_there_during_a_cut_comes_back_without_a_restart() {
+    comes_back_when_the_link_does("files.service");
+}
+
+#[test]
+fn a_surface_closed_there_while_connected_closes_its_pane() {
+    let far = start_counter_server();
+    let mut one = Local::beside(&far.address());
+    for variant in ["opaque.counter", "files.browser", "terminal.shell"] {
+        let options = match variant {
+            "terminal.shell" => json!({"exit": {"on_completion": false}}),
+            _ => json!({}),
+        };
+        let asked = json!({"variant": variant, "host": one.host, "options": options});
+        let created = one.client.call("surface.create", asked);
+        assert!(!is_gone(&mut one, &created));
+        let surface = surfaces_there(&far)[0]["surface_id"].clone();
+        Client::of(&far).call("surface.close", json!({"surface_id": surface}));
+        wait_for("the pane to close here too", || {
+            is_gone(&mut one, &created).then_some(())
+        });
+        wait_for("nothing to be left there", || {
+            (surfaces_there(&far).is_empty() && far_workspaces(&far) == 0).then_some(())
+        });
+    }
+}
+
+fn listening_without_files_at(address: &str) -> Machine {
+    let listen = format!("tcp://{address}");
+    Machine::start(&["--allow-anonymous", "--no-files", "--extra-listen", &listen])
+}
+
+fn closes_when_it_cannot_be_created_again(variant: &str, back: Return) {
+    let mut far = start_counter_server();
+    let address = far.address();
+    let mut one = Local::beside(&address);
+    let created = create_as_asked(&mut one, variant);
+    one.cut();
+    stopped(&mut far);
+    far = listening_without_files_at(&address);
+    if back == Return::AfterALocalRestart {
+        one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    }
+    one.connect_again();
+    wait_for("the pane to close", || {
+        is_gone(&mut one, &created).then_some(())
+    });
+    assert!(surfaces_there(&far).is_empty());
+}
+
+#[test]
+fn a_plugin_surface_refused_after_a_cut_closes_its_pane() {
+    closes_when_it_cannot_be_created_again("opaque.counter", Return::AfterACut);
+}
+
+#[test]
+fn a_plugin_surface_refused_after_a_local_restart_closes_its_pane() {
+    closes_when_it_cannot_be_created_again("opaque.counter", Return::AfterALocalRestart);
+}
+
+#[test]
+fn a_file_browser_refused_after_a_cut_closes_its_pane() {
+    closes_when_it_cannot_be_created_again("files.browser", Return::AfterACut);
+}
+
+#[test]
+fn a_file_browser_refused_after_a_local_restart_closes_its_pane() {
+    closes_when_it_cannot_be_created_again("files.browser", Return::AfterALocalRestart);
+}
+
+#[test]
+fn a_file_service_refused_after_a_cut_closes_here() {
+    closes_when_it_cannot_be_created_again("files.service", Return::AfterACut);
+}
+
+#[test]
+fn a_file_service_refused_after_a_local_restart_closes_here() {
+    closes_when_it_cannot_be_created_again("files.service", Return::AfterALocalRestart);
+}
+
+#[test]
+fn a_cut_while_a_shell_is_created_again_leaves_one_shell_there() {
+    let far = Machine::listening();
+    let address = far.address();
+    let folder = tempfile::tempdir().unwrap();
+    let gate = folder.path().join("gate");
+    let ran = folder.path().join("ran.txt");
+    let mut there = Client::of(&far);
+    there.open_workspace(far.home.path());
+    let of_the_user = there.call("surface.create", json!({"variant": "terminal.shell"}));
+    let mut other = Local::beside(&address);
+    let theirs = other.create("terminal.shell");
+    let untouched: Vec<Value> = live_there(&far)
+        .iter()
+        .map(|row| row["session"].clone())
+        .collect();
+    let mut one = Local::beside(&address);
+    let asked = json!({"variant": "terminal.shell", "host": one.host, "options": {
+        "command": "echo ran>>ran.txt",
+        "cwd": folder.path(),
+        "env": {"PANEFLOW_TEST_SPAWN_GATE": gate},
+    }});
+    let open_the_gate = || {
+        if gate.exists() {
+            let _ = std::fs::remove_file(&gate);
+        }
+    };
+    let ours = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_for("the first shell to start", || {
+                gate.exists().then(&open_the_gate)
+            });
+        });
+        one.client.call("surface.create", asked)
+    });
+    let extra = |far: &Machine| -> Vec<Value> {
+        let rows = live_there(far).into_iter();
+        rows.map(|row| row["session"].clone())
+            .filter(|session| !untouched.contains(session))
+            .collect()
+    };
+    let first = extra(&far);
+    assert_eq!(first.len(), 1);
+    let lost = surfaces_there(&far)
+        .into_iter()
+        .find(|surface| surface["session"] == first[0])
+        .unwrap();
+    one.cut();
+    there.call("surface.close", json!({"surface_id": lost["surface_id"]}));
+    wait_for("the first shell to end", || {
+        extra(&far).is_empty().then_some(())
+    });
+    one.connect_again();
+    wait_for("the second shell to be asked for", || {
+        gate.exists().then_some(())
+    });
+    one.cut();
+    open_the_gate();
+    wait_for("the second shell to run without its pane", || {
+        (extra(&far).len() == 1).then_some(())
+    });
+    let orphan = extra(&far)[0].clone();
+    std::thread::sleep(Duration::from_secs(25));
+    one.connect_again();
+    wait_for("one shell there for the pane, and not the orphan", || {
+        open_the_gate();
+        let extra = extra(&far);
+        (extra.len() == 1 && extra[0] != orphan && is_live(&one.near, &ours["session"]))
+            .then_some(())
+    });
+    wait_for("its command to run", || {
+        let written = std::fs::read_to_string(&ran).unwrap_or_default();
+        (written.matches("ran").count() >= 2).then_some(())
+    });
+    let live: Vec<Value> = live_there(&far)
+        .iter()
+        .map(|row| row["session"].clone())
+        .collect();
+    assert!(untouched.iter().all(|session| live.contains(session)));
+    assert!(live.contains(&of_the_user["session"]));
+    assert!(is_live(&other.near, &theirs["session"]));
+    one.close(&ours);
+    wait_for("nothing of the pane to be left there", || {
+        (extra(&far).is_empty() && far_workspaces(&far) == 2).then_some(())
+    });
+}
+
+#[test]
+fn a_command_waits_for_its_terminal_to_start_slowly_when_created_again() {
+    let far = Machine::listening();
+    let folder = tempfile::tempdir().unwrap();
+    let (gate, ran) = (folder.path().join("gate"), folder.path().join("ran.txt"));
+    let runs = || {
+        let written = std::fs::read_to_string(&ran).unwrap_or_default();
+        written.matches("ran").count()
+    };
+    let mut one = Local::beside(&far.address());
+    let asked = json!({"variant": "terminal.shell", "host": one.host, "options": {
+        "command": "echo ran>>ran.txt",
+        "cwd": folder.path(),
+        "env": {"PANEFLOW_TEST_SPAWN_GATE": gate},
+    }});
+    let created = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_for("the first shell to start", || {
+                (gate.exists() && std::fs::remove_file(&gate).is_ok()).then_some(())
+            });
+        });
+        one.client.call("surface.create", asked)
+    });
+    wait_for("the command to run", || (runs() == 1).then_some(()));
+    one.cut();
+    close_the_only_surface(&far);
+    one.connect_again();
+    wait_for("the second shell to be asked for", || {
+        gate.exists().then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(16));
+    std::fs::remove_file(&gate).unwrap();
+    wait_for("the command to run again", || (runs() == 2).then_some(()));
+    assert!(is_live(&one.near, &created["session"]));
+    assert_eq!(running_there(&far).len(), 1);
+}
+
+#[test]
+fn a_reconnection_closes_what_has_no_pane_here_in_its_own_workspace_only() {
+    let far = Machine::listening();
+    let address = far.address();
+    let (mut one, mut other) = (Local::beside(&address), Local::beside(&address));
+    let ours = one.create("terminal.shell");
+    let first = running_there(&far);
+    let mut there = Client::of(&far);
+    let shared = there.call("workspace.list", json!({}))["workspaces"][0]["workspace_id"].clone();
+    other.create("terminal.shell");
+    there.open_workspace(far.home.path());
+    wait_for(
+        "the shell of the other user in a workspace of theirs",
+        || (running_there(&far).len() == 3).then_some(()),
+    );
+    let kept = running_there(&far);
+    there.call("workspace.attach", json!({"workspace_id": shared}));
+    let tab = there.call("surface.create", json!({"variant": "terminal.shell"}));
+    assert_eq!(tab["workspace_id"], shared, "{tab}");
+    assert_eq!(running_there(&far).len(), kept.len() + 1);
+    one.cut();
+    one.connect_again();
+    wait_for("the tab without a pane here to close", || {
+        (running_there(&far) == kept).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(running_there(&far), kept);
+    assert!(kept.contains(&first[0]));
+    assert!(is_live(&one.near, &ours["session"]));
 }
 
 fn comes_back_as_a_new_shell(loss: Loss, back: Return) {
@@ -254,36 +611,29 @@ fn a_program_that_ends_there_during_a_cut_keeps_its_pane_when_asked_to() {
 #[test]
 fn a_surface_without_a_session_lost_there_is_created_again_after_a_local_restart() {
     for loss in [Loss::ClosedThere, Loss::MachineReplaced] {
-        let (mut near, far) = (Machine::start(&[]), start_counter_server());
-        let mut client = Client::of(&near);
-        let host = client.save_host("lab", &format!("ws://{}", far.address()));
-        let (workspace, _) = client.open_workspace(near.home.path());
-        let created = client.call(
-            "surface.create",
-            json!({"variant": "opaque.counter", "host": host}),
-        );
-        let surface = &created["surface_id"];
-        let count = json!({"surface_id": surface, "method": "increment"});
-        assert_eq!(client.call("surface.call", count.clone()), 1);
-        assert_eq!(client.call("surface.call", count.clone()), 2);
+        let far = start_counter_server();
+        let mut one = Local::beside(&far.address());
+        let created = one.create("opaque.counter");
+        let surface = created["surface_id"].clone();
+        assert_eq!(one.increment(&created)["payload"], 1);
+        assert_eq!(one.increment(&created)["payload"], 2);
+        one.cut();
         match loss {
             Loss::MachineReplaced => {
-                saw_another_machine(&near, "remote-surfaces", &surface.to_string());
+                saw_another_machine(&one.near, "remote-surfaces", &surface.to_string());
             }
             _ => close_the_only_surface(&far),
         }
-        let mut client = restarted_to_restore(&mut near, client, workspace);
-        wait_for("the surface to be created again", || {
-            let shown = client.call("surface.describe", json!({"surface_id": surface}));
-            (shown["surface"]["live"] == true).then_some(())
-        });
-        assert_eq!(client.call("surface.call", count.clone()), 1);
-        let mut client = restarted_to_restore(&mut near, client, workspace);
-        wait_for("the new surface to be found again", || {
-            let shown = client.call("surface.describe", json!({"surface_id": surface}));
-            (shown["surface"]["live"] == true).then_some(())
-        });
-        assert_eq!(client.call("surface.call", count), 2);
+        for expected in [1, 2] {
+            one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+            one.connect_again();
+            wait_for("the new surface to be live", || {
+                let asked = json!({"surface_id": surface});
+                let shown = one.client.call("surface.describe", asked);
+                (shown["surface"]["live"] == true).then_some(())
+            });
+            assert_eq!(one.increment(&created)["payload"], expected);
+        }
     }
 }
 
@@ -359,11 +709,8 @@ fn a_plugin_surface_lost_there_is_never_taken_for_the_one_of_another_local_serve
         assert_eq!(other.increment(created)["payload"], 1);
     }
     one.connect_again();
-    wait_for("the lost surface to be refused", || {
-        let answer = one.increment(&ours[0]);
-        let message = answer["error"]["message"].as_str();
-        assert!(message.is_some(), "{answer}");
-        message?.contains("no longer has").then_some(())
+    wait_for("a new surface in place of the lost one", || {
+        (one.increment(&ours[0])["payload"] == 1).then_some(())
     });
     one.close(&ours[1]);
     wait_for("the closure to be settled", || {
@@ -374,12 +721,12 @@ fn a_plugin_surface_lost_there_is_never_taken_for_the_one_of_another_local_serve
     }
 
     one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
-    wait_for("the surface to be created again", || {
+    wait_for("the new surface to be found again", || {
         let asked = json!({"surface_id": ours[0]["surface_id"]});
         let shown = one.client.call("surface.describe", asked);
         (shown["surface"]["live"] == true).then_some(())
     });
-    assert_eq!(one.increment(&ours[0])["payload"], 1);
+    assert_eq!(one.increment(&ours[0])["payload"], 2);
     assert_eq!(far_workspaces(&far), 2);
     one.close(&ours[0]);
     wait_for("the surface and its workspace to close there", || {
@@ -390,26 +737,167 @@ fn a_plugin_surface_lost_there_is_never_taken_for_the_one_of_another_local_serve
     }
 }
 
-#[test]
-fn a_pane_ends_when_its_server_leaves_the_list_during_a_cut() {
-    let far = Machine::listening();
-    let mut one = Local::beside(&far.address());
-    let created = one.create("terminal.shell");
+fn leaves_what_runs_there(back: Return) {
+    let far = start_counter_server();
+    let mut one = Local::declaring(&far.address());
+    let kept = json!({"exit": {"on_completion": false}});
+    let asked = json!({"variant": "terminal.shell", "host": one.host, "options": kept});
+    let mut created = vec![one.client.call("surface.create", asked)];
+    created.extend(["files.browser", "opaque.counter"].map(|variant| one.create(variant)));
+    let there = running_there(&far);
+    assert_eq!(there.len(), 3, "{there:?}");
     one.cut();
     wait_for("the pane to wait for its server", || {
-        let asked = json!({"surface_id": created["surface_id"]});
+        let asked = json!({"surface_id": created[0]["surface_id"]});
         let shown = one.client.call("surface.describe", asked);
         (shown["surface"]["availability"]["reason"] == "remote_connection_lost").then_some(())
     });
-    assert!(is_live(&one.near, &created["session"]));
-    one.client.call("hosts.remove", json!({"id": one.host}));
-    wait_for("the pane to end", || {
-        (!is_live(&one.near, &created["session"])).then_some(())
+    let init = one.near.home.path().join("init.lua");
+    let declared = std::fs::read(&init).unwrap();
+    std::fs::remove_file(&init).unwrap();
+    if back == Return::AfterALocalRestart {
+        one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    }
+    for created in &created {
+        wait_for("the pane to close", || {
+            is_gone(&mut one, created).then_some(())
+        });
+    }
+    wait_for("nothing of them to be kept here", || {
+        (one.records("remote-terminals") + one.records("remote-surfaces") == 0).then_some(())
+    });
+    assert_eq!(running_there(&far), there);
+
+    std::fs::write(&init, declared).unwrap();
+    one.client.call("config.reload", json!({}));
+    one.connect_again();
+    let [browser, shell] = ["files.browser", "terminal.shell"].map(|variant| one.create(variant));
+    assert_eq!(running_there(&far).len(), 5);
+    one.close(&browser);
+    one.close(&shell);
+    wait_for("only the new ones to close there", || {
+        (running_there(&far) == there && one.records("remote-surfaces") == 0).then_some(())
+    });
+    one.cut();
+    one.connect_again();
+    one.create("opaque.counter");
+    let left: Vec<_> = running_there(&far);
+    assert!(
+        there.iter().all(|surface| left.contains(surface)),
+        "{left:?}"
+    );
+}
+
+#[test]
+fn a_server_that_leaves_the_list_during_a_cut_keeps_what_runs_there() {
+    leaves_what_runs_there(Return::AfterACut);
+}
+
+#[test]
+fn a_server_that_leaves_the_list_before_a_local_restart_keeps_what_runs_there() {
+    leaves_what_runs_there(Return::AfterALocalRestart);
+}
+
+fn an_unreadable_list_closes_nothing(back: Return) {
+    let far = start_counter_server();
+    let mut one = Local::declaring(&far.address());
+    let created = ["terminal.shell", "opaque.counter"].map(|variant| one.create(variant));
+    assert_eq!(one.increment(&created[1])["payload"], 1);
+    let there = running_there(&far);
+    one.cut();
+    let home = one.near.home.path().to_owned();
+    let (init, list) = (home.join("init.lua"), home.join("init-hosts.json"));
+    let (declared, listed) = (std::fs::read(&init).unwrap(), std::fs::read(&list).unwrap());
+    std::fs::write(&init, "paneflow.host{").unwrap();
+    std::fs::write(&list, "{").unwrap();
+    if back == Return::AfterALocalRestart {
+        one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    }
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(std::fs::read(&list).unwrap() != listed);
+    for created in &created {
+        assert!(!is_gone(&mut one, created));
+    }
+    std::fs::write(&list, listed).unwrap();
+    std::fs::write(&init, declared).unwrap();
+    one.connect_again();
+    wait_for("the same surfaces to answer again", || {
+        let shell = is_live(&one.near, &created[0]["session"]);
+        (shell && one.increment(&created[1])["payload"].as_u64()? > 1).then_some(())
+    });
+    assert_eq!(running_there(&far), there);
+}
+
+#[test]
+fn an_unreadable_list_of_servers_closes_nothing_during_a_cut() {
+    an_unreadable_list_closes_nothing(Return::AfterACut);
+}
+
+#[test]
+fn an_unreadable_list_of_servers_closes_nothing_after_a_local_restart() {
+    an_unreadable_list_closes_nothing(Return::AfterALocalRestart);
+}
+
+#[test]
+fn a_program_that_ends_there_closes_its_pane_with_no_window_open() {
+    let far = Machine::listening();
+    let mut one = Local::beside(&far.address());
+    let created = one.create("terminal.shell");
+    one.client.type_in(&created["session"], "exit");
+    wait_for("the pane to close", || {
+        is_gone(&mut one, &created).then_some(())
+    });
+    wait_for("nothing to be left there", || {
+        (surfaces_there(&far).is_empty() && far_workspaces(&far) == 0).then_some(())
     });
 }
 
 #[test]
-fn a_command_that_ends_there_during_a_local_restart_in_a_kept_pane_does_not_run_again() {
+fn a_detached_terminal_keeps_the_end_of_its_program_after_a_local_restart() {
+    let far = Machine::listening();
+    let folder = tempfile::tempdir().unwrap();
+    let mut one = Local::beside(&far.address());
+    let asked = json!({
+        "variant": "terminal.shell", "host": one.host,
+        "detached": true, "workspace_id": one.workspace,
+        "options": {"cwd": folder.path(), "command": "echo ran>>ran.txt"},
+    });
+    let created = one.client.call("surface.create", asked);
+    let ran = folder.path().join("ran.txt");
+    let runs = || {
+        let written = std::fs::read_to_string(&ran).unwrap_or_default();
+        written.matches("ran").count()
+    };
+    wait_for("the command to run", || (runs() == 1).then_some(()));
+    one.client.type_in(&created["session"], "exit");
+    wait_for("the program to end", || {
+        (!is_live(&one.near, &created["session"])).then_some(())
+    });
+    one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    one.connect_again();
+    let asked = json!({"surface_id": created["surface_id"]});
+    wait_for("the terminal to be shown again", || {
+        let shown = one.client.call("surface.describe", asked.clone());
+        let row = one.near.sessions().into_iter();
+        let mut row = row.filter(|row| row["session"] == created["session"]);
+        (shown["surface"]["availability"].is_null() && row.next()?["generation"].as_u64()? > 1)
+            .then_some(())
+    });
+    assert!(!is_live(&one.near, &created["session"]));
+    assert_eq!(runs(), 1);
+    one.close(&created);
+    wait_for("the terminal to close there", || {
+        (surfaces_there(&far).is_empty() && far_workspaces(&far) == 0).then_some(())
+    });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    WhileConnected,
+    WhileStopped,
+}
+
+fn keeps_its_last_screen(ends: Ends) {
     let mut far = Machine::listening();
     let folder = tempfile::tempdir().unwrap();
     let mut one = Local::beside(&far.address());
@@ -426,30 +914,86 @@ fn a_command_that_ends_there_during_a_local_restart_in_a_kept_pane_does_not_run_
     };
     wait_for("the command to run", || (runs() == 1).then_some(()));
     let kept = live_there(&far)[0]["session"].clone();
-    one.cut();
-    Client::of(&far).type_in(&kept, "exit");
+    if ends == Ends::WhileStopped {
+        one.cut();
+    }
+    Client::of(&far).type_in(&kept, "echo the last words");
+    Client::of(&far).type_in(&kept, "exit 3");
     wait_for("the program to end there", || {
         live_there(&far).is_empty().then_some(())
     });
-    one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
-    one.connect_again();
-    let shown = wait_for("the pane to say what became of its program", || {
+    if ends == Ends::WhileConnected {
+        wait_for("the pane to show the end", || {
+            (!is_live(&one.near, &created["session"])).then_some(())
+        });
+    }
+    for _ in 0..2 {
+        one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+        one.connect_again();
+        wait_for("the last screen to be shown here", || {
+            let rows = one.near.sessions();
+            let row = rows
+                .iter()
+                .find(|row| row["session"] == created["session"])?;
+            let text = one
+                .client
+                .try_call("session.text", json!({"session": created["session"]}));
+            let text = text["payload"]["text"].as_str().unwrap_or_default();
+            (row["lifecycle"]["code"] == 3 && text.contains("the last words")).then_some(())
+        });
         let asked = json!({"surface_id": created["surface_id"]});
-        let shown = one.client.call("surface.describe", asked)["surface"].clone();
-        let message = shown["availability"]["message"]
-            .as_str()
-            .unwrap_or_default();
-        let is_told = message.contains("Restart it to try once more");
-        (is_told || !live_there(&far).is_empty()).then_some(shown)
-    });
-    assert!(live_there(&far).is_empty(), "{shown}");
-    assert_eq!(runs(), 1);
-    let message = shown["availability"]["message"].as_str().unwrap();
-    assert!(message.contains("its program ended on lab"), "{message}");
-
+        let shown = one.client.call("surface.describe", asked);
+        assert!(shown["surface"]["availability"].is_null(), "{shown}");
+        assert!(live_there(&far).is_empty());
+        assert_eq!(surfaces_there(&far).len(), 1);
+        assert_eq!(runs(), 1);
+    }
     one.close(&created);
     wait_for("the kept terminal to close there with its pane", || {
-        (far_workspaces(&far) == 0).then_some(())
+        (surfaces_there(&far).is_empty() && far_workspaces(&far) == 0).then_some(())
     });
     stopped(&mut far);
+}
+
+#[test]
+fn a_kept_pane_shows_its_last_screen_when_its_program_ended_during_a_local_restart() {
+    keeps_its_last_screen(Ends::WhileStopped);
+}
+
+#[test]
+fn a_kept_pane_shows_its_last_screen_after_a_local_restart() {
+    keeps_its_last_screen(Ends::WhileConnected);
+}
+
+#[test]
+fn a_kept_pane_lost_there_during_a_cut_runs_its_command_again() {
+    let far = Machine::listening();
+    let folder = tempfile::tempdir().unwrap();
+    let mut one = Local::beside(&far.address());
+    let asked = json!({"variant": "terminal.shell", "host": one.host, "options": {
+        "cwd": folder.path(),
+        "command": "echo ran>>ran.txt",
+        "exit": {"on_completion": false},
+    }});
+    let created = one.client.call("surface.create", asked);
+    let ran = folder.path().join("ran.txt");
+    let runs = || {
+        let written = std::fs::read_to_string(&ran).unwrap_or_default();
+        written.matches("ran").count()
+    };
+    wait_for("the command to run", || (runs() == 1).then_some(()));
+    let kept = live_there(&far)[0]["session"].clone();
+    Client::of(&far).type_in(&kept, "exit");
+    wait_for("the pane to show the end", || {
+        (!is_live(&one.near, &created["session"])).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(surfaces_there(&far).len(), 1);
+    one.cut();
+    close_the_only_surface(&far);
+    one.connect_again();
+    wait_for("the command to run again in the same pane", || {
+        (runs() == 2 && is_live(&one.near, &created["session"])).then_some(())
+    });
+    assert_eq!(live_there(&far).len(), 1);
 }

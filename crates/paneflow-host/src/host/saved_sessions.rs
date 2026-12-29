@@ -406,8 +406,16 @@ impl SessionHost {
         };
         match self.wait_for_restored_session(session, expected, Instant::now() + wait) {
             Ok(()) | Err(HostError::GenerationMismatch { .. }) => Ok(expected),
+            Err(HostError::SessionNotLive(_)) if self.shows_the_end_of_a_far(session) => {
+                Ok(expected)
+            }
             Err(error) => Err(error),
         }
+    }
+
+    fn shows_the_end_of_a_far(&self, session: &SessionId) -> bool {
+        self.far_terminal(session)
+            .is_some_and(|far| far.has_ended_there())
     }
 
     pub fn saved_remote_needs_answer(&self, session: &SessionId) -> bool {
@@ -430,17 +438,16 @@ impl SessionHost {
         session: &SessionId,
     ) -> Result<Arc<crate::far::Far>, HostError> {
         let failed = |error: crate::far::FarError| {
-            let (session, reason) = (session.clone(), error.message);
-            if error.code == crate::protocol::ERR_HOST_UNREACHABLE {
-                HostError::RemoteUnreachable { session, reason }
-            } else {
+            let (session, reason) = (session.clone(), error.message.clone());
+            if error.says_it_is_gone() {
+                HostError::RemoteLost { session, reason }
+            } else if error.code == crate::protocol::ERR_INVALID_PARAMS {
                 HostError::SpawnFailed { session, reason }
+            } else {
+                HostError::RemoteUnreachable { session, reason }
             }
         };
-        let record = self
-            .control_shared()
-            .known_host(self.home(), host)
-            .map_err(|error| failed(error.into()))?;
+        let record = self.listed_server(host).map_err(failed)?;
         let far = crate::far::Far::restore(&self.machines, &record, self.home(), session)
             .map_err(failed)?;
         far.terminal.shown_by(self.weak_self(), session.clone());

@@ -5,6 +5,7 @@ use paneflow_host::HostClient;
 use paneflow_host::host::{CreatedSession, TypingError};
 use paneflow_host::protocol::ClientHello;
 
+const LAUNCH_WAIT_MAX: Duration = Duration::from_secs(30);
 const LAUNCH_FLOOR: Duration = Duration::from_millis(700);
 const LAUNCH_MAX: Duration = Duration::from_millis(4000);
 const PROMPT_MAX: Duration = Duration::from_secs(30);
@@ -78,6 +79,7 @@ fn type_now(
     let mut client = core
         .connect(&ClientHello::local(HOST_CLIENT))
         .map_err(|error| error.to_string())?;
+    wait_for_the_launch(core, created);
     if let Some(command) = &typed.command {
         settle_before_the_command(&mut client, created.session());
         write_command(core, created, command).map_err(|error| error.to_string())?;
@@ -119,6 +121,13 @@ pub(crate) fn write_command(
     command: &str,
 ) -> Result<(), TypingError> {
     write(core, created, format!("{command}\r").as_bytes())
+}
+
+fn wait_for_the_launch(core: &crate::core::Core, created: &CreatedSession) {
+    let deadline = Instant::now() + LAUNCH_WAIT_MAX;
+    while core.host().is_still_launching(created) && Instant::now() < deadline {
+        std::thread::sleep(LAUNCH_POLL);
+    }
 }
 
 fn settle_before_the_command(client: &mut HostClient, session: &SessionId) {

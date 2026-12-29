@@ -10,7 +10,7 @@ use paneflow_config::schema::SessionId;
 use paneflow_host::far::FarVariant;
 use paneflow_host::host::{HostError, RestoreEnd, RestoreTicket};
 use paneflow_host::protocol::ERR_SURFACE_GONE;
-use paneflow_host::worker_lane::ERR_NOT_FOUND;
+use paneflow_host::worker_lane::{ERR_NOT_FOUND, LostRemote};
 
 use super::availability::{Outage, TRIES, next_try, next_try_after};
 use super::{RemoteBlock, Surfaces, Worker};
@@ -34,6 +34,7 @@ pub enum Restored {
     Everything,
     DrawnByTheServer,
     Nothing,
+    LostThere,
 }
 
 struct WhenOver<F: FnOnce()>(Option<F>);
@@ -235,7 +236,7 @@ impl Worker {
                                 let Some(held) = blocks.get_mut(&surface) else {
                                     return;
                                 };
-                                held.block = Some(Arc::new(block));
+                                held.block = Some(block);
                                 held.variant = variant;
                             }
                             worker.surfaces.set_remote_outage(surface, None);
@@ -247,6 +248,13 @@ impl Worker {
                                 return;
                             }
                             if matches!(error.code, ERR_NOT_FOUND | ERR_SURFACE_GONE) {
+                                log::warn!(
+                                    "paneflow-serve: remote surface {surface} is closed: {}",
+                                    error.message
+                                );
+                                if worker.close_lost_surface(surface) {
+                                    return;
+                                }
                                 worker.surfaces.set_remote_outage(
                                     surface,
                                     Some(Availability::unavailable(
@@ -315,6 +323,25 @@ impl Worker {
         }
     }
 
+    pub(crate) fn close_lost_remote(self: &Arc<Self>, shown: LostRemote<'_>) {
+        let surface = match shown {
+            LostRemote::Session(session) => self
+                .layout
+                .terminal_address(session.as_str())
+                .map(|(_, surface)| surface),
+            LostRemote::Surface(surface) => Some(surface),
+        };
+        if let Some(surface) = surface {
+            self.close_lost_surface(surface);
+        }
+    }
+
+    pub(crate) fn start_remote_again(self: &Arc<Self>, session: &SessionId) {
+        if let Some((_, surface)) = self.layout.terminal_address(session.as_str()) {
+            self.start_restoring(Restored::LostThere, surface, session.clone(), &Arc::new(()));
+        }
+    }
+
     fn is_a_remote_terminal(&self, session: &SessionId) -> bool {
         self.core
             .host()
@@ -353,11 +380,12 @@ impl Worker {
             return false;
         };
         let wanted = match restored {
-            Restored::Everything => true,
+            Restored::Everything | Restored::LostThere => true,
             Restored::DrawnByTheServer => known.manifest.launch.drawn,
             Restored::Nothing => false,
         };
-        if known.owned || known.live || !wanted {
+        let runs_here = known.owned && restored != Restored::LostThere;
+        if runs_here || known.live || !wanted {
             return false;
         }
         if let Some(folder) = self.layout.folder_of_its_conversation(surface) {
@@ -446,7 +474,17 @@ impl Worker {
             self.show_availability();
             return None;
         }
-        let at = if matches!(error, HostError::RemoteUnreachable { .. }) {
+        if matches!(error, HostError::RemoteLost { .. }) {
+            log::warn!("paneflow-serve: the terminal is closed: {error}");
+            host.end_restore(ticket);
+            if self.close_lost_surface(surface) {
+                return None;
+            }
+        }
+        let is_lost = matches!(error, HostError::RemoteLost { .. });
+        let at = if is_lost {
+            None
+        } else if matches!(error, HostError::RemoteUnreachable { .. }) {
             log::warn!("paneflow-serve: {error}");
             waiting.over = None;
             Some(next_remote_try(&mut waiting.remote_delay))
@@ -460,6 +498,9 @@ impl Worker {
         };
         let message = match at {
             Some(_) => format!("The terminal could not start again: {error}."),
+            None if self.is_a_remote_terminal(session) => {
+                format!("The terminal could not start again: {error}.")
+            }
             None => {
                 format!("The terminal could not start again: {error}. Restart it to try once more.")
             }

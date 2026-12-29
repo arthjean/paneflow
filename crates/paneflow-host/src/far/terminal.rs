@@ -24,6 +24,9 @@ impl FarPty {
         &self,
         restore_screen: Option<RestoreScreen>,
     ) -> anyhow::Result<Box<dyn Read + Send>> {
+        if let Some(text) = lock(&self.0.last_text).take() {
+            return Ok(Box::new(io::Cursor::new(text)));
+        }
         let opened = lock(&self.0.opened)
             .take()
             .ok_or_else(|| io::Error::other("the terminal stream is already read"))?;
@@ -184,6 +187,27 @@ impl FarReader {
         self.end(LOST_CONNECTION_EXIT);
     }
 
+    fn closes_here(&mut self) {
+        self.far.close_here();
+        self.end(LOST_CONNECTION_EXIT);
+    }
+
+    fn end_as_it_did_there(&mut self) -> Result<(), super::FarError> {
+        let far = Arc::clone(&self.far);
+        match far
+            .machine
+            .end_shown_there(&far.remote(), far.exit_policy())?
+        {
+            Some(end) => {
+                self.ready.extend(b"\x1b[0m\x1b[H\x1b[2J\x1b[3J");
+                self.ready.extend(end.text);
+                self.end(end.code);
+            }
+            None => self.closes_here(),
+        }
+        Ok(())
+    }
+
     fn reopen(&mut self) -> Result<bool, super::FarError> {
         let Some(restore) = &self.restore_screen else {
             return Ok(false);
@@ -226,22 +250,14 @@ impl FarReader {
         let mut last_reported = None;
         let mut listed_before = None;
         let mut reopen = fresh_screen;
-        let give_up = |error: &super::FarError| {
-            log::warn!(
-                "paneflow-host: a terminal on {} cannot be opened again: {}",
-                far.machine.label,
-                error.message
-            );
-            far.report_outage(None, false);
-        };
         let left_the_list = || {
-            let gone = !far.is_still_listed();
+            let gone = !far.machine.is_still_listed();
             if gone {
                 log::info!(
-                    "paneflow-host: {} left the server list, and its terminal ends here",
+                    "paneflow-host: {} left the server list, and its terminals close here",
                     far.machine.label
                 );
-                link.close();
+                far.machine.leave_the_list();
                 far.report_outage(None, false);
             }
             gone
@@ -279,11 +295,17 @@ impl FarReader {
                             reopen |= renewed;
                             true
                         }
-                        Err(error) if error.code == super::ERR_HOST_UNREACHABLE => false,
-                        Err(error) => {
-                            give_up(&error);
-                            return false;
+                        Err(error) if error.says_it_is_gone() => {
+                            log::warn!(
+                                "paneflow-host: a terminal that {} lost cannot be created there again, and is closed: {}",
+                                far.machine.label,
+                                error.message
+                            );
+                            far.report_outage(None, false);
+                            self.closes_here();
+                            return true;
                         }
+                        Err(_) => false,
                     };
                 if is_there && !reopen {
                     let resumed = DataStream::resume(
@@ -330,11 +352,15 @@ impl FarReader {
                             far.report_outage(None, false);
                             return restored;
                         }
-                        Err(error) if error.code == super::ERR_HOST_UNREACHABLE => {}
-                        Err(error) => {
-                            give_up(&error);
-                            return false;
+                        Err(error)
+                            if error.says_it_is_gone()
+                                && link.connections() == self.connection
+                                && self.end_as_it_did_there().is_ok() =>
+                        {
+                            far.report_outage(None, false);
+                            return true;
                         }
+                        Err(_) => {}
                     }
                 }
                 next = Instant::now() + delay;

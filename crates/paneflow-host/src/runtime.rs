@@ -1502,7 +1502,7 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     let size = window_size(spec.cols, spec.rows, cell)
         .map_err(|e| format!("invalid terminal size: {e}"))?;
     let setup = EngineSetup::of(spec);
-    if let Some(far) = &spec.far {
+    if let Some(far) = spec.far.as_ref().filter(|far| !far.snapshot().is_empty()) {
         return setup.remote_terminal(far.snapshot(), size, cell, spec.appearance.as_ref());
     }
     setup.prepare(setup.empty_terminal(size)?, spec.appearance.as_ref())
@@ -3365,7 +3365,9 @@ impl Session {
 
     fn signal_tree(&mut self, force: bool, deadline: Instant) {
         if let Some(far) = &self.far {
-            far.end();
+            if self.exit.is_none() || !self.unattended {
+                far.end();
+            }
             return;
         }
         let Some(tree) = &mut self.process_tree.0 else {

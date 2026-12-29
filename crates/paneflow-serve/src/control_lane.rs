@@ -475,6 +475,27 @@ impl WorkerLane for ControlLane {
         }
     }
 
+    fn is_detached(&self, session: &paneflow_config::schema::SessionId) -> bool {
+        self.worker.upgrade().is_some_and(|worker| {
+            worker
+                .layout
+                .terminal_address(session.as_str())
+                .is_some_and(|(_, surface)| worker.layout.is_detached(surface))
+        })
+    }
+
+    fn remote_is_lost(&self, shown: paneflow_host::worker_lane::LostRemote<'_>) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.close_lost_remote(shown);
+        }
+    }
+
+    fn remote_starts_again(&self, session: &paneflow_config::schema::SessionId) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.start_remote_again(session);
+        }
+    }
+
     fn handle_binding(
         &self,
         caller: &LaneCaller<'_>,

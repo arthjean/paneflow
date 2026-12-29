@@ -607,9 +607,7 @@ fn one_tab_holds_a_local_and_a_remote_terminal_that_follows_its_owner() {
     client.type_in(&session, "exit");
     client.type_in(&session, "exit");
     wait_for("the end of the terminal", || {
-        let rows = near.sessions();
-        let ended = rows.iter().find(|row| row["session"] == session)?;
-        (ended["live"] == false).then_some(())
+        (!is_live(&near, &session)).then_some(())
     });
     wait_for("the end of the far workspace", || {
         let left = asked(&mut watcher, "workspace.list", json!({}));
@@ -2417,7 +2415,7 @@ fn a_remote_surface_that_waits_for_its_server_is_never_called_stopped() {
 }
 
 #[test]
-fn a_saved_remote_surface_stops_trying_once_its_server_is_removed_from_the_list() {
+fn a_saved_remote_surface_closes_once_its_server_is_removed_from_the_list() {
     let (mut near, far) = (Machine::start(&[]), start_counter_server());
     let offline = Arc::new(AtomicBool::new(false));
     let (address, _, links) = relayed_while(far.address(), None, Arc::clone(&offline));
@@ -2428,27 +2426,36 @@ fn a_saved_remote_surface_stops_trying_once_its_server_is_removed_from_the_list(
         let made = client.call("surface.create", json!({"variant": variant, "host": host}));
         made["surface_id"].clone()
     });
+    let there = lost_there::running_there(&far);
+    assert_eq!(there.len(), 2, "{there:?}");
     offline.store(true, Ordering::Release);
     for link in links.lock().unwrap().drain(..) {
         let _ = link.shutdown(Shutdown::Both);
     }
     let mut client = restarted_to_restore(&mut near, client, workspace);
-    let failed = |client: &mut Client, surface: &Value, tries_again: bool| {
+    let tries_again = |client: &mut Client, surface: &Value| {
         let shown = client.call("surface.describe", json!({"surface_id": surface}));
         let shown = &shown["surface"]["availability"];
-        shown["reason"] == "restore_failed" && shown["retry_at"].is_string() == tries_again
+        shown["reason"] == "restore_failed" && shown["retry_at"].is_string()
     };
     for surface in &surfaces {
         wait_for("the surface to wait for its server", || {
-            failed(&mut client, surface, true).then_some(())
+            tries_again(&mut client, surface).then_some(())
         });
     }
     client.call("hosts.remove", json!({"id": host}));
     for surface in &surfaces {
-        wait_for("the surface to stop trying", || {
-            failed(&mut client, surface, false).then_some(())
+        wait_for("the pane to close", || {
+            let shown = client.try_call("surface.describe", json!({"surface_id": surface}));
+            (shown["error"]["code"] == "not_found").then_some(())
         });
     }
+    offline.store(false, Ordering::Release);
+    let saved = paneflow_home::host_dir_in(near.home.path()).join("remote-surfaces");
+    wait_for("nothing of them to be kept here", || {
+        (std::fs::read_dir(&saved).unwrap().count() == 0).then_some(())
+    });
+    assert_eq!(lost_there::running_there(&far), there);
 }
 
 #[test]
