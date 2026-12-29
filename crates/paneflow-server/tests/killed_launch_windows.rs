@@ -292,6 +292,28 @@ impl Bench {
         })
     }
 
+    fn end_the_guard_and_hold_the_one_that_took_over(&self) -> u32 {
+        let creating = self.start_no_program_it_creates();
+        let ended: Vec<_> = self
+            .guards()
+            .into_iter()
+            .map(|guard| (guard, end(guard)))
+            .collect();
+        let replacement = wait_for("the server creating another guard", || {
+            self.guards().into_iter().find(|pid| {
+                ended.iter().all(|(guard, _)| guard != pid)
+                    && paneflow_peer::has_started(*pid).is_ok_and(|has_started| !has_started)
+            })
+        });
+        suspend_the_threads_of(replacement);
+        let held_by_it = handles_of(replacement);
+        creating.let_go();
+        wait_for("the server handing itself over to the guard", || {
+            (handles_of(replacement) > held_by_it).then_some(())
+        });
+        replacement
+    }
+
     fn with_a_guard_held_at_its_first_instruction() -> (Self, u32) {
         let bench = Self::new();
         let gate = bench.file("gate");
@@ -578,11 +600,11 @@ fn a_guard_that_stays_held_is_replaced_without_another_terminal() {
 
 #[test]
 fn a_guard_ended_as_it_starts_is_replaced_without_another_terminal() {
-    let (mut bench, refused) = Bench::with_a_guard_held_at_its_first_instruction();
-    end(refused);
+    let (mut bench, _) = Bench::with_a_guard_held_at_its_first_instruction();
     let never_started = bench.child_of_the_open_shell();
-    bench.another_guard_than(refused);
+    let replacement = bench.end_the_guard_and_hold_the_one_that_took_over();
     bench.kill_server_and_end_the_shell_of(never_started);
+    resume_the_threads_of(replacement);
     bench.everything.all_end();
 }
 
@@ -590,16 +612,7 @@ fn a_guard_ended_as_it_starts_is_replaced_without_another_terminal() {
 fn a_replacement_held_as_the_server_dies_ends_what_the_open_terminals_left() {
     let mut bench = Bench::new();
     let never_started = bench.child_of_the_shell("suspended");
-    let creating = bench.start_no_program_it_creates();
-    end(bench.guard());
-    bench.open(SHELL, &["/D", "/Q"], false, &[]);
-    let replacement = bench.held_before_its_first_instruction(SERVER);
-    suspend_the_threads_of(replacement);
-    let held_by_it = handles_of(replacement);
-    creating.let_go();
-    wait_for("the server handing itself over to the guard", || {
-        (handles_of(replacement) > held_by_it).then_some(())
-    });
+    let replacement = bench.end_the_guard_and_hold_the_one_that_took_over();
     bench.kill_server_and_end_the_shell_of(never_started);
     resume_the_threads_of(replacement);
     bench.everything.all_end();
@@ -698,11 +711,12 @@ fn resume(pid: u32) {
     assert_eq!(unsafe { NtResumeProcess(process.as_raw_handle()) }, 0);
 }
 
-fn end(pid: u32) {
+fn end(pid: u32) -> OwnedHandle {
     let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
     assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
     assert_ne!(unsafe { TerminateProcess(process.as_raw_handle(), 1) }, 0);
+    process
 }
 
 fn handles_of(pid: u32) -> u32 {
