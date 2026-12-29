@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -2748,16 +2748,21 @@ pub(crate) fn line_that_reports(folder: &Path, reported: &Path) -> String {
     format!("{reads} moved")
 }
 
+fn resolved(folder: &Path) -> PathBuf {
+    paneflow_home::strip_verbatim_prefix(folder.canonicalize().unwrap())
+}
+
 #[test]
 fn a_terminal_of_another_server_is_listed_in_its_folder_there() {
     let (near, far) = (Machine::start(&[]), Machine::listening());
     let folder = tempfile::tempdir().unwrap();
-    let inside = folder.path().join("inside");
-    let moves = line_that_reports(folder.path(), &inside);
+    let resolved = resolved(folder.path());
+    let inside = resolved.join("inside");
+    let moves = line_that_reports(&resolved, &inside);
     let mut client = Client::of(&near);
-    let created = client.open_a_terminal_there(&near, &far.address(), folder.path());
+    let created = client.open_a_terminal_there(&near, &far.address(), &resolved);
     let listed = || near.sessions()[0]["cwd"].clone();
-    assert_eq!(listed(), json!(folder.path()));
+    assert_eq!(listed(), json!(resolved));
 
     shows(&mut client.follow(&created["session"]), ">");
     client.type_in(&created["session"], &moves);
@@ -2776,11 +2781,12 @@ fn a_terminal_of_another_server_is_listed_in_its_folder_there() {
 fn a_folder_of_another_server_is_never_a_folder_of_this_one() {
     let (mut near, far) = (Machine::start(&[]), Machine::listening());
     let folder = tempfile::tempdir().unwrap();
-    let inside = folder.path().join("inside");
+    let resolved = resolved(folder.path());
+    let inside = resolved.join("inside");
     std::fs::create_dir(&inside).unwrap();
-    let moves = line_that_reports(folder.path(), &inside);
+    let moves = line_that_reports(&resolved, &inside);
     let mut client = Client::of(&near);
-    let created = client.open_a_terminal_there(&near, &far.address(), folder.path());
+    let created = client.open_a_terminal_there(&near, &far.address(), &resolved);
     let session = created["session"].clone();
     shows(&mut client.follow(&session), ">");
     client.type_in(&session, &moves);
@@ -2797,7 +2803,7 @@ fn a_folder_of_another_server_is_never_a_folder_of_this_one() {
         known["cwd"].clone()
     };
     let before = folder_here(&mut client);
-    assert_ne!(before, json!(folder.path()));
+    assert_ne!(before, json!(resolved));
 
     client.call("server.stop", json!({}));
     drop(client);
