@@ -444,7 +444,6 @@ impl TerminalView {
         Self::with_cwd(workspace_id, None, None, cx)
     }
 
-    #[cfg(test)]
     pub fn with_cwd(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
@@ -1057,6 +1056,30 @@ impl TerminalView {
                 .store(true, std::sync::atomic::Ordering::Release);
             self.terminal.ghostty_session().shutdown();
         }
+    }
+
+    pub(crate) fn launch_folder(&self) -> Option<&std::path::Path> {
+        self.launch.cwd.as_deref()
+    }
+
+    pub(crate) fn inherited_cwd(&self) -> Option<std::path::PathBuf> {
+        let terminal = &self.terminal;
+        if terminal.names_files_elsewhere() {
+            return None;
+        }
+        [
+            terminal.reported_cwd.as_deref(),
+            terminal
+                .pane_facts
+                .foreground
+                .as_ref()
+                .and_then(|process| process.cwd.as_deref()),
+            terminal.current_cwd.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(paneflow_launch::cwd::reported_folder)
+        .or_else(|| self.launch.cwd.clone())
     }
 
     pub(crate) fn launch_workspace_id(&self) -> u64 {

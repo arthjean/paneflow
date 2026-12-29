@@ -9,8 +9,8 @@ use paneflow_agent_config::usage::model::UsageLevel;
 use crate::settings::components::with_alpha;
 use crate::theme::ColorPalette;
 
-const DIAMETER: f32 = 16.;
-const STROKE: f32 = 2.5;
+const DIAMETER: f32 = 14.;
+const STROKE: f32 = 2.;
 const TRACK_ALPHA: f32 = 0.13;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

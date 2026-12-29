@@ -20,6 +20,8 @@ enum MainMenuAction {
     CommandPalette,
     Space(SpaceMenuAction),
     CustomizeSidebar,
+    NewTab,
+    NewSession,
     NewWorkspace,
     Settings,
     Documentation,
@@ -87,6 +89,8 @@ impl PaneFlowApp {
                         this.title_bar_customize_menu = Some(anchor);
                         cx.notify();
                     }
+                    MainMenuAction::NewTab => this.handle_new_tab(&crate::NewTab, window, cx),
+                    MainMenuAction::NewSession => this.start_session(window, cx),
                     MainMenuAction::NewWorkspace => this.create_workspace_with_picker(window, cx),
                     MainMenuAction::Settings => this.open_settings_window(window, cx),
                     MainMenuAction::Documentation => this.open_help_url(DOCUMENTATION_URL, cx),
@@ -164,6 +168,9 @@ impl PaneFlowApp {
                             .icon(icon::PREFERENCES)
                             .mnemonic('t')
                     }
+                    SidebarHeaderAction::NewTab => MenuItem::new("New Tab", MainMenuAction::NewTab)
+                        .icon("icons/plus.svg")
+                        .shortcut(self.shortcut_for_action("new_tab").map(Into::into)),
                     SidebarHeaderAction::NewWorkspace => return None,
                 })
             })
@@ -174,9 +181,14 @@ impl PaneFlowApp {
 fn main_menu(sidebar_items: Vec<MenuItem<MainMenuAction>>) -> ActionMenu<MainMenuAction> {
     ActionMenu::new()
         .item(
-            MenuItem::new("New Workspace", MainMenuAction::NewWorkspace)
-                .icon(icon::NEW_WORKSPACE)
+            MenuItem::new("New Session", MainMenuAction::NewSession)
+                .icon(crate::app::sidebar::NEW_SESSION_ICON)
                 .mnemonic('n'),
+        )
+        .item(
+            MenuItem::new("Open Folder…", MainMenuAction::NewWorkspace)
+                .icon(icon::NEW_WORKSPACE)
+                .mnemonic('o'),
         )
         .item(
             MenuItem::new("Settings", MainMenuAction::Settings)
@@ -254,7 +266,8 @@ mod tests {
         assert_eq!(
             outline(&main_menu(Vec::new())),
             [
-                "New Workspace",
+                "New Session",
+                "Open Folder…",
                 "Settings",
                 "---",
                 "Help",

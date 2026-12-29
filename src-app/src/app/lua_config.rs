@@ -654,7 +654,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         if self.remote_hosts.shortcuts().is_some() {
-            self.run_remote_shortcut(binding, cx);
+            self.run_remote_action(binding.action, Some(binding.key), cx);
             return;
         }
         if !self.lua_config.reachable {
@@ -685,17 +685,18 @@ impl PaneFlowApp {
         self.ask_for_the_action(endpoint, params, cx);
     }
 
-    fn run_remote_shortcut(
+    pub(super) fn run_remote_action(
         &mut self,
-        binding: paneflow_api::methods::config::KeyBindingRow,
+        action: String,
+        key: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.remote_hosts.shortcut_target(cx) else {
             return;
         };
         let params = paneflow_api::methods::host::ClientActionParams {
-            action: binding.action,
-            key: Some(binding.key),
+            action,
+            key,
             workspace_id: Some(target.workspace),
             surface_id: Some(target.surface),
             window_id: Some(target.window),

@@ -68,6 +68,11 @@ const SPACE_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8',
 
 #[derive(Clone)]
 pub(crate) enum WorkspaceMenuAction {
+    SetFolder {
+        workspace: u64,
+        path: PathBuf,
+    },
+    NewRootTab,
     RunWorkflow(usize),
     OpenService(String),
     OpenInEditor {
@@ -280,7 +285,7 @@ impl PaneFlowApp {
             "Reveal in File Manager"
         };
         let unread = crate::pane_state::has_unseen_result(workspace, cx);
-        ActionMenu::new()
+        let menu = ActionMenu::new()
             .items(self.workspace_template_for_workspace(idx).map(|template| {
                 MenuItem::new("Run Workflow", WorkspaceMenuAction::RunWorkflow(template))
                     .icon(icon::PLAY)
@@ -288,6 +293,39 @@ impl PaneFlowApp {
             }))
             .separator()
             .items(services)
+            .separator();
+        let menu = if workspace.cwd.is_empty() {
+            let label = "Set Workspace Folder";
+            let item = match self
+                .inherited_tab_cwd(idx, cx)
+                .filter(|path| path.is_absolute())
+            {
+                Some(path) => {
+                    let folder = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned();
+                    let description = format!("Use {} as the workspace folder", path.display());
+                    MenuItem::new(
+                        label,
+                        WorkspaceMenuAction::SetFolder {
+                            workspace: workspace.id,
+                            path,
+                        },
+                    )
+                    .detail(folder)
+                    .describe(description)
+                }
+                None => MenuItem::disabled(label),
+            };
+            menu.item(item.icon(icon::FOLDER_OPEN).mnemonic('f'))
+        } else {
+            menu.item(
+                MenuItem::new("New Tab at Workspace Root", WorkspaceMenuAction::NewRootTab)
+                    .icon(icon::ADD)
+                    .mnemonic('t'),
+            )
             .separator()
             .items(editors)
             .item(
@@ -301,6 +339,8 @@ impl PaneFlowApp {
                     .icon(icon::COPY)
                     .mnemonic('p'),
             )
+        };
+        menu.separator()
             .item(
                 MenuItem::new("Manage Custom Buttons…", WorkspaceMenuAction::CustomButtons)
                     .icon(icon::PREFERENCES)
@@ -485,7 +525,7 @@ impl PaneFlowApp {
         Some(menu)
     }
 
-    fn run_workspace_menu_action(
+    pub(crate) fn run_workspace_menu_action(
         &mut self,
         idx: usize,
         action: &WorkspaceMenuAction,
@@ -494,6 +534,10 @@ impl PaneFlowApp {
     ) {
         self.workspace_menu_open = None;
         match action {
+            WorkspaceMenuAction::SetFolder { workspace, path } => {
+                self.bind_session_folder(*workspace, path.clone(), cx);
+            }
+            WorkspaceMenuAction::NewRootTab => self.open_root_tab(idx, window, cx),
             WorkspaceMenuAction::RunWorkflow(template) => {
                 self.run_saved_workspace_template_for_workspace(idx, *template, cx);
             }

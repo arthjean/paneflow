@@ -224,14 +224,88 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(idx) = self.shown_workspace_idx() {
+        if self.remote_hosts.active() {
+            self.run_remote_action("new_tab".into(), None, cx);
+        } else if let Some(idx) = self.shown_workspace_idx() {
             self.open_shell_tab(idx, window, cx);
         }
+    }
+
+    fn tab_source(&self, idx: usize, cx: &gpui::App) -> Option<gpui::Entity<TerminalView>> {
+        let tab = self.workspaces.get(idx)?.active_tab();
+        let pane = crate::tab_text::shown_pane(tab, self.layout.focused_pane_of_app_tab(tab.id))?;
+        pane.read(cx).active_terminal_opt().cloned()
+    }
+
+    pub(crate) fn inherited_tab_cwd(&self, idx: usize, cx: &gpui::App) -> Option<PathBuf> {
+        self.tab_source(idx, cx)?.read(cx).inherited_cwd()
+    }
+
+    pub(crate) fn open_root_tab(
+        &mut self,
+        ws_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspaces.get(ws_idx).filter(|ws| !ws.cwd.is_empty()) else {
+            return;
+        };
+        self.open_shell_in(ws_idx, Some(PathBuf::from(&ws.cwd)), window, cx);
     }
 
     pub(crate) fn open_shell_tab(
         &mut self,
         ws_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspaces.get(ws_idx) else {
+            return;
+        };
+        let source = self.tab_source(ws_idx, cx);
+        let cwd = source
+            .as_ref()
+            .and_then(|view| view.read(cx).inherited_cwd());
+        if let Some(view) = source {
+            let terminal = &view.read(cx).terminal;
+            if !terminal.names_files_elsewhere()
+                && terminal.exited.is_none()
+                && terminal.child_pid != 0
+                && terminal
+                    .reported_cwd
+                    .as_deref()
+                    .and_then(paneflow_launch::cwd::reported_folder)
+                    .is_none()
+            {
+                let id = ws.id;
+                let child = terminal.child_pid;
+                let foreground = terminal
+                    .pane_facts
+                    .foreground
+                    .as_ref()
+                    .map(|process| process.pid);
+                cx.spawn_in(window, async move |this, cx| {
+                    let live = smol::unblock(move || {
+                        paneflow_launch::cwd::process_folder(foreground, child)
+                    })
+                    .await;
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        if let Some(idx) = app.workspaces.iter().position(|ws| ws.id == id) {
+                            app.open_shell_in(idx, live.or(cwd), window, cx);
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
+        self.open_shell_in(ws_idx, cwd, window, cx);
+    }
+
+    fn open_shell_in(
+        &mut self,
+        ws_idx: usize,
+        cwd: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -243,7 +317,10 @@ impl PaneFlowApp {
         self.open_tab_with_surface(
             ws_idx,
             TerminalSurfaceProfile::Normal,
-            SurfaceLaunch::default(),
+            SurfaceLaunch {
+                cwd,
+                ..Default::default()
+            },
             window,
             cx,
         );

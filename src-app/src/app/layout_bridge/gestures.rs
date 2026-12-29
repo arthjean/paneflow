@@ -525,6 +525,58 @@ impl PaneFlowApp {
         );
     }
 
+    pub(crate) fn bind_session_folder(
+        &mut self,
+        id: u64,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let folders = crate::fs_probe::probe_dirs(
+                vec![path],
+                crate::app::recents::RECENT_PROBE_TIMEOUT,
+                std::path::Path::is_dir,
+            )
+            .await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(session) = app
+                    .workspaces
+                    .iter()
+                    .find(|ws| ws.id == id && ws.cwd.is_empty())
+                else {
+                    return;
+                };
+                let [(path, crate::fs_probe::DirProbe::Dir)] = folders.as_slice() else {
+                    app.show_toast("The current folder is unavailable", cx);
+                    return;
+                };
+                let use_folder_name = session.has_session_name();
+                let Some(workspace) = app.layout.workspace_id(id) else {
+                    return;
+                };
+                let cwd = path.display().to_string();
+                if app
+                    .apply_layout_op(Op::SetWorkspaceCwd { workspace, cwd }, cx)
+                    .is_err()
+                {
+                    app.show_toast("Could not set the workspace folder", cx);
+                    return;
+                }
+                if use_folder_name {
+                    let _ = app.apply_layout_op(
+                        Op::RenameWorkspace {
+                            workspace,
+                            title: String::new(),
+                        },
+                        cx,
+                    );
+                }
+                app.record_recent_workspaces(std::slice::from_ref(path), cx);
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn close_workspace_through_model(
         &mut self,
         idx: usize,

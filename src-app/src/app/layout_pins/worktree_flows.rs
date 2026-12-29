@@ -131,6 +131,108 @@ fn wait_for(rig: &mut Rig<'_>, what: &str, done: impl Fn(&PaneFlowApp) -> bool) 
 }
 
 #[gpui::test]
+fn pin_session_tracks_the_repo_without_changing_the_workspace_folder(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_session_tracks_the_repo_without_changing_the_workspace_folder)
+    {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let repo = committed_repo(root.path());
+    let branch = current_branch(&repo);
+    let mut rig = Rig::mount_rendered(cx);
+    rig.act(|app, window, cx| app.start_session(window, cx));
+    let first = rig.terminal("a");
+    rig.act(|app, _, cx| {
+        assert!(first.read(cx).launched_under(&dirs::home_dir().unwrap()));
+        first.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(repo.display().to_string());
+        });
+        cx.notify();
+        assert!(app.workspaces[0].cwd.is_empty());
+    });
+    wait_for(&mut rig, "the current repository", |app| {
+        app.workspaces[0]
+            .session_checkout()
+            .is_some_and(|(_, label)| label == &branch)
+    });
+    rig.act(|app, _, cx| {
+        assert_eq!(
+            app.workspaces[0].sidebar_title(),
+            repo.file_name().unwrap().to_str().unwrap()
+        );
+        first.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(root.path().display().to_string())
+        });
+        cx.notify();
+    });
+    rig.act(|app, _, _| {
+        assert!(app.workspaces[0].session_checkout().is_none());
+        assert_eq!(app.workspaces[0].sidebar_title(), "Session 1");
+    });
+    assert!(rig.state().workspaces[0].cwd.is_empty());
+}
+
+#[gpui::test]
+fn pin_binding_the_current_folder_keeps_every_terminal(cx: &mut TestAppContext) {
+    use crate::app::sidebar::context_menu::WorkspaceMenuAction;
+
+    if super::ran_in_its_own_home(pin_binding_the_current_folder_keeps_every_terminal) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let mut rig = Rig::mount(cx);
+    rig.act(|app, window, cx| {
+        app.start_session(window, cx);
+        app.open_shell_tab(0, window, cx);
+    });
+    let first = rig.terminal("a");
+    let second = rig.terminal("b");
+    rig.requests();
+    rig.act(|app, window, cx| {
+        second.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(folder.display().to_string());
+        });
+        let menu = app.workspace_menu(0, cx);
+        let action = (0..menu.entries().len())
+            .filter_map(|row| menu.action_at(row))
+            .find(|action| matches!(action, WorkspaceMenuAction::SetFolder { .. }))
+            .expect("the active terminal offers its folder");
+        app.run_workspace_menu_action(0, &action, window, cx);
+    });
+    wait_for(&mut rig, "the folder to become the workspace root", |app| {
+        !app.workspaces[0].cwd.is_empty()
+    });
+    assert_eq!(rig.terminal("a"), first);
+    assert_eq!(rig.terminal("b"), second);
+    assert!(rig.requests().is_empty());
+    let saved = rig.state();
+    assert_eq!(saved.workspaces[0].cwd, folder.display().to_string());
+    assert_eq!(saved.workspaces[0].title, "project");
+    assert_eq!(saved.workspaces[0].tabs.len(), 2);
+    rig.act(|app, window, cx| {
+        second.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(root.path().display().to_string());
+        });
+        let menu = app.workspace_menu(0, cx);
+        assert!(
+            !menu
+                .labels_for_test()
+                .iter()
+                .any(|label| label == "Set Workspace Folder")
+        );
+        let action = (0..menu.entries().len())
+            .filter_map(|row| menu.action_at(row))
+            .find(|action| matches!(action, WorkspaceMenuAction::NewRootTab))
+            .expect("the workspace offers a tab at its root");
+        app.run_workspace_menu_action(0, &action, window, cx);
+    });
+    let third = rig.terminal("c");
+    rig.act(|_, _, cx| assert!(third.read(cx).launched_under(&folder)));
+}
+
+#[gpui::test]
 fn pin_the_keep_limit_trims_the_oldest_worktrees_while_the_window_is_inactive(
     cx: &mut TestAppContext,
 ) {

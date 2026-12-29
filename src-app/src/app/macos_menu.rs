@@ -1,12 +1,13 @@
 use gpui::{Context, Window};
 
-const MENU_SHORTCUTS: [&str; 9] = [
+const MENU_SHORTCUTS: [&str; 10] = [
     "check_for_updates",
     "open_settings",
     "quit",
     "terminal_copy",
     "terminal_paste",
     "terminal_select_all",
+    "new_session",
     "new_workspace",
     "close_workspace",
     "next_workspace",
@@ -45,8 +46,8 @@ pub(crate) fn install_macos_menu_bar(labels: &[Option<String>], cx: &mut gpui::A
     use gpui::{Menu, MenuItem, OsAction};
 
     use crate::{
-        About, CheckForUpdates, CloseWorkspace, Copy, NewWorkspace, NextWorkspace, OpenHelp,
-        OpenSettings, Paste, Quit, SelectAll, ShowSystemInfo,
+        About, CheckForUpdates, CloseWorkspace, Copy, NewSession, NewWorkspace, NextWorkspace,
+        OpenHelp, OpenSettings, Paste, Quit, SelectAll, ShowSystemInfo,
     };
 
     let label = |title: &str, action: &str| {
@@ -83,7 +84,8 @@ pub(crate) fn install_macos_menu_bar(labels: &[Option<String>], cx: &mut gpui::A
             ),
         ]),
         Menu::new("Window").items(vec![
-            MenuItem::action(label("New Workspace", "new_workspace"), NewWorkspace),
+            MenuItem::action(label("New Session", "new_session"), NewSession),
+            MenuItem::action(label("Open Folder…", "new_workspace"), NewWorkspace),
             MenuItem::action(label("Close Workspace", "close_workspace"), CloseWorkspace),
             MenuItem::separator(),
             MenuItem::action(label("Next Workspace", "next_workspace"), NextWorkspace),
@@ -98,8 +100,8 @@ pub(crate) fn install_macos_menu_bar(labels: &[Option<String>], cx: &mut gpui::A
 
 pub(crate) fn install_macos_menu_action_fallbacks(cx: &mut gpui::App) {
     use crate::{
-        About, CheckForUpdates, CloseWorkspace, Copy, NewWorkspace, NextWorkspace, OpenHelp,
-        OpenSettings, PaneFlowApp, Paste, Quit, SelectAll, ShowSystemInfo, TerminalCopy,
+        About, CheckForUpdates, CloseWorkspace, Copy, NewSession, NewWorkspace, NextWorkspace,
+        OpenHelp, OpenSettings, PaneFlowApp, Paste, Quit, SelectAll, ShowSystemInfo, TerminalCopy,
         TerminalPaste, TerminalSelectAll,
     };
 
@@ -166,6 +168,11 @@ pub(crate) fn install_macos_menu_action_fallbacks(cx: &mut gpui::App) {
     cx.on_action(|_: &Paste, cx| cx.dispatch_action(&TerminalPaste));
     cx.on_action(|_: &SelectAll, cx| cx.dispatch_action(&TerminalSelectAll));
 
+    cx.on_action(|_: &NewSession, cx| {
+        with_shown_workspace_window(cx, |app, window, cx| {
+            app.start_session(window, cx);
+        });
+    });
     cx.on_action(|_: &NewWorkspace, cx| {
         with_shown_workspace_window(cx, |app, window, cx| {
             app.create_workspace_with_picker(window, cx);

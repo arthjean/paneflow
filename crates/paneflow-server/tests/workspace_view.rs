@@ -2265,6 +2265,39 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
 }
 
 #[test]
+fn new_tab_starts_in_the_source_terminal_folder() {
+    let home = configured_home();
+    let folder = home.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
+    let target = first_pane(&view(&link, workspace));
+    let (_, source) = split_defined(
+        &link,
+        target,
+        PLACEHOLDER,
+        json!({"surface_type": "terminal", "command": format!("{} idle", fixture()), "cwd": folder}),
+    );
+    surface_session(&link, workspace, source);
+    call(
+        &link,
+        "client.action",
+        json!({"action":"new_tab","workspace_id":workspace,"surface_id":source}),
+    );
+    let opened = view(&link, workspace);
+    let tab = &opened["tabs"][1];
+    let surface = tab["panes"][0]["surface"]["surface_id"].as_u64().unwrap();
+    let session = surface_session(&link, workspace, surface);
+    let row = call(&link, "session.inspect", json!({"session":session}));
+    let actual = std::path::Path::new(row["cwd"].as_str().unwrap());
+    assert_eq!(
+        actual.canonicalize().unwrap(),
+        folder.canonicalize().unwrap()
+    );
+}
+
+#[test]
 fn client_key_splits_once_for_a_second_client_without_a_window() {
     let home = configured_home();
     set_shortcuts(

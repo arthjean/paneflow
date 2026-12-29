@@ -3,6 +3,28 @@ use std::time::Duration;
 
 pub const CONFINE_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub fn reported_folder(cwd: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(mount) = cwd.strip_prefix("/mnt/") {
+        let (drive, rest) = mount.split_once('/').unwrap_or((mount, ""));
+        if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() {
+            return Some(format!("{drive}:\\{}", rest.replace('/', "\\")).into());
+        }
+    }
+    let path = Path::new(cwd);
+    path.is_absolute().then(|| path.to_path_buf())
+}
+
+pub fn process_folder(foreground: Option<u32>, child: u32) -> Option<PathBuf> {
+    foreground
+        .filter(|pid| *pid != child)
+        .into_iter()
+        .chain([child])
+        .filter(|pid| *pid != 0)
+        .filter_map(paneflow_host::owner_facts::cwd)
+        .find_map(|cwd| reported_folder(&cwd))
+}
+
 pub fn implicit_launch_cwd() -> PathBuf {
     resolve_implicit_launch_cwd(std::env::current_dir().ok(), dirs::home_dir())
 }
@@ -148,6 +170,18 @@ mod tests {
         let mut path = platform_root();
         path.push(name);
         path
+    }
+
+    #[test]
+    fn a_tab_can_read_the_child_directory_without_a_shell_report() {
+        let here = std::env::current_dir().unwrap();
+        let inherited = process_folder(None, std::process::id()).unwrap();
+        assert_eq!(
+            inherited.canonicalize().unwrap(),
+            here.canonicalize().unwrap()
+        );
+        assert_eq!(reported_folder(""), None);
+        assert_eq!(reported_folder("relative"), None);
     }
 
     #[test]

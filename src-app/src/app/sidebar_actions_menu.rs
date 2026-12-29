@@ -1,5 +1,4 @@
-use crate::ui_primitives::TooltipDelayExt;
-use crate::ui_primitives::squircle_skin;
+use crate::ui_primitives::{AnimatedHoverExt, TooltipDelayExt, footer_control_fill, squircle_skin};
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -7,17 +6,19 @@ use gpui::{
 };
 
 use crate::PaneFlowApp;
+use crate::app::constants::SIDEBAR_HEADER_ICON_SIZE;
 use crate::app::self_update_flow::ManualUpdateCheck;
+use crate::app::sidebar::{NEW_SESSION_ICON, SIDEBAR_NEW_SESSION};
 use crate::settings::components::with_alpha;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{DISMISS_BUTTON_SIZE, ROW_RADIUS, dismiss_button};
 
 pub(crate) const SIDEBAR_FOOTER_HEIGHT: f32 = 36.;
-const SIDEBAR_FOOTER_PADDING_X: f32 = 9.;
+pub(super) const SIDEBAR_FOOTER_PADDING_X: f32 =
+    crate::app::sidebar::SIDEBAR_ROW_MARGIN_X - crate::ui_primitives::FOOTER_CONTROL_INSET;
+pub(super) const SIDEBAR_FOOTER_GAP: f32 = 6.;
 const SIDEBAR_FOOTER_PADDING_BOTTOM: f32 =
     crate::app::constants::PANEL_INSET + crate::app::constants::PANE_OUTER_GUTTER;
-pub(crate) const SIDEBAR_FOOTER_BUTTON_WIDTH: f32 = 36.;
-const SIDEBAR_SETTINGS_GLYPH_SIZE: f32 = 18.;
 
 impl PaneFlowApp {
     pub(crate) fn render_sidebar_update_banner(
@@ -108,13 +109,12 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn render_sidebar_settings_footer(
+    pub(crate) fn render_sidebar_footer(
         &self,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = crate::theme::active_palette();
-        let settings_open = self.settings_section.is_some();
         let focus = self.sidebar_filter_input.read(cx).focus_handle.clone();
         let has_query = !self.sidebar_filter_input.read(cx).value().is_empty();
         let focused = focus.is_focused(window);
@@ -171,36 +171,42 @@ impl PaneFlowApp {
         }));
         let resting_ink = crate::ui_primitives::lerp_color(ui.surface_color, ui.text_color, 0.5)
             .opacity(ui.text_color.a);
-        let settings_row = div()
-            .id("sidebar-settings-trigger")
-            .debug_selector(|| "sidebar-settings-trigger".into())
-            .group("sidebar-settings-trigger-group")
+        let tooltip = self.shortcut_for_action("new_session").map_or_else(
+            || SIDEBAR_NEW_SESSION.to_owned(),
+            |key| format!("{SIDEBAR_NEW_SESSION}  {key}"),
+        );
+        let new_session = div()
+            .id("sidebar-new-session")
+            .debug_selector(|| "sidebar-new-session".into())
+            .relative()
             .flex_none()
-            .w(px(SIDEBAR_FOOTER_BUTTON_WIDTH))
-            .h(px(SIDEBAR_FOOTER_HEIGHT))
+            .size(px(SIDEBAR_FOOTER_HEIGHT))
             .flex()
             .items_center()
             .justify_center()
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(SIDEBAR_NEW_SESSION)
             .cursor_default()
-            .delayed_tooltip(crate::ui_primitives::text_tooltip("Settings"))
+            .delayed_tooltip(crate::ui_primitives::text_tooltip(tooltip))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_settings_window(window, cx);
+                cx.stop_propagation();
+                this.start_session(window, cx);
             }))
-            .child(
-                svg()
-                    .debug_selector(|| "sidebar-settings-glyph".into())
-                    .size(px(SIDEBAR_SETTINGS_GLYPH_SIZE))
-                    .flex_none()
-                    .path("icons/settings.svg")
-                    .text_color(if settings_open {
-                        ui.text_color
-                    } else {
-                        resting_ink
-                    })
-                    .group_hover("sidebar-settings-trigger-group", move |style| {
-                        style.text_color(ui.text_color)
-                    }),
-            );
+            .animated_hover_element(move |button, hover| {
+                button.extend([
+                    footer_control_fill(false, hover),
+                    svg()
+                        .path(NEW_SESSION_ICON)
+                        .size(px(SIDEBAR_HEADER_ICON_SIZE))
+                        .text_color(crate::ui_primitives::lerp_color(
+                            resting_ink,
+                            ui.text_color,
+                            hover,
+                        ))
+                        .into_any_element(),
+                ]);
+            });
 
         let usage = self.sidebar_usage_view();
         let capsule = usage
@@ -215,21 +221,27 @@ impl PaneFlowApp {
                 .flex_col()
                 .items_center()
                 .children(capsule)
-                .child(settings_row)
+                .child(new_session)
                 .into_any_element()
         } else {
+            let controls = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(SIDEBAR_FOOTER_GAP))
+                .children(capsule)
+                .child(new_session);
             div()
                 .id("sidebar-footer-row")
-                .h(px(SIDEBAR_FOOTER_HEIGHT + SIDEBAR_FOOTER_PADDING_BOTTOM))
                 .pb(px(SIDEBAR_FOOTER_PADDING_BOTTOM))
                 .px(px(SIDEBAR_FOOTER_PADDING_X))
                 .flex()
-                .flex_row()
+                .flex_wrap()
+                .justify_end()
                 .items_center()
-                .gap(px(6.))
-                .child(filter)
-                .children(capsule)
-                .child(settings_row)
+                .gap(px(SIDEBAR_FOOTER_GAP))
+                .child(filter.min_w(px(88.)))
+                .child(controls)
                 .into_any_element()
         };
 

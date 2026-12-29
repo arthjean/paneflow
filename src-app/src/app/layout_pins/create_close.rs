@@ -177,6 +177,107 @@ fn pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it(cx: &mut TestA
 }
 
 #[gpui::test]
+fn pin_new_tab_follows_the_selected_terminal_after_cd(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_new_tab_follows_the_selected_terminal_after_cd) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let a = rig.terminal("a");
+    rig.act(|app, window, cx| {
+        a.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(first.display().to_string());
+            view.terminal.pane_facts.foreground = Some(
+                serde_json::from_value(json!({
+                    "pid": 42, "name": "shell", "cwd": second
+                }))
+                .unwrap(),
+            );
+        });
+        app.handle_new_tab(&NewTab, window, cx);
+    });
+    let b = rig.terminal("b");
+    rig.act(|app, window, cx| {
+        assert!(b.read(cx).launched_under(&first));
+        b.update(cx, |view, _| {
+            view.terminal.pane_facts.foreground = Some(
+                serde_json::from_value(json!({
+                    "pid": 43, "name": "shell", "cwd": second
+                }))
+                .unwrap(),
+            );
+        });
+        app.open_shell_tab(0, window, cx);
+    });
+    let c = rig.terminal("c");
+    rig.act(|app, window, cx| {
+        assert!(c.read(cx).launched_under(&second));
+        app.focus_workspace_tab(0, 0, window, cx);
+        app.handle_new_tab(&NewTab, window, cx);
+    });
+    let d = rig.terminal("d");
+    rig.act(|_, _, cx| assert!(d.read(cx).launched_under(&first)));
+}
+
+#[gpui::test]
+fn pin_new_tab_uses_the_target_workspaces_selected_pane(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_new_tab_uses_the_target_workspaces_selected_pane) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    let alpha = rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    let a = rig.terminal("a");
+    let b = rig.terminal("b");
+    let left = tempfile::tempdir().unwrap();
+    let right = tempfile::tempdir().unwrap();
+    rig.act(|_, _, cx| {
+        a.update(cx, |view, _| {
+            view.terminal.current_cwd = Some(left.path().display().to_string())
+        });
+        b.update(cx, |view, _| {
+            view.terminal.current_cwd = Some(right.path().display().to_string())
+        });
+    });
+    rig.workspace("beta");
+    rig.focus("c");
+    rig.act(|app, window, cx| app.open_shell_tab(alpha, window, cx));
+    let opened = rig.terminal("d");
+    rig.act(|_, _, cx| assert!(opened.read(cx).launched_under(right.path())));
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn pin_new_tab_maps_a_mounted_drive_to_the_local_shell(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_new_tab_maps_a_mounted_drive_to_the_local_shell) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let a = rig.terminal("a");
+    rig.act(|app, window, cx| {
+        a.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some("/mnt/d/code/app".into())
+        });
+        app.open_shell_tab(0, window, cx);
+    });
+    let b = rig.terminal("b");
+    rig.act(|_, _, cx| {
+        assert_eq!(
+            b.read(cx).launch_folder(),
+            Some(std::path::Path::new(r"d:\code\app"))
+        )
+    });
+}
+
+#[gpui::test]
 fn pin_a_new_tab_appends_and_is_shown(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_a_new_tab_appends_and_is_shown) {
         return;

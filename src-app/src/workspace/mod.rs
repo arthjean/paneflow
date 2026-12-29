@@ -33,11 +33,18 @@ pub fn next_workspace_id_in(space: Option<&paneflow_config::schema::SpaceId>) ->
     id
 }
 
+#[derive(Default)]
+pub(crate) struct SessionFolder {
+    pub path: std::path::PathBuf,
+    pub checkout: Option<(String, String)>,
+}
+
 pub struct Workspace {
     pub id: u64,
     pub durable_id: paneflow_config::schema::WorkspaceId,
     pub title: String,
     pub cwd: String,
+    pub(crate) session_folder: Option<SessionFolder>,
     tabs: Vec<Tab>,
     active_tab_idx: usize,
     pub git_stats: GitDiffStats,
@@ -107,7 +114,28 @@ pub(crate) fn workspace_space(id: u64) -> Option<paneflow_config::schema::SpaceI
 }
 
 impl Workspace {
-    #[cfg(test)]
+    pub(crate) fn has_session_name(&self) -> bool {
+        self.title
+            .strip_prefix("Session ")
+            .is_some_and(|number| number.parse::<usize>().is_ok())
+    }
+
+    pub(crate) fn session_checkout(&self) -> Option<&(String, String)> {
+        if !self.cwd.is_empty() {
+            return None;
+        }
+        self.session_folder.as_ref()?.checkout.as_ref()
+    }
+
+    pub(crate) fn sidebar_title(&self) -> &str {
+        if self.has_session_name()
+            && let Some((name, _)) = self.session_checkout()
+        {
+            return name;
+        }
+        &self.title
+    }
+
     fn build(id: u64, title: String, cwd: String, root: LayoutTree) -> Self {
         Self::build_with_tab(id, title, cwd, Tab::new(String::new(), Some(root)))
     }
@@ -135,6 +163,7 @@ impl Workspace {
             durable_id,
             title,
             cwd,
+            session_folder: None,
             tabs: vec![tab],
             active_tab_idx: 0,
             git_stats: GitDiffStats::default(),
@@ -172,7 +201,6 @@ impl Workspace {
         Self::build_with_tab(id, title.into(), cwd.display().to_string(), Tab::empty())
     }
 
-    #[cfg(test)]
     pub fn with_layout_and_id(
         id: u64,
         title: impl Into<String>,

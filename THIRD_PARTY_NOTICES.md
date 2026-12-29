@@ -64,7 +64,9 @@ SOFTWARE.
 ## Lucide (interface icons)
 
 The interface glyphs under `src-app/assets/icons/` are Lucide icons
-(https://lucide.dev), taken from `lucide-static` 1.90.0. Their child elements
+(https://lucide.dev). The file `new-session.svg` uses the outline of the
+Copy Plus glyph (U+E3FD) from the Lucide font. The other Lucide icons
+come from `lucide-static` 1.90.0. Their child elements
 are unchanged; only the wrapping `<svg>` element was normalized to the shape
 the GPUI asset loader expects. Each file keeps the name the code refers to it
 by, so a file name can differ from the Lucide icon it holds. They are every

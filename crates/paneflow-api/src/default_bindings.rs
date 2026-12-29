@@ -516,6 +516,7 @@ pub const OTHER_PLATFORM_DEFAULTS: &[DefaultBinding] = &[
 pub fn context_for(action: &str) -> Option<Option<&'static str>> {
     match action {
         "stop_session"
+        | "new_session"
         | "new_space"
         | "new_floating_pane"
         | "move_workspace_to_space"

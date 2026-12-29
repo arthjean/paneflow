@@ -14,8 +14,8 @@ use crate::settings::private_text::is_private;
 
 pub(crate) const FILTER_MIN_WIDTH: f32 = 120.;
 pub(crate) const CAPSULE_FULL_WIDTH: f32 = 75.;
-const FOOTER_SETTINGS_WIDTH: f32 = crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_BUTTON_WIDTH;
-const FOOTER_GAP: f32 = 6.;
+const FOOTER_BUTTON_WIDTH: f32 = crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_HEIGHT;
+const FOOTER_GAP: f32 = crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_GAP;
 const BUBBLE_LIST_MAX_HEIGHT: f32 = 420.;
 const BUBBLE_LIST_MIN_HEIGHT: f32 = 120.;
 const BUBBLE_VIEWPORT_RESERVE: f32 = 200.;
@@ -626,7 +626,7 @@ pub(crate) fn display_dir(dir: &Path, home: Option<&Path>) -> String {
 }
 
 pub(crate) fn capsule_shows_percent(footer_width: f32) -> bool {
-    footer_width - FOOTER_SETTINGS_WIDTH - 2. * FOOTER_GAP - CAPSULE_FULL_WIDTH >= FILTER_MIN_WIDTH
+    footer_width - FOOTER_BUTTON_WIDTH - 2. * FOOTER_GAP - CAPSULE_FULL_WIDTH >= FILTER_MIN_WIDTH
 }
 
 pub(crate) fn bubble_list_max_height(viewport_height: f32) -> f32 {
@@ -1466,10 +1466,10 @@ mod tests {
     #[test]
     fn test_the_filter_keeps_its_minimum_width_beside_the_full_capsule() {
         assert!(capsule_shows_percent(
-            FILTER_MIN_WIDTH + 2. * FOOTER_GAP + FOOTER_SETTINGS_WIDTH + CAPSULE_FULL_WIDTH
+            FILTER_MIN_WIDTH + 2. * FOOTER_GAP + FOOTER_BUTTON_WIDTH + CAPSULE_FULL_WIDTH
         ));
         assert!(!capsule_shows_percent(
-            FILTER_MIN_WIDTH + 2. * FOOTER_GAP + FOOTER_SETTINGS_WIDTH + CAPSULE_FULL_WIDTH - 1.
+            FILTER_MIN_WIDTH + 2. * FOOTER_GAP + FOOTER_BUTTON_WIDTH + CAPSULE_FULL_WIDTH - 1.
         ));
     }
 

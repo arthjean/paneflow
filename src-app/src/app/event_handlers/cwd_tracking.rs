@@ -77,6 +77,63 @@ pub(crate) fn probe_cwd_git(pane_cwd: &str, workspace: &WorkspaceCheckout) -> Cw
 }
 
 impl PaneFlowApp {
+    pub(crate) fn sync_session_folders(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        for idx in 0..self.workspaces.len() {
+            let ws = &self.workspaces[idx];
+            if !ws.cwd.is_empty() {
+                continue;
+            }
+            let Some(path) = self.inherited_tab_cwd(idx, cx) else {
+                self.workspaces[idx].session_folder = None;
+                continue;
+            };
+            let same = ws
+                .session_folder
+                .as_ref()
+                .is_some_and(|folder| folder.path == path);
+            if same && !refresh {
+                continue;
+            }
+            let id = ws.id;
+            if !same {
+                self.workspaces[idx].session_folder = Some(crate::workspace::SessionFolder {
+                    path: path.clone(),
+                    checkout: None,
+                });
+            }
+            cx.spawn(async move |this, cx| {
+                let source = path.clone();
+                let checkout = smol::unblock(move || {
+                    let cwd = source.to_str()?;
+                    let location = crate::workspace::GitLocation::probe(cwd);
+                    location.git_dir?;
+                    let name = location
+                        .worktree_root
+                        .file_name()?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (branch, _) = crate::workspace::detect_branch(cwd);
+                    Some((name, branch))
+                })
+                .await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(folder) = app
+                        .workspaces
+                        .iter_mut()
+                        .find(|ws| ws.id == id && ws.cwd.is_empty())
+                        .and_then(|ws| ws.session_folder.as_mut())
+                        && folder.path == path
+                        && folder.checkout != checkout
+                    {
+                        folder.checkout = checkout;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(in crate::app) fn handle_cwd_change(
         &mut self,
         terminal: &Entity<TerminalView>,
@@ -100,6 +157,9 @@ impl PaneFlowApp {
         };
 
         let ws = &self.workspaces[ws_idx];
+        if ws.cwd.is_empty() {
+            return;
+        }
         let ws_id = ws.id;
         let tab_id = ws.tabs()[tab_idx].id;
         let workspace = WorkspaceCheckout {
@@ -198,6 +258,9 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn spawn_initial_git_stats(ws_id: u64, cwd: String, cx: &mut Context<Self>) {
+        if cwd.is_empty() {
+            return;
+        }
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let cwd_for_apply = cwd.clone();

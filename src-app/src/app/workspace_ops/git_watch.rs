@@ -173,6 +173,9 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> Vec<String> {
         self.enforce_worktree_limit(cx);
+        if crate::agents::notifications::window_active() {
+            self.sync_session_folders(true, cx);
+        }
         self.due_git_poll_cwds(now)
     }
 

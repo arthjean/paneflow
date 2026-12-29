@@ -118,6 +118,10 @@ impl PaneFlowApp {
         let Some(ws) = self.active_workspace() else {
             return;
         };
+        if ws.cwd.is_empty() {
+            self.show_toast("Set a workspace folder to browse files", cx);
+            return;
+        }
         let root = PathBuf::from(&ws.cwd);
         let persisted = ws.files_expanded.clone();
         self.files_sidebar_workspace = Some(ws.id);
@@ -202,7 +206,7 @@ impl PaneFlowApp {
         self.sync_diff_dock_session(cx);
         let wanted = self
             .active_workspace()
-            .is_some_and(|ws| ws.active_tab().files_sidebar_open);
+            .is_some_and(|ws| !ws.cwd.is_empty() && ws.active_tab().files_sidebar_open);
         if wanted != self.files_sidebar_open {
             if wanted {
                 self.toggle_files_sidebar(cx);

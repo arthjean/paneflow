@@ -167,6 +167,19 @@ impl PaneFlowApp {
             .child(welcome_section_header("Get started", ui))
             .child(
                 welcome_row(
+                    "welcome-new-session",
+                    crate::app::sidebar::NEW_SESSION_ICON,
+                    "New session",
+                    self.shortcut_for_action("new_session").map(str::to_string),
+                    ui,
+                )
+                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.start_session(window, cx);
+                    cx.stop_propagation();
+                })),
+            )
+            .child(
+                welcome_row(
                     "welcome-open-folder",
                     "icons/folder-open.svg",
                     "Open folder…",

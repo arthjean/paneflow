@@ -1662,6 +1662,18 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         item("Close Workspace", Some(local_closer))
     );
     select(cx, 1);
+    let new_tab = cx.debug_bounds("sidebar-new-tab").expect("the tab button");
+    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
+    pump(cx, "a second tab on West", &|_, _| {
+        remote(1, "workspace.view", json!({"workspace_id": workspace[1]}))["tabs"]
+            .as_array()
+            .is_some_and(|tabs| tabs.len() == 2)
+    });
+    assert_eq!(
+        cx.update(|_, cx| app.read(cx).workspaces[0].tabs().len()),
+        1,
+        "the tab button leaves the local workspace alone"
+    );
     press(cx, &[closers[1]]);
     pump(cx, "West closing its workspace", &|app, _| {
         !app.remote_hosts.active()

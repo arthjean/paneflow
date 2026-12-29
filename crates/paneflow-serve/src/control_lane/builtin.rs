@@ -103,6 +103,38 @@ fn destination(name: &str) -> Option<Action> {
     })
 }
 
+fn tab_folder(worker: &Worker, state: &State, surface: SurfaceId) -> Option<std::path::PathBuf> {
+    use paneflow_launch::cwd::{process_folder, reported_folder};
+
+    let source = state.surface(surface)?;
+    if !source.definition.is_terminal() || source.definition.host.is_some() {
+        return None;
+    }
+    let session = source
+        .session()
+        .and_then(|session| worker.core.host().inspect(session).ok());
+    let Some(session) = session else {
+        return source.definition.cwd.as_deref().and_then(reported_folder);
+    };
+    let manifest = session.manifest;
+    if manifest.launch.host.is_some() {
+        return None;
+    }
+    let foreground = manifest.facts.foreground.as_ref();
+    manifest
+        .current_cwd
+        .as_deref()
+        .and_then(reported_folder)
+        .or_else(|| {
+            if !session.live {
+                return None;
+            }
+            process_folder(foreground.map(|p| p.pid), manifest.process.as_ref()?.pid)
+        })
+        .or_else(|| foreground?.cwd.as_deref().and_then(reported_folder))
+        .or_else(|| reported_folder(&manifest.cwd))
+}
+
 pub(super) fn dispatch(
     worker: &Arc<Worker>,
     principal: &Principal,
@@ -166,7 +198,11 @@ pub(super) fn dispatch(
                             surfaces: vec![NewSurface {
                                 id: SurfaceId(PLACEHOLDER_FLOOR + 2),
                                 definition: crate::structural::terminal_definition(
-                                    None, None, None, None, None,
+                                    tab_folder(worker, &state, SurfaceId(surface)).as_deref(),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
                                 ),
                             }],
                         })),
@@ -287,6 +323,7 @@ mod tests {
             .map(|row| row.action_name)
             .chain([
                 "stop_session",
+                "new_session",
                 "new_space",
                 "move_workspace_to_space",
                 "fork_conversation",

@@ -19,7 +19,7 @@ use crate::{
     SplitHorizontally, SplitVertically, StopSession, TerminalCopy, TerminalPaste,
     TerminalSelectAll, ToggleFloatingPane, ToggleSearch, ToggleZoom, UndoClosePane,
 };
-use crate::{MoveWorkspaceToSpace, NewSpace, NextSpace, PreviousSpace};
+use crate::{MoveWorkspaceToSpace, NewSession, NewSpace, NextSpace, PreviousSpace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ShortcutGroup {
@@ -98,9 +98,15 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
+        name: "new_session",
+        factory: || Box::new(NewSession),
+        description: "New session",
+        group: ShortcutGroup::Workspaces,
+    },
+    ActionMeta {
         name: "new_workspace",
         factory: || Box::new(NewWorkspace),
-        description: "New workspace",
+        description: "Open folder",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {

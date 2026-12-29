@@ -48,7 +48,7 @@ pub(crate) struct UsagePanel {
 }
 
 impl UsagePanel {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(crate) fn set_snapshot_for_test(
         &mut self,
         inventory: Vec<InventoryEntry>,

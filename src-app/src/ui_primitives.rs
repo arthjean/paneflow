@@ -547,6 +547,24 @@ pub(crate) const TITLE: Pixels = px(14.);
 pub(crate) const ROW_RADIUS: Pixels = px(14.);
 
 pub(crate) const ICON_BUTTON_RADIUS: Pixels = px(5.);
+
+pub(crate) const FOOTER_CONTROL_RADIUS: Pixels = px(8.);
+pub(crate) const FOOTER_CONTROL_INSET: f32 = 4.;
+
+pub(crate) fn footer_control_fill(active: bool, hover: f32) -> AnyElement {
+    let fill = if active {
+        crate::app::constants::sidebar_tab_active_background()
+    } else {
+        crate::app::constants::icon_button_background().opacity(hover)
+    };
+    div()
+        .absolute()
+        .inset(px(FOOTER_CONTROL_INSET))
+        .child(interface_style::with_rounded_shape(|| {
+            squircle::squircle_fill(FOOTER_CONTROL_RADIUS, fill)
+        }))
+        .into_any_element()
+}
 pub(crate) const ICON_BUTTON_FILL_OPACITY: f32 = 0.04;
 
 pub(crate) fn icon_button_radius(short_side: Pixels) -> Pixels {
@@ -984,7 +1002,10 @@ impl FilterFieldStyle {
             glyph_size: glyph.size(),
             height: px(36.),
             padding: px(10.),
-            text_size: px(15.),
+            text_size: match glyph {
+                FilterFieldGlyph::Filter => px(13.),
+                FilterFieldGlyph::Search => px(15.),
+            },
         }
     }
 
@@ -1003,7 +1024,7 @@ impl FilterFieldStyle {
 impl FilterFieldGlyph {
     fn size(self) -> Pixels {
         match self {
-            Self::Filter => px(20.),
+            Self::Filter => px(16.),
             Self::Search => px(17.),
         }
     }
@@ -1048,6 +1069,17 @@ pub(crate) fn filter_field(
         .gap(px(8.));
     let filled = focused || has_query;
     let shaped = match style.shape {
+        FilterFieldShape::Capsule if style.glyph == FilterFieldGlyph::Filter => {
+            base.relative().child(
+                div()
+                    .id("footer-filter-fill")
+                    .absolute()
+                    .inset_0()
+                    .animated_toggle(input_visible, move |field, hover| {
+                        field.extend([footer_control_fill(filled, hover)]);
+                    }),
+            )
+        }
         FilterFieldShape::Capsule if interface_style::classic() => base
             .rounded(interface_style::CLASSIC_CONTROL)
             .when(filled, |field| field.bg(active_bg))

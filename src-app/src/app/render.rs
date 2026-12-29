@@ -188,6 +188,9 @@ impl PaneFlowApp {
 
     fn menu_bar_actions(content: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         content
+            .on_action(cx.listener(|this: &mut Self, _: &NewSession, window, cx| {
+                this.start_session(window, cx);
+            }))
             .on_action(cx.listener(Self::handle_new_workspace))
             .on_action(cx.listener(Self::handle_close_workspace))
             .on_action(cx.listener(Self::handle_next_workspace))
@@ -235,6 +238,7 @@ impl Render for PaneFlowApp {
         self.settle_key_modes(cx);
         self.status_alerts.badge.follow(window);
         self.sync_taskbar_badge(cx);
+        self.sync_session_folders(false, cx);
         let sidebar_view = self.sidebar_view(cx);
         self.watch_worker_boot(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
@@ -444,6 +448,15 @@ impl Render for PaneFlowApp {
                         })
                         .child(page),
                 );
+            if self.primary_sidebar_visible() {
+                content = content.child(self.render_sidebar_title_actions(
+                    ui,
+                    width,
+                    leading_controls_h,
+                    1.,
+                    cx,
+                ));
+            }
             if self.quit_dialog.is_some() {
                 content = content.child(self.render_quit_dialog(window, cx));
             }
@@ -742,7 +755,8 @@ impl Render for PaneFlowApp {
         let ws_name = if self.settings_section.is_some() || rounded_panes_up {
             None
         } else {
-            self.active_workspace().map(|ws| ws.title.clone())
+            self.active_workspace()
+                .map(|ws| ws.sidebar_title().to_owned())
         };
         let update_pill = self.update_pill();
         let diff_dock_toggle = self
@@ -1129,21 +1143,13 @@ impl Render for PaneFlowApp {
         }
 
         if primary_sidebar_mounted && !settings_open {
-            app_content = app_content.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(primary_sidebar_width))
-                    .h(leading_controls_h)
-                    .pr(px(crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .opacity(primary_sidebar_opacity)
-                    .child(self.render_sidebar_title_actions(ui, cx)),
-            );
+            app_content = app_content.child(self.render_sidebar_title_actions(
+                ui,
+                primary_sidebar_width,
+                leading_controls_h,
+                primary_sidebar_opacity,
+                cx,
+            ));
         }
 
         if primary_sidebar_resize_dragging {

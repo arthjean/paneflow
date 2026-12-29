@@ -17,7 +17,11 @@ pub(super) fn surface_definition(surface: &PaneSurface, cx: &App) -> SurfaceDefi
             SurfaceDefinition {
                 surface_type: Some("terminal".to_string()),
                 custom_name: terminal.custom_name.clone(),
-                cwd: terminal.current_cwd.clone(),
+                cwd: terminal.current_cwd.clone().or_else(|| {
+                    view.read(cx)
+                        .launch_folder()
+                        .map(|path| path.display().to_string())
+                }),
                 font_size: terminal.font_size_override,
                 session: Some(terminal.session_id.clone()),
                 agent: terminal.detected_agent.map(|agent| agent.tag().to_string()),

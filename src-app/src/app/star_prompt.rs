@@ -153,7 +153,7 @@ impl PaneFlowApp {
             .id("sidebar-star-field")
             .debug_selector(|| "sidebar-star-field".into())
             .relative()
-            .mx(px(8.))
+            .mx(px(crate::app::sidebar::SIDEBAR_ROW_MARGIN_X))
             .mb(px(4.))
             .h(px(36.))
             .pr(px(6.))

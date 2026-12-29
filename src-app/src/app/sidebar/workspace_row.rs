@@ -14,23 +14,19 @@ impl PaneFlowApp {
     ) -> impl IntoElement {
         let ws = &self.workspaces[i];
 
-        let title = ws.title.clone();
+        let title = ws.sidebar_title().to_owned();
 
         let idx = i;
         let ws_id = ws.id;
-        let ws_title: SharedString = ws.title.clone().into();
+        let ws_title: SharedString = title.clone().into();
         let group_name = SharedString::from(format!("ws-row-{ws_id}"));
         let has_tabs = !ws.is_empty_shell();
         let is_expanded = ws.sidebar_open();
         let pick = SidebarPick::Workspace(ws_id);
         let shape = self.sidebar_pick_shape(pick);
         let picked = shape.picked;
-        let row_name: SharedString = format!(
-            "{}{}",
-            ws.title,
-            if picked >= 0.5 { ", selected" } else { "" }
-        )
-        .into();
+        let row_name: SharedString =
+            format!("{}{}", title, if picked >= 0.5 { ", selected" } else { "" }).into();
 
         let title_tooltip =
             (title.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS).then(|| ws_title.clone());
@@ -256,7 +252,10 @@ impl PaneFlowApp {
         if !self.cached_config.sidebar_show.branch_enabled() {
             return None;
         }
-        let (label, _) = workspace_checkout(ws)?;
+        let label = match ws.session_checkout() {
+            Some((_, branch)) => branch.clone(),
+            None => workspace_checkout(ws)?.0,
+        };
         if label.is_empty() {
             return None;
         }

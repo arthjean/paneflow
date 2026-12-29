@@ -12,6 +12,7 @@ use super::model::{
 };
 use crate::PaneFlowApp;
 use crate::agent_launcher::TerminalAgent;
+use crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_HEIGHT;
 
 use crate::settings::components::{MENU_RADIUS, menu_padding, menu_surface_filled, with_alpha};
 use crate::settings::kit::{self, Ink, MeterTone, Text};
@@ -20,12 +21,13 @@ use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::TooltipDelayExt;
 use crate::ui_primitives::ring::ring;
 use crate::ui_primitives::squircle::squircle_border;
-use crate::ui_primitives::{squircle_skin, text_tooltip};
+use crate::ui_primitives::{
+    AnimatedHoverExt, FOOTER_CONTROL_INSET, FOOTER_CONTROL_RADIUS, footer_control_fill,
+    text_tooltip,
+};
 
 const BUBBLE_WIDTH: f32 = 284.;
 const BUBBLE_BOTTOM: f32 = 52.;
-const CAPSULE_HEIGHT: f32 = 36.;
-const CAPSULE_RADIUS: f32 = 12.;
 const CONTENT_INSET: f32 = 10.;
 const HEADER_TOP: f32 = 8.;
 const HEADER_BOTTOM: f32 = 2.;
@@ -52,7 +54,8 @@ impl PaneFlowApp {
         let ui = crate::theme::active_palette();
         let open = self.usage.bubble_open;
         let focused = self.usage.capsule_focus.is_focused(window);
-        let footer_width = self.sidebar_width() - 2. * crate::app::sidebar::SIDEBAR_ROW_MARGIN_X;
+        let footer_width =
+            self.sidebar_width() - 2. * crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_PADDING_X;
         let (value, level, percent) = match &view.capsule {
             CapsuleView::Binding {
                 fraction,
@@ -64,62 +67,71 @@ impl PaneFlowApp {
         };
         let percent = percent.filter(|_| capsule_shows_percent(footer_width));
         let ring_only = percent.is_none();
-        squircle_skin(
-            div()
-                .id("sidebar-usage-capsule")
-                .flex_none()
-                .h(px(CAPSULE_HEIGHT))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(7.))
-                .when(ring_only, |capsule| {
-                    capsule.w(px(CAPSULE_HEIGHT)).justify_center()
-                })
-                .when(!ring_only, |capsule| capsule.pl(px(9.)).pr(px(11.))),
-            "sidebar-usage-capsule-group",
-            px(CAPSULE_RADIUS),
-            open.then(crate::app::constants::sidebar_tab_active_background),
-            (!open).then(crate::app::constants::sidebar_tab_hover_background),
-        )
-        .track_focus(&self.usage.capsule_focus)
-        .role(Role::Button)
-        .aria_label(view.capsule.accessible_name())
-        .aria_expanded(open)
-        .delayed_tooltip(text_tooltip(view.capsule.tooltip()))
-        .cursor_default()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            if open {
-                this.close_usage_bubble(window, cx);
-            } else {
-                this.open_usage_bubble(window, cx);
-            }
-        }))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-            if event.keystroke.key == "tab" && event.keystroke.modifiers.shift {
-                let focus = this.sidebar_filter_input.read(cx).focus_handle.clone();
-                window.focus(&focus, cx);
+        div()
+            .id("sidebar-usage-capsule")
+            .debug_selector(|| "sidebar-usage-capsule".into())
+            .relative()
+            .flex_none()
+            .h(px(SIDEBAR_FOOTER_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(7.))
+            .when(ring_only, |capsule| {
+                capsule.w(px(SIDEBAR_FOOTER_HEIGHT)).justify_center()
+            })
+            .when(!ring_only, |capsule| capsule.px(px(11.)))
+            .track_focus(&self.usage.capsule_focus)
+            .role(Role::Button)
+            .aria_label(view.capsule.accessible_name())
+            .aria_expanded(open)
+            .delayed_tooltip(text_tooltip(view.capsule.tooltip()))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-            }
-        }))
-        .child(ring(value, level, ui))
-        .when(focused, |capsule| {
-            capsule.child(focus_ring(px(CAPSULE_RADIUS), ui))
-        })
-        .when_some(percent, |capsule, percent| {
-            capsule.child(
+                if open {
+                    this.close_usage_bubble(window, cx);
+                } else {
+                    this.open_usage_bubble(window, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" && event.keystroke.modifiers.shift {
+                    let focus = this.sidebar_filter_input.read(cx).focus_handle.clone();
+                    window.focus(&focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
                 div()
-                    .font_family("Geist")
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .font_features(tabular_numerals())
-                    .text_color(ui.text_color)
-                    .child(percent),
+                    .id("footer-usage-fill")
+                    .absolute()
+                    .inset_0()
+                    .animated_hover_element(move |button, hover| {
+                        button.extend([footer_control_fill(open, hover)]);
+                    }),
             )
-        })
-        .into_any_element()
+            .child(ring(value, level, ui))
+            .when(focused, |capsule| {
+                capsule.child(div().absolute().inset(px(FOOTER_CONTROL_INSET)).child(
+                    crate::ui_primitives::interface_style::with_rounded_shape(|| {
+                        focus_ring(FOOTER_CONTROL_RADIUS, ui)
+                    }),
+                ))
+            })
+            .when_some(percent, |capsule, percent| {
+                capsule.child(
+                    div()
+                        .font_family("Geist")
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_features(tabular_numerals())
+                        .text_color(ui.text_color)
+                        .child(percent),
+                )
+            })
+            .into_any_element()
     }
 
     pub(crate) fn render_usage_bubble(
@@ -242,7 +254,7 @@ impl PaneFlowApp {
         let margin = crate::app::sidebar::SIDEBAR_ROW_MARGIN_X;
         let bubble_left = (self.sidebar_width() - margin - BUBBLE_WIDTH).max(margin);
         let bubble_bottom = if crate::app::sidebar::sidebar_is_compact(self.sidebar_width()) {
-            BUBBLE_BOTTOM + CAPSULE_HEIGHT
+            BUBBLE_BOTTOM + SIDEBAR_FOOTER_HEIGHT
         } else {
             BUBBLE_BOTTOM
         };

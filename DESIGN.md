@@ -194,7 +194,7 @@ region table below gives the card geometry; 4.9 lists what Classic changes.
 | Pane grid | Binary split tree of pane cards, one per workspace tab | Comfortable density: gutter 8, divider hit area 7, minimum pane 80. Compact density (`comfortable_density: false`): no outer gutter, a 1 px `divider_color` divider whose 7 px hit area straddles both panes, minimum pane 80 | `src-app/src/layout/tree.rs`, `src-app/src/layout/render.rs` |
 | File tree | The full width of the dock's Files tab; inside a file tab, below its shared toolbar, to the right of the editor | Beside a file: width 256 by default, resized from 160 to 560 by its left edge (7 px hit area, 1 px visible rule, arrow keys step 16, Home and End jump to the bounds), never leaving less than 256 for the editor and staying at 160 when the dock cannot hold both; remembered in `window-state.json` as `files_tree_width` | `src-app/src/app/files_sidebar/mod.rs`, `src-app/src/app/files_sidebar/integration.rs` |
 | Diff dock | Side dock attached to a tab, holding the branch diff and editable file tabs | Width 540 default, 360 minimum, 1400 maximum, clamped to the room the panel has once the pane grid keeps a minimum pane (80) and its gutters, so it drops below 360 only when the panel cannot hold both with the sidebar at its minimum; no cap on file tabs | `src-app/src/app/diff_dock/model.rs` |
-| Footer | The Settings row, with the update banners stacked above it | Persistent primary navigation | `src-app/src/app/sidebar_actions_menu.rs` |
+| Footer | Filter, usage, and New session, with banners above | Persistent primary navigation | `src-app/src/app/sidebar_actions_menu.rs` |
 
 ### 3.2 Modes
 
@@ -203,7 +203,7 @@ Paneflow has one mode and one takeover surface.
 | Mode | Sidebar | Main panel | Entry |
 | --- | --- | --- | --- |
 | Agents | Workspaces: folder rows, tab rows with branch, diffstat, and agent icon stack | Pane grid | Default |
-| Settings | Back to the app, search field, three nav groups | One page at a time, centered column, 26 px heading | Footer row |
+| Settings | Back to the app, search field, three nav groups | One page at a time, centered column, 26 px heading | Main menu |
 
 Settings is not a window. It replaces the main panel and reuses the sidebar
 width for its navigation, so the shell never changes shape. The title bar
@@ -395,11 +395,11 @@ reporting no limits draws the bare track and never tints the capsule.
 | Primary sidebar workspace rows | 9 in Rounded, 8 in Classic | the fill and keyboard focus ring follow the Settings navigation corners | adjacent selections share a straight edge |
 | Primary sidebar tabs | Classic uses the 14 px design radius of **Star on GitHub** | Rounded uses capsules in Projects and Agents and 16 px corners in Activity | Hover, selection, and Glass follow the same contour |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
-| Primary sidebar Settings button | none | ghost | 36 px square, glyph 18 px for optical balance with the 20 px filter glyph, at 50 % `text_color` over `surface_color`, `text_color` on hover or while Settings is open |
+| Primary sidebar New session button | 8 | continuous corner approximation | The 36 px square target centers a 28 px square hover fill in both interface styles |
 | Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears at the right edge on heading hover. When the workspace has tabs, the fold chevron appears to its left in either fold state. Their slots keep the title in place. |
-| Primary sidebar filter | full | capsule | 36 px high, glyph 20 px |
-| Primary sidebar usage capsule | 12 | continuous corner approximation | 36 px high, the Settings button skin |
-| Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; 16 px, stroke 2.5 |
+| Primary sidebar filter | 8 | continuous corner approximation | 36 px target, 28 px fill, 16 px glyph |
+| Primary sidebar usage capsule | 8 | continuous corner approximation | 36 px target, 28 px fill, wider when it shows a percentage |
+| Usage ring | full | stroked circle, round caps | 14 px diameter, 2 px stroke, track in `text_color` at 0.13 |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
 | Sidebar row glyphs revealed on hover (tab close) | 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
 | Tab icon cards, shared row skin, secondary button, title bar update pill, sidebar update banner | 14 | squircle | tab icon card, 1 px `divider_color` |
@@ -446,12 +446,12 @@ call site never branches on the style to pick a radius.
 | Sidebar row | margin 8, padding 10 leading, 8 trailing, 6 vertical, minimum height 32, content gap 3, icon-to-title gap 6, title 13.33 px, line height 20, spacing 2 between tabs, workspace radius 9 in Rounded and 8 in Classic, tab shapes in 4.9 |
 | Session heading | 24 tall for the first workspace, 30 for the others, padding 8 leading, no fill; title 12 px medium in `text_muted_color` (`text_color` when selected), branch and diffstat after it; buttons 22 px with a 2 px gap |
 | Sidebar header actions | 9 px from the sidebar edge, as many 26 px slots as fit after the title bar's leading controls (at least 64 px), none in the compact layout. The main menu lists the ones that do not fit, or all of them while the sidebar is compact or hidden: Show Activity (which opens the sidebar in full), Command Palette, a Switch Space submenu and Customize Sidebar…, which opens its menu in place of the main one |
-| Compact sidebar | below 120 px wide: margin 6 and 8 above the first tile, so the 44 px minimum holds square tiles; tabs are 32 px icon tiles with the tab icon (or a 16 px terminal glyph) centered and the title in a tooltip, and a working tab pulses a `status_working_color` dot (1.4 s, 0.35 to 1); folding does not apply, so a folded workspace shows its tabs too, and an empty one a tile with its name; a 13 px divider stands between two workspaces only, a 1 px `divider_color` line inset 6 with the name in a tooltip, which a click or the arrow keys skip; the title row keeps only the main menu; no header actions, no Agents or activity rows, no filter, no banner; the empty state, a failed worker, a wait for the server (a 16 px `clock` glyph in `text_muted_color` with the step in its tooltip, not a control) and remote workspaces are tiles as well; the footer stacks the usage capsule and Settings, which stays where the full layout puts it |
+| Compact sidebar | below 120 px wide: margin 6 and 8 above the first tile, so the 44 px minimum holds square tiles; tabs are 32 px icon tiles with the tab icon (or a 16 px terminal glyph) centered and the title in a tooltip, and a working tab pulses a `status_working_color` dot (1.4 s, 0.35 to 1); folding does not apply, so a folded workspace shows its tabs too, and an empty one a tile with its name; a 13 px divider stands between two workspaces only, a 1 px `divider_color` line inset 6 with the name in a tooltip, which a click or the arrow keys skip; the title row keeps only the main menu; no header actions, no Agents or activity rows, no filter, no banner; the empty state, a failed worker, a wait for the server (a 16 px `clock` glyph in `text_muted_color` with the step in its tooltip, not a control) and remote workspaces are tiles as well; the footer stacks the usage capsule above New session |
 | Sidebar server notice | margin 8 with 4 below, the row padding and radius, 11 px text, gap 4. A failure fills with `danger_color` at 0.08 and offers `Retry`. A wait for the server appears only after 3 seconds, on the tab hover fill, with `Waiting for the server` in `text_color` over the current step in `text_muted_color` and no action; while the sidebar is hidden or Settings is open, the same words stand in a toast that stays until the wait ends and gives way to any other toast (`render_worker_notice`, `server_wait.rs`) |
 | Sidebar scrollbar | floating thumb 6 wide, radius 2, 4 px from the right edge and from both ends, at least 24 tall, `overlay_tint_color` at 0.25, shown only when the list overflows; the edge fades stay |
 | Sidebar tab icon | Up to six overlapping pane cards centered on the row, with a 24 by 20 px front card |
 | Sidebar action button | 22, gap 1; folder glyph 15 in a 20 px slot |
-| Sidebar footer | controls 36 tall with 9 px side padding and 6 px below, the panel inset plus the outer gutter, so they end on the bottom edge of the panes; gap 6, Settings 36 wide; filter glyph 20, Settings glyph 18; filter text 15 with line height 20 and horizontal padding 10; banners margin 6 with 2 below, update banner 30 tall with padding 8 leading and 3 trailing |
+| Sidebar footer | Controls are 36 px tall, with 4 px side padding, 6 px below, and 6 px gaps. The filter and New session hover fills line up with the edges of the GitHub banner, 8 px from each side. The filter uses 13 px text, 18 px line height, and 10 px horizontal padding. New session centers a 13.3 px glyph in a 36 px square. |
 | Settings row | padding 16 by 12, gap 16, a 32 px lead 12 before the text, control at most 240 wide (`kit::wide_row` uncaps it); section head 8 above its card, sections 32 apart, page text inset 17 |
 | Select trigger | padding 10 by 6, width 190 to 260 |
 | Menu | list padding 4, no item gap, item height 26, a 28 px search field above the rows of a menu with five items or more, a 9 px divider slot, width fitted to the widest row between 160 and 320 (selects 200 to 280), max height 560 (selects 400) |
@@ -522,9 +522,9 @@ The glyph box itself sits on whole device pixels (see the icon button fill).
 | 11 | Sidebar agent state glyphs (bell, error, pull request) and the thinking matrix |
 | 12 | Small icon button, select chevron, drag ghost, menu check mark |
 | 13 | Medium icon button, filter search, preset logo |
-| 14 | Title bar sidebar and diff dock toggles, editor logos, sidebar footer banners and gear |
+| 14 | Title bar sidebar and diff dock toggles, editor logos, sidebar footer banners and usage ring |
 | 15 | Toast error icon, sidebar folder, sidebar header glyphs |
-| 16 | Callout icon, diff dock tab icon, diff file header chevron, status icon and rename arrow, hunk separator icon, usage ring in the sidebar capsule |
+| 16 | Callout icon, diff dock tab icon, diff file header chevron, status icon and rename arrow, hunk separator icon, sidebar filter |
 | 18 | Empty-state glyph |
 
 File type icons come from `src-app/src/file_icons.rs`, which resolves a file
@@ -543,7 +543,7 @@ The usage ring (`ring` in
 plus a value arc with round caps, drawn from twelve o'clock clockwise with
 `PathBuilder::stroke`. A value of 0 shows the track alone, 1.0 closes the
 circle, and anything outside [0, 1] is clamped. It has no motion, so reduced motion
-changes nothing. It sits in the sidebar capsule at 16 px.
+changes nothing. It sits in the sidebar capsule at 14 px.
 
 ### 4.8 Motion
 
@@ -719,7 +719,7 @@ Classic overrides, each behind `interface_style::pick`, `classic()` or
 | Settings card | Radius 12 and no border, as on a surface | `settings/components.rs` |
 | New pane branch select | The 28 px trigger takes radius 8, the radius of the launcher rows stacked under it at the same width: `menu_item_radius` | `app/pane_palette.rs` |
 | Rail rows | Workspaces, tabs, agents, and Settings navigation use an 8 px radius in Classic | `app/constants.rs` |
-| Sidebar filter and Settings search | Radius 8 instead of the capsule, with no edge; a `text_color` fill at 0.05 while the input shows | `ui_primitives.rs` |
+| Settings search | Radius 8 with no edge and a `text_color` fill at 0.05 while the input shows | `ui_primitives.rs` |
 | Dialogs | Every `modal_card` resolves to radius 12 | `settings/components.rs` |
 
 The Classic toast was not observed in the reference app, so its layout is
@@ -854,10 +854,10 @@ Unpeel delegates its shape to SwiftUI's `RoundedRectangle` with `.continuous`:
 radius 9 for rows, 7 for footer buttons, and 6 for session action buttons.
 UIKit control points are not proof of exact SwiftUI rendering. Native macOS
 path extraction and a rendered comparison remain required before claiming
-visual parity. The footer deliberately uses larger controls than Unpeel: 36 px
-high with a 20 px filter glyph, an 18 px Settings glyph, a full-radius capsule
-filter, and radius 12 for Settings,
-following the supplied larger reference.
+visual parity. In both interface styles, the sidebar footer draws its hover
+and active fills 4 px inside each target. All three fills are 28 px high
+with continuous 8 px corners. The filter and the usage percentage can
+extend the fill horizontally to fit the content.
 The sidebar uses the same shared renderer as cards, menus, tooltips, Settings,
 pane surfaces, and the diff dock. Each component retains its own radius.
 
@@ -895,7 +895,7 @@ command palette button behind the Lucide `command`
 glyph (tooltip `Command palette` with its shortcut, lit while the palette is
 open), the hidden-space attention button when another space
 needs you, the space picker once a space is declared, the Customize sidebar menu
-behind a filter glyph, and new workspace behind a plus glyph. Every header
+behind a filter glyph, Open folder, and the New tab plus button. Every header
 button is 26 by 24 px at radius 5, the buttons touch, and each centers its
 13.33 px glyph (`SIDEBAR_HEADER_ICON_SIZE`, 20 device px at 150%). At rest a glyph is
 `text_muted_color` at 0.66 (`SIDEBAR_HEADER_ICON_OPACITY`), except the plus, at full
@@ -1209,7 +1209,7 @@ banner and fades out on exit. Its space stays reserved so the label stays
 centered. Both the link and the dismiss button use the default arrow cursor.
 Either action retires the invitation through `~/.paneflow/star-prompt.json`.
 Below the banners, a 36 px footer has a flexible
-fully rounded capsule filter on the left and a 36 px icon-only Settings button on the right. The
+filter on the left and a 36 px icon-only New session button on the right. The
 filter shows an outlined circle with three descending horizontal lines at rest
 and on hover. Only while the input is focused, it shows a solid circle with
 three horizontal cutouts, white in dark themes and black in light themes.
@@ -1221,14 +1221,14 @@ titles without changing their order or saved expansion state. Matching tabs
 highlight matching text in the match blue of 4.3 (`#5aa6ff`, light `#0550ae`) with semibold weight, as do
 workspace names and visible checkout labels. Matching ignores letter case.
 Matching tabs
-are revealed while filtering. Settings retains its 14 px gear and tooltip,
-with the active row tint when open and the hover tint otherwise.
+are revealed while filtering. New session opens a shell in the home folder
+and stays at the bottom of the compact sidebar.
 
 When at least one Claude Code or Codex account exists and
 `usage.plan_limits` and `sidebar_show.usage` are both on, a usage capsule sits
-between the filter and the Settings button (`src-app/src/app/usage/render.rs`).
-It is 36 px high at radius 12 with the Settings button's hover and open tints,
-and holds the 16 px ring of 4.7 and the most constraining percentage of the
+between the filter and the New session button (`src-app/src/app/usage/render.rs`).
+It shares the New session hover fill and uses the active row tint while open.
+It holds the 14 px ring of 4.7 and the most constraining percentage of the
 active space's accounts (the default accounts when the space declares none) in
 13 px Medium with tabular numerals, 7 px apart. `usage.sidebar_agents` narrows
 those accounts, and the bubble's, to the listed agents; with none left the
@@ -1683,8 +1683,8 @@ inside the editor's existing frame budget.
 Navigation uses the same Geist font and row scale as the workspace sidebar:
 14 px text with 20 px line height, 17 px icons, 32 px minimum row height,
 2 px row spacing, 8 px outer margins, and continuous corners at radius 9.
-The search field is the sidebar filter field (`filter_field`): a 36 px
-capsule with the 20 px filter-circle glyph, 15 px text, the active row tint
+Settings search uses a 36 px capsule (`filter_field`)
+with a 17 px search glyph, 15 px text, the active row tint
 while focused or nonempty, the hover tint otherwise, and the same 18 px
 trailing clear button. Its input stays visible at rest. The back button
 follows the navigation row sizing.
