@@ -612,6 +612,29 @@ impl RemoteStream for AnswerCutWire {
 }
 
 #[derive(Default)]
+pub(crate) struct OldServer {
+    answered: Mutex<usize>,
+}
+
+impl RemoteStream for OldServer {
+    fn recv(&self, buffer: &mut [u8], _: Duration) -> io::Result<usize> {
+        const ANSWER: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700}}\n";
+        let mut answered = self.answered.lock().unwrap();
+        let left = &ANSWER[*answered..];
+        let count = left.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&left[..count]);
+        *answered += count;
+        Ok(count)
+    }
+
+    fn send_all(&self, _: &[u8], _: Duration) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn break_off(&self) {}
+}
+
+#[derive(Default)]
 pub(crate) struct Relay {
     pub(crate) offline: AtomicBool,
     pub(crate) mute: AtomicBool,

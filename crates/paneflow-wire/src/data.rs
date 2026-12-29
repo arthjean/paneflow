@@ -788,6 +788,8 @@ pub(crate) fn shake_hands(
                 )));
             }
             Ok(MessageRead::Eof) => return Err(OpenError::Closed(None)),
+            Err(WsError::Truncated) => return Err(OpenError::Closed(None)),
+            Err(WsError::Io(error)) => return Err(OpenError::Io(error)),
             Err(error) => return Err(OpenError::Malformed(error.to_string())),
         }
     }

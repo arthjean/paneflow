@@ -238,6 +238,14 @@ pub(crate) fn link(endpoint: &Path) -> Result<Link, HostClientError> {
     Ok(link)
 }
 
+pub(crate) fn known_link(endpoint: &Path) -> Option<Link> {
+    LINKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(endpoint)
+        .cloned()
+}
+
 #[cfg(test)]
 pub(crate) fn adopt_history_for_test(endpoint: &Path, history: paneflow_api::history::History) {
     adopt_as_for_test(endpoint, endpoint.into(), history);
@@ -327,6 +335,10 @@ fn refusal(endpoint: &Path, error: LinkError) -> HostClientError {
             endpoint: endpoint.display().to_string(),
             source,
         },
+        Ok(_) if error.is_disconnection() => HostClientError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            error.message,
+        )),
         Ok(_) => HostClientError::Protocol(format!(
             "the Paneflow server on {} refused its control connection: {error}",
             endpoint.display()
@@ -1065,5 +1077,29 @@ mod tests {
             ]
         );
         assert!(perform(&json!({"action": "unknown"})).is_err());
+    }
+
+    #[test]
+    fn a_server_that_hangs_up_on_the_greeting_is_leaving_but_one_that_answers_it_wrong_is_not() {
+        let server = Server::start();
+        let greeted = |endpoint: paneflow_wire::Endpoint| {
+            let hello = LinkHello::new(APP_KIND, "greeted", "test");
+            let refused = Link::open(endpoint, hello, |_, _| {}).err();
+            refusal(&server.endpoint, refused.expect("the greeting fails"))
+        };
+        for let_through in [0, 60, 200] {
+            let cuts = crate::test_server::AnswerCuts::to_what(|sent| {
+                sent.starts_with(b"GET /api/control ")
+            });
+            cuts.plan(&[let_through]);
+            let refused = greeted(cuts.endpoint(&server.endpoint));
+            assert!(refused.is_server_leaving(), "{let_through}: {refused:?}");
+        }
+        let old = |_| Ok(crate::test_server::OldServer::default());
+        let refused = greeted(paneflow_wire::Endpoint::remote("old", old).unwrap());
+        assert!(
+            matches!(refused, HostClientError::Protocol(_)),
+            "{refused:?}"
+        );
     }
 }

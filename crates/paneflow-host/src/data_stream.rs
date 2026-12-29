@@ -502,6 +502,7 @@ impl Replica {
     }
 }
 
+use paneflow_wire::data::CLOSE_GOING_AWAY;
 pub use paneflow_wire::data::{
     CLOSE_RECONNECT, CLOSE_STREAM_ENDED, CLOSE_SURFACE_CLOSED, DataStream, InbandScanner,
     OpenError, Piece, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket, Token,
@@ -515,6 +516,7 @@ pub enum StreamOpenError {
     Rejected(Reject),
     Closed(Option<(u16, String)>),
     Abandoned,
+    Disconnected(String),
     Io(String),
 }
 
@@ -525,6 +527,13 @@ impl StreamOpenError {
 
     pub fn is_caller_undecided(&self) -> bool {
         matches!(self, Self::Undecided(_) | Self::Rejected(Reject::Undecided))
+    }
+
+    pub fn is_connection_lost(&self) -> bool {
+        matches!(
+            self,
+            Self::Disconnected(_) | Self::Closed(None | Some((CLOSE_GOING_AWAY, _)))
+        )
     }
 
     pub fn reconnect_required(&self) -> bool {
@@ -538,6 +547,7 @@ impl std::fmt::Display for StreamOpenError {
             Self::SessionGone(message)
             | Self::Refused(message)
             | Self::Undecided(message)
+            | Self::Disconnected(message)
             | Self::Io(message) => formatter.write_str(message),
             Self::Rejected(Reject::Undecided) => formatter.write_str(
                 "the server cannot tell yet whether this connection comes from a pane that is still starting",
@@ -552,11 +562,27 @@ impl std::fmt::Display for StreamOpenError {
     }
 }
 
+fn names_a_lost_server(kind: io::ErrorKind) -> bool {
+    paneflow_wire::client::is_hang_up(kind)
+        || matches!(
+            kind,
+            io::ErrorKind::NotFound
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::NetworkDown
+                | io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable
+        )
+}
+
 impl From<OpenError> for StreamOpenError {
     fn from(error: OpenError) -> Self {
         match error {
             OpenError::Rejected(reason, _) => Self::Rejected(reason),
             OpenError::Closed(reason) => Self::Closed(reason),
+            OpenError::Io(ref lost) if names_a_lost_server(lost.kind()) => {
+                Self::Disconnected(error.to_string())
+            }
             other => Self::Io(other.to_string()),
         }
     }

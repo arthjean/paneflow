@@ -17,6 +17,7 @@ use crate::transport::{Peer, SignsOfLife};
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
 
 pub const DISCONNECTED: &str = "disconnected";
+pub const NO_COMMON_REVISION: &str = "no_common_revision";
 pub const UNREACHABLE: &str = "unreachable";
 pub const DEVICE_NOT_PAIRED: &str = REASON_DEVICE_NOT_PAIRED;
 pub const TIMED_OUT: &str = "timeout";
@@ -182,7 +183,7 @@ impl LinkError {
         !self.transport && self.reason() == Some(reason)
     }
 
-    fn is_disconnection(&self) -> bool {
+    pub fn is_disconnection(&self) -> bool {
         self.transport && self.code == DISCONNECTED
     }
 
@@ -363,6 +364,7 @@ struct State {
     paused_at: Option<Instant>,
     retry_at: Option<Instant>,
     retry_now: bool,
+    refusal: Option<LinkError>,
 }
 
 struct Inner {
@@ -433,6 +435,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Greeted {
     Welcome(Box<Control>),
     Refused(String),
+    HungUp(String),
+    Unavailable(String),
     DeviceNotPaired(String),
     NoCommonRevision(String),
 }
@@ -452,6 +456,8 @@ fn greet(
             );
             if response.refuses_an_unpaired_device() {
                 Greeted::DeviceNotPaired(message)
+            } else if response.status >= 500 {
+                Greeted::Unavailable(message)
             } else {
                 Greeted::Refused(message)
             }
@@ -461,11 +467,27 @@ fn greet(
         {
             Greeted::NoCommonRevision(reason)
         }
+        Opened::Closed(None | Some((crate::control::CLOSE_GOING_AWAY, _))) => {
+            Greeted::HungUp("the server hung up on the control connection".into())
+        }
         Opened::Closed(reason) => Greeted::Refused(format!(
             "the server closed the control connection: {reason:?}"
         )),
-        Opened::Dropped => Greeted::Refused("the server dropped the control connection".into()),
+        Opened::Dropped => Greeted::HungUp("the server dropped the control connection".into()),
     })
+}
+
+fn refusal_in(greeted: &Result<Greeted, std::io::Error>) -> Option<LinkError> {
+    match greeted {
+        Ok(Greeted::NoCommonRevision(reason)) => {
+            Some(LinkError::revision(NO_COMMON_REVISION, reason.as_str()))
+        }
+        Ok(Greeted::Refused(message)) => Some(LinkError::transport(UNREACHABLE, message.as_str())),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            Some(LinkError::transport(UNREACHABLE, error.to_string()))
+        }
+        _ => None,
+    }
 }
 
 impl Link {
@@ -524,10 +546,13 @@ impl Link {
             Ok(Greeted::Welcome(control)) => control,
             Ok(Greeted::NoCommonRevision(reason)) => {
                 handler(&link, LinkEvent::NoCommonRevision);
-                return Err(LinkError::revision("no_common_revision", reason));
+                return Err(LinkError::revision(NO_COMMON_REVISION, reason));
             }
-            Ok(Greeted::Refused(message)) => {
+            Ok(Greeted::Refused(message) | Greeted::Unavailable(message)) => {
                 return Err(LinkError::transport(UNREACHABLE, message));
+            }
+            Ok(Greeted::HungUp(message)) => {
+                return Err(LinkError::transport(DISCONNECTED, message));
             }
             Ok(Greeted::DeviceNotPaired(message)) => {
                 return Err(LinkError::transport(DEVICE_NOT_PAIRED, message));
@@ -539,6 +564,8 @@ impl Link {
                         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
                     ) {
                     TIMED_OUT
+                } else if crate::client::is_hang_up(error.kind()) {
+                    DISCONNECTED
                 } else {
                     UNREACHABLE
                 };
@@ -699,6 +726,15 @@ impl Link {
 
     pub fn is_connected(&self) -> bool {
         lock(&self.inner.state).connection.is_some()
+    }
+
+    pub fn refusal_while_reconnecting(&self) -> Option<LinkError> {
+        lock(&self.inner.state).refusal.clone()
+    }
+
+    pub fn is_reconnecting(&self) -> bool {
+        let state = lock(&self.inner.state);
+        state.connection.is_none() && !state.closed
     }
 
     pub fn next_reconnect(&self) -> Option<Instant> {
@@ -982,6 +1018,7 @@ impl Link {
             };
             let hello = self.inner.hello.message(token.as_deref());
             let greeted = greet(&self.inner.endpoint, &hello, self.inner.open_deadline);
+            lock(&self.inner.state).refusal = refusal_in(&greeted);
             if let Ok(Greeted::DeviceNotPaired(_)) = greeted {
                 self.close();
                 return;
@@ -1627,6 +1664,60 @@ mod tests {
         }
         assert!(third.successor().is_none(), "a link never follows itself");
         third.close();
+    }
+
+    struct Carried(
+        crate::Peer,
+        Mutex<crate::transport::RecvHalf>,
+        Mutex<crate::transport::SendHalf>,
+    );
+
+    impl crate::transport::RemoteStream for Carried {
+        fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+            lock(&self.1).recv(buffer, Instant::now() + timeout)
+        }
+
+        fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+            lock(&self.2).send_all(payload, timeout)
+        }
+
+        fn break_off(&self) {
+            self.0.break_off();
+        }
+    }
+
+    #[test]
+    fn a_reconnecting_link_names_the_server_that_refuses_it_until_another_answers() {
+        use paneflow_api::history::API_REVISION;
+
+        let usual = crate::common::serve_api(crate::ControlLimits::default(), History::shipped());
+        let first = API_REVISION + 1;
+        let newer = History::new(first, first, vec![]).unwrap();
+        let newer = crate::common::serve_api(crate::ControlLimits::default(), newer);
+        let paths = [usual.path().to_path_buf(), newer.path().to_path_buf()];
+        let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dialed = Arc::clone(&reached);
+        let endpoint = Endpoint::remote("lab", move |timeout| {
+            let duplex = crate::Duplex::connect(&paths[dialed.load(Ordering::Acquire)], timeout)?;
+            let peer = duplex.peer();
+            let (reader, writer) = duplex.split();
+            Ok(Carried(peer, Mutex::new(reader), Mutex::new(writer)))
+        })
+        .unwrap();
+        let link = Link::open(endpoint, LinkHello::new("app", "refused", "1"), |_, _| {}).unwrap();
+        assert!(link.refusal_while_reconnecting().is_none());
+        reached.store(1, Ordering::Release);
+        link.drop_connection_for_test();
+        crate::common::wait_until("the newer server refuses", || {
+            link.refusal_while_reconnecting()
+                .is_some_and(|refusal| refusal.code == NO_COMMON_REVISION)
+        });
+        assert!(link.is_reconnecting());
+        reached.store(0, Ordering::Release);
+        crate::common::wait_until("the usual server answers", || link.is_connected());
+        assert!(link.refusal_while_reconnecting().is_none());
+        link.close();
+        assert!(!link.is_reconnecting());
     }
 
     #[test]

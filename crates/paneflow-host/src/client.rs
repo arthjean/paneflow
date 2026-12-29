@@ -56,13 +56,7 @@ impl HostClientError {
         matches!(
             self,
             Self::Unreachable { source, .. } | Self::Io(source)
-                if matches!(
-                    source.kind(),
-                    io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::UnexpectedEof
-                )
+                if paneflow_wire::client::is_hang_up(source.kind())
         )
     }
 
@@ -71,6 +65,10 @@ impl HostClientError {
             Self::Rpc { code, .. } => Some(*code),
             _ => None,
         }
+    }
+
+    pub fn is_server_leaving(&self) -> bool {
+        self.is_hang_up() || self.code() == Some(protocol::ERR_SHUTTING_DOWN)
     }
 
     pub fn session_in_the_surface(&self) -> Option<SessionId> {
