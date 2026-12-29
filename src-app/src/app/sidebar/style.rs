@@ -118,7 +118,26 @@ pub(super) fn sidebar_selected_fill(ui: crate::theme::ColorPalette) -> gpui::Hsl
 }
 
 pub(super) fn sidebar_tab_radius() -> gpui::Pixels {
-    crate::ui_primitives::interface_style::pick(gpui::Pixels::MAX, rail_row_radius())
+    crate::ui_primitives::interface_style::pick(gpui::Pixels::MAX, crate::ui_primitives::ROW_RADIUS)
+}
+
+pub(super) fn activity_tab_radius() -> gpui::Pixels {
+    crate::ui_primitives::interface_style::pick(
+        SIDEBAR_ROW_CAPSULE_RADIUS,
+        crate::ui_primitives::ROW_RADIUS,
+    )
+}
+
+pub(super) fn with_tab_contour<T>(build: impl FnOnce() -> T) -> T {
+    use crate::ui_primitives::interface_style::{Shape, classic, scoped};
+    scoped(
+        if classic() {
+            Shape::Rounded
+        } else {
+            Shape::Capsule
+        },
+        build,
+    )
 }
 
 pub(in crate::app) fn sidebar_tab_surface(
@@ -137,11 +156,15 @@ pub(super) fn sidebar_focus_surface(
     div()
         .absolute()
         .inset_0()
-        .child(with_sidebar_row_shape(|| {
+        .child(with_tab_contour(|| {
             crate::ui_primitives::squircle::squircle_fill(radius, fill)
         }))
         .when(glass, |surface| {
-            surface.child(crate::pane_group::glass_card_edge(radius, ui.appearance))
+            surface.child(if crate::ui_primitives::interface_style::classic() {
+                crate::pane_group::glass_squircle_edge(radius, ui.appearance)
+            } else {
+                crate::pane_group::glass_card_edge(radius, ui.appearance)
+            })
         })
         .into_any_element()
 }
@@ -582,12 +605,9 @@ pub(super) fn render_sidebar_indent_guide(ui: crate::theme::ColorPalette) -> gpu
 }
 
 pub(super) fn sidebar_cursor_ring(ui: crate::theme::ColorPalette) -> impl IntoElement {
-    with_sidebar_row_shape(|| {
-        crate::ui_primitives::squircle::squircle_border(
-            sidebar_row_radius(),
-            px(1.),
-            ui.text_color.opacity(0.35),
-        )
+    let radius = activity_tab_radius();
+    with_tab_contour(|| {
+        crate::ui_primitives::squircle::squircle_border(radius, px(1.), ui.text_color.opacity(0.35))
     })
 }
 
@@ -1292,13 +1312,19 @@ mod tests {
         use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
         for global in [Shape::Classic, Shape::Rounded] {
             scoped(global, || {
-                let radii = || (sidebar_tab_radius(), sidebar_row_radius());
+                let radii = || (sidebar_tab_radius(), activity_tab_radius());
                 assert_eq!(with_tab_style(None, radii), radii());
                 assert_eq!(
                     with_tab_style(Some(Rounded), radii),
                     (gpui::Pixels::MAX, px(16.))
                 );
-                assert_eq!(with_tab_style(Some(Classic), radii), (px(8.), px(8.)));
+                assert_eq!(
+                    with_tab_style(Some(Classic), radii),
+                    (
+                        crate::ui_primitives::ROW_RADIUS,
+                        crate::ui_primitives::ROW_RADIUS
+                    )
+                );
                 assert_eq!(shape(), global);
             });
         }

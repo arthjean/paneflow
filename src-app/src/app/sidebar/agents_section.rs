@@ -973,7 +973,7 @@ fn render_agent_row(
         .id(SharedString::from(format!("agent-row-{surface_id}")))
         .debug_selector(move || format!("agent-row-{surface_id}"));
     let radius = sidebar_tab_radius();
-    with_sidebar_row_shape(|| squircle_skin(shell, group, radius, None, hovered))
+    with_tab_contour(|| squircle_skin(shell, group, radius, None, hovered))
         .when_some(resting, |shell, fill| {
             shell.child(sidebar_focus_surface(ui, radius, fill, row.details.glass))
         })

@@ -137,7 +137,7 @@ impl PaneFlowApp {
         };
         let is_renaming = self.renaming_tab == Some(tab_key);
         let pick = SidebarPick::Tab(tab_key);
-        let shape = self.sidebar_pick_shape(pick);
+        let shape = self.sidebar_pick_shape(pick).for_tab();
         let picked = shape.picked;
 
         let panes = tab.collect_panes();

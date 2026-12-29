@@ -249,8 +249,8 @@ impl PaneFlowApp {
             .id(SharedString::from(format!("activity-row-{surface_id}")))
             .debug_selector(move || format!("activity-row-{surface_id}"));
         with_tab_style(self.cached_config.activity_tab_style, || {
-            let radius = sidebar_row_radius();
-            with_sidebar_row_shape(|| {
+            let radius = activity_tab_radius();
+            with_tab_contour(|| {
                 squircle_skin(
                     shell,
                     group,

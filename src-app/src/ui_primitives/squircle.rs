@@ -242,8 +242,34 @@ fn paint_squircle_fill(
     if color.a <= f32::EPSILON {
         return;
     }
-    if let Some(path) = squircle_corners_path(bounds, radii) {
-        window.paint_path(path, color);
+    paint_continuous_fill(bounds, radii, color.into(), window);
+}
+
+#[cfg(test)]
+type ContinuousFill = (Bounds<Pixels>, Corners<Pixels>, Background);
+
+#[cfg(test)]
+thread_local! {
+    static FILLS: std::cell::RefCell<Vec<ContinuousFill>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_continuous_fills() -> Vec<ContinuousFill> {
+    FILLS.take()
+}
+
+pub(crate) fn paint_continuous_fill(
+    bounds: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    background: Background,
+    window: &mut Window,
+) {
+    let path = super::interface_style::with_rounded_shape(|| squircle_corners_path(bounds, radii));
+    if let Some(path) = path {
+        #[cfg(test)]
+        FILLS.with(|fills| fills.borrow_mut().push((bounds, radii, background)));
+        window.paint_path(path, background);
     }
 }
 
@@ -263,8 +289,8 @@ pub(crate) fn squircle_background_fill(radius: Pixels, background: Background) -
                             gpui::fill(bounds, background)
                                 .corner_radii(scoped(shape, || corners(bounds, radii))),
                         );
-                    } else if let Some(path) = squircle_corners_path(bounds, radii) {
-                        window.paint_path(path, background);
+                    } else {
+                        paint_continuous_fill(bounds, radii, background, window);
                     }
                 },
             )
@@ -429,7 +455,9 @@ pub(crate) fn squircle_corners_border(
                         color,
                         gpui::BorderStyle::default(),
                     ));
-                } else if let Some(path) = squircle_corners_stroke_path(bounds, radii, width) {
+                } else if let Some(path) =
+                    scoped(shape, || squircle_corners_stroke_path(bounds, radii, width))
+                {
                     window.paint_path(path, color);
                 }
             },

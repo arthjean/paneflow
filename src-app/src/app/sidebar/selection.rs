@@ -245,11 +245,33 @@ pub(super) struct SelectionShape {
     pub(super) picked: f32,
     above: f32,
     below: f32,
+    classic_tab: bool,
 }
 
 impl SelectionShape {
+    pub(super) fn for_tab(mut self) -> Self {
+        self.classic_tab = crate::ui_primitives::interface_style::classic();
+        self
+    }
+
+    fn contour<T>(self, build: impl FnOnce() -> T) -> T {
+        if self.classic_tab {
+            crate::ui_primitives::interface_style::with_rounded_shape(build)
+        } else {
+            build()
+        }
+    }
+
+    fn radius(self) -> Pixels {
+        if self.classic_tab {
+            crate::ui_primitives::ROW_RADIUS
+        } else {
+            rail_row_radius()
+        }
+    }
+
     fn corners(self) -> Corners<Pixels> {
-        let radius = rail_row_radius();
+        let radius = self.radius();
         let top = radius * (1. - self.above);
         let bottom = radius * (1. - self.below);
         Corners {
@@ -414,10 +436,12 @@ pub(super) fn sidebar_row_skin(
     resting: Option<Hsla>,
     hovered: Option<Hsla>,
 ) -> gpui::Stateful<gpui::Div> {
-    if !shape.joined() {
-        return squircle_skin(element, group, rail_row_radius(), resting, hovered);
-    }
-    sidebar_joined_row_skin(element, group, shape.corners(), resting, hovered)
+    shape.contour(|| {
+        if !shape.joined() {
+            return squircle_skin(element, group, shape.radius(), resting, hovered);
+        }
+        sidebar_joined_row_skin(element, group, shape.corners(), resting, hovered)
+    })
 }
 
 pub(super) fn sidebar_row_hover_fill(
@@ -430,11 +454,10 @@ pub(super) fn sidebar_row_hover_fill(
         .inset_0()
         .opacity(reveal)
         .child(if shape.joined() {
-            squircle_corners_fill(shape.corners(), color)
+            shape.contour(|| squircle_corners_fill(shape.corners(), color))
         } else {
-            with_sidebar_row_shape(|| {
-                crate::ui_primitives::squircle::squircle_fill(sidebar_tab_radius(), color)
-            })
+            let radius = sidebar_tab_radius();
+            with_tab_contour(|| crate::ui_primitives::squircle::squircle_fill(radius, color))
         })
         .into_any_element()
 }
@@ -467,7 +490,7 @@ pub(super) fn sidebar_selection_fill(
     ui: crate::theme::ColorPalette,
     shape: SelectionShape,
 ) -> AnyElement {
-    squircle_corners_fill(shape.corners(), selection_tint(ui, shape.picked))
+    shape.contour(|| squircle_corners_fill(shape.corners(), selection_tint(ui, shape.picked)))
 }
 
 pub(super) fn sidebar_row_title_color(ui: crate::theme::ColorPalette, picked: f32) -> gpui::Hsla {
@@ -552,6 +575,7 @@ impl PaneFlowApp {
             picked,
             above: joined(above),
             below: joined(below),
+            ..Default::default()
         }
     }
 
@@ -598,8 +622,10 @@ impl PaneFlowApp {
         ui: crate::theme::ColorPalette,
     ) -> Option<AnyElement> {
         (!self.sidebar_selection.cursor_ring_hidden).then(|| {
-            squircle_corners_border(shape.corners(), px(1.), ui.text_color.opacity(0.35))
-                .into_any_element()
+            shape.contour(|| {
+                squircle_corners_border(shape.corners(), px(1.), ui.text_color.opacity(0.35))
+                    .into_any_element()
+            })
         })
     }
 
@@ -1472,6 +1498,7 @@ mod tests {
             picked: 1.,
             above: 0.,
             below: 1.,
+            ..Default::default()
         };
         let corners = top_of_a_run.corners();
         assert_eq!((corners.top_left, corners.top_right), (radius, radius));
@@ -1484,6 +1511,7 @@ mod tests {
             picked: 1.,
             above: 0.5,
             below: 0.,
+            ..Default::default()
         };
         assert_eq!(joining.corners().top_left, radius * 0.5);
     }

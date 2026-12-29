@@ -106,7 +106,7 @@ impl PaneAppearance {
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    paint_glow(bounds, radii, strength, window);
+                    paint_glow(bounds, radii, strength, Shape::Capsule, window);
                 },
             )
             .absolute()
@@ -122,7 +122,7 @@ impl PaneAppearance {
             return canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    paint_rim(bounds, radii, strength, self.light, window);
+                    paint_rim(bounds, radii, strength, self.light, Shape::Capsule, window);
                 },
             )
             .absolute()
@@ -138,15 +138,23 @@ impl PaneAppearance {
 }
 
 pub(crate) fn glass_card_edge(radius: Pixels, appearance: PaletteAppearance) -> AnyElement {
+    glass_edge(radius, appearance, Shape::Capsule)
+}
+
+pub(crate) fn glass_squircle_edge(radius: Pixels, appearance: PaletteAppearance) -> AnyElement {
+    glass_edge(radius, appearance, Shape::Rounded)
+}
+
+fn glass_edge(radius: Pixels, appearance: PaletteAppearance, shape: Shape) -> AnyElement {
     let radii = Corners::all(radius);
     let light = appearance == PaletteAppearance::Light;
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
             if !light {
-                paint_glow(bounds, radii, 1., window);
+                paint_glow(bounds, radii, 1., shape, window);
             }
-            paint_rim(bounds, radii, 1., light, window);
+            paint_rim(bounds, radii, 1., light, shape, window);
         },
     )
     .absolute()
@@ -170,7 +178,13 @@ fn edge_band(
     }
 }
 
-fn paint_glow(bounds: Bounds<Pixels>, radii: Corners<Pixels>, strength: f32, window: &mut Window) {
+fn paint_glow(
+    bounds: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    strength: f32,
+    shape: Shape,
+    window: &mut Window,
+) {
     let height = bounds.size.height.as_f32();
     if height <= 0. {
         return;
@@ -198,7 +212,13 @@ fn paint_glow(bounds: Bounds<Pixels>, radii: Corners<Pixels>, strength: f32, win
             window.with_content_mask(
                 Some(edge_band(bounds, px(from), px(clipped_to), bottom)),
                 |window| {
-                    window.paint_quad(fill(bounds, wash).corner_radii(radii));
+                    if shape == Shape::Rounded {
+                        crate::ui_primitives::squircle::paint_continuous_fill(
+                            bounds, radii, wash, window,
+                        );
+                    } else {
+                        window.paint_quad(fill(bounds, wash).corner_radii(radii));
+                    }
                 },
             );
         }
@@ -210,6 +230,7 @@ fn paint_rim(
     radii: Corners<Pixels>,
     strength: f32,
     light: bool,
+    shape: Shape,
     window: &mut Window,
 ) {
     let short_side = bounds.size.width.min(bounds.size.height);
@@ -222,7 +243,7 @@ fn paint_rim(
     } else {
         (EDGE_WIDTH, 0.4)
     };
-    interface_style::scoped(Shape::Capsule, || {
+    interface_style::scoped(shape, || {
         if let Some(path) = squircle_corners_stroke_path(
             bounds.inset(-outline_width),
             radii.map(|radius| *radius + outline_width),
@@ -237,7 +258,23 @@ fn paint_rim(
 
     let (top, bottom) = if light { (0.45, 0.45) } else { (0.10, 0.14) };
     for (is_bottom, alpha) in [(true, bottom), (false, top)] {
-        if let Some(path) = inset_rim_path(bounds, radii, is_bottom) {
+        if shape == Shape::Rounded {
+            if let Some(path) = interface_style::with_rounded_shape(|| {
+                squircle_corners_stroke_path(bounds, radii, EDGE_WIDTH)
+            }) {
+                window.with_content_mask(
+                    Some(edge_band(
+                        bounds,
+                        px(0.),
+                        bounds.size.height / 2.,
+                        is_bottom,
+                    )),
+                    |window| {
+                        window.paint_path(path, white().opacity(alpha * strength));
+                    },
+                );
+            }
+        } else if let Some(path) = inset_rim_path(bounds, radii, is_bottom) {
             window.paint_path(path, white().opacity(alpha * strength));
         }
     }

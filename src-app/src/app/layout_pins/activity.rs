@@ -11,6 +11,7 @@ use crate::app::workspace_ops::SurfaceLaunch;
 use crate::pane_state::PaneState;
 use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
+use crate::ui_primitives::squircle::take_continuous_fills;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
 fn record(id: &str, state: &str, updated_at_ms: u64, msg: &str) -> Value {
@@ -308,7 +309,7 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
             }
             .unwrap_or(style);
             let expected_radius = |height: f32| match row_style {
-                Classic => 8.,
+                Classic => crate::ui_primitives::ROW_RADIUS.as_f32(),
                 Rounded => rounded_radius.unwrap_or(height / 2.),
             };
             desk.select(0, 0);
@@ -339,11 +340,28 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
                 );
                 desk.cx.update(|window, cx| {
                     window.refresh();
+                    take_continuous_fills();
                     window.draw(cx).clear(cx);
+                    let fills = take_continuous_fills();
                     let scale = window.scale_factor();
                     let bounds = card.scale(scale);
                     let quads = window.painted_quads();
                     let mut layers = quads.iter().filter(|q| q.bounds == bounds);
+                    if row_style == Classic {
+                        let mut paths = fills.iter().filter(|(area, corners, _)| {
+                            *area == card && *corners == gpui::Corners::all(gpui::px(radius))
+                        });
+                        assert!(
+                            paths.clone().any(|(_, _, color)| color != &glow),
+                            "{selector} selected"
+                        );
+                        assert_eq!(
+                            paths.any(|(_, _, color)| color == &glow),
+                            glass,
+                            "{selector} glass"
+                        );
+                        return;
+                    }
                     assert!(
                         layers
                             .clone()
@@ -365,10 +383,23 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
                 desk.draw();
                 desk.cx.update(|window, cx| {
                     window.refresh();
+                    take_continuous_fills();
                     window.draw(cx).clear(cx);
+                    let fills = take_continuous_fills();
                     let scale = window.scale_factor();
                     let bounds = card.scale(scale);
                     let radius = expected_radius(card.size.height.as_f32()) * scale;
+                    if row_style == Classic {
+                        assert!(
+                            fills.iter().any(|(area, corners, _)| {
+                                *area == card
+                                    && *corners
+                                        == gpui::Corners::all(crate::ui_primitives::ROW_RADIUS)
+                            }),
+                            "{selector} hover"
+                        );
+                        return;
+                    }
                     assert!(
                         window.painted_quads().iter().any(|q| {
                             q.bounds == bounds
@@ -411,12 +442,16 @@ fn pin_the_glass_edge_follows_the_focused_activity_row(cx: &mut TestAppContext) 
                 );
                 let painted = desk.cx.update(|window, cx| {
                     window.refresh();
+                    take_continuous_fills();
                     window.draw(cx).clear(cx);
                     let bounds = card.scale(window.scale_factor());
-                    window
-                        .painted_quads()
+                    take_continuous_fills()
                         .iter()
-                        .any(|q| q.bounds == bounds && q.background == glow)
+                        .any(|(area, _, color)| *area == card && *color == glow)
+                        || window
+                            .painted_quads()
+                            .iter()
+                            .any(|q| q.bounds == bounds && q.background == glow)
                 });
                 assert_eq!(painted, id == selected, "row {id}, angle {angle}");
             }
