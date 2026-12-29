@@ -1737,6 +1737,92 @@ fn paneflow_that_says(word: &str, folder: &std::path::Path) -> std::path::PathBu
 }
 
 #[gpui::test]
+fn toast_surface_follows_interface_style_and_glass(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(toast_surface_follows_interface_style_and_glass) {
+        return;
+    }
+    use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+    let mut rig = super::Rig::mount_rendered(cx);
+    let message = "Could not open this workspace.\nCheck the folder and try again.";
+    rig.act(|app, _, cx| {
+        crate::ui_primitives::set_reduce_motion(true, cx);
+        let mut toast = crate::app::notifications::Toast::standing(message.into());
+        toast.actions.push(crate::ToastAction::RetryUpdate);
+        app.toast = Some(toast);
+        cx.notify();
+    });
+    for (style, glass) in [
+        (Rounded, false),
+        (Rounded, true),
+        (Classic, true),
+        (Classic, false),
+    ] {
+        rig.act(|app, _, cx| {
+            app.cached_config.interface_style = Some(style);
+            app.cached_config.glass_panes = Some(glass);
+            crate::ui_primitives::interface_style::set_interface_style(style, cx);
+            cx.notify();
+        });
+        let frame = rig.cx.debug_bounds("toast-frame").expect("visible toast");
+        let text = rig.cx.debug_bounds(message).expect("visible message");
+        assert!(text.size.height > px(30.));
+        let height = frame.size.height.as_f32();
+        let radius = match style {
+            Rounded => height / 2.,
+            Classic => 12.,
+        };
+        let glow = gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(gpui::white().opacity(0.045), 0.),
+            gpui::linear_color_stop(
+                gpui::white().opacity(0.0279),
+                (2. / height * 100_000.).round() / 100_000.,
+            ),
+        );
+        rig.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let bounds = frame.scale(scale);
+            let quads = window.painted_quads();
+            let mut layers = quads.iter().filter(|q| q.bounds == bounds);
+            assert!(
+                layers
+                    .clone()
+                    .any(|q| q.corner_radii.top_left.0 == radius * scale
+                        && q.content_mask.bounds.contains(&bounds.origin)),
+                "{style:?} toast radius {radius}"
+            );
+            assert_eq!(layers.any(|q| q.background == glow), glass, "{style:?}");
+        });
+    }
+}
+
+#[gpui::test]
+fn long_toast_text_clears_the_rounded_ends(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(long_toast_text_clears_the_rounded_ends) {
+        return;
+    }
+    let mut rig = super::Rig::mount_rendered(cx);
+    let message =
+        "One line\nTwo lines\nThree lines\nFour lines\nFive lines\nSix lines\nSeven lines";
+    rig.act(|app, _, cx| {
+        let style = paneflow_config::schema::InterfaceStyle::Rounded;
+        app.cached_config.interface_style = Some(style);
+        crate::ui_primitives::interface_style::set_interface_style(style, cx);
+        app.toast = Some(crate::app::notifications::Toast::standing(message.into()));
+        cx.notify();
+    });
+    let frame = rig.cx.debug_bounds("toast-frame").unwrap();
+    let text = rig.cx.debug_bounds(message).unwrap();
+    let radius = frame.size.height.as_f32() / 2.;
+    let half_text = text.size.height.as_f32() / 2.;
+    let inset = px(radius - (radius * radius - half_text * half_text).sqrt());
+    assert!(text.left() >= frame.left() + inset);
+    assert!(text.right() <= frame.right() - inset);
+}
+
+#[gpui::test]
 fn dock_glass(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(dock_glass) {
         return;

@@ -44,7 +44,6 @@ pub(crate) fn title_bar_content_top(rem_size: Pixels) -> Pixels {
     crate::ui_primitives::interface_style::pick(height - px(ROUNDED_PANE_TOP), height)
 }
 pub(crate) const SETTINGS_CARD_RADIUS: Pixels = px(20.);
-pub(crate) const TOAST_RADIUS: Pixels = px(20.);
 pub(crate) const DIFF_DOCK_CONTENT_INSET: Pixels = px(8.);
 pub(crate) const PANE_CONTENT_INSET_X: f32 = 10.;
 pub(crate) const PANE_CONTENT_INSET_Y: f32 = 6.;

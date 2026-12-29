@@ -459,7 +459,7 @@ impl Render for PaneFlowApp {
             }
             content = content.children(self.render_key_mode_badge(ui));
             if let Some(toast) = self.shown_toast(self.primary_sidebar_visible()) {
-                content = content.child(self.render_toast(&toast, ui, cx));
+                content = content.child(self.render_toast(&toast, ui, window, cx));
             }
             let content = Self::menu_bar_actions(content, cx)
                 .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -1157,7 +1157,7 @@ impl Render for PaneFlowApp {
         if let Some(toast) =
             self.shown_toast(self.primary_sidebar_visible() && self.settings_section.is_none())
         {
-            app_content = app_content.child(self.render_toast(&toast, ui, cx));
+            app_content = app_content.child(self.render_toast(&toast, ui, window, cx));
         }
 
         if let Some(anchor) = self.title_bar_menu_open {

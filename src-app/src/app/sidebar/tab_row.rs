@@ -488,12 +488,7 @@ impl PaneFlowApp {
                     .animated_toggle(raised, move |card, lift| {
                         card.style().opacity(lift);
                         if lift > 0. {
-                            card.extend([sidebar_focus_surface(
-                                ui,
-                                sidebar_tab_radius(),
-                                sidebar_selected_fill(ui),
-                                glass,
-                            )]);
+                            card.extend([sidebar_tab_surface(ui, glass)]);
                         }
                     })
                     .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),

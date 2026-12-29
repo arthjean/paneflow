@@ -4,17 +4,14 @@ use gpui::{
     prelude::*, px, svg,
 };
 
-use crate::app::constants::{
-    CLOSED_TAB_TOAST_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS, TOAST_RADIUS,
-};
+use crate::app::constants::{CLOSED_TAB_TOAST_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS};
+use crate::app::sidebar::sidebar_tab_surface;
 use crate::settings::components::{
     floating_shadow, inverse_fill, raised_button, select_menu_surface, surface_edge, with_alpha,
 };
 use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::interface_style::{circular, frame_corner};
-use crate::ui_primitives::squircle::squircle_fill;
-use crate::ui_primitives::{ROW_RADIUS, squircle_skin};
+use crate::ui_primitives::interface_style::{CLASSIC_CONTAINER, classic};
 use crate::{PaneFlowApp, StartSelfUpdate, update};
 
 const TOAST_QUEUE_LIMIT: usize = 5;
@@ -138,9 +135,31 @@ impl ToastAction {
     }
 }
 
-const FRAMED_TOAST_INSET_X: f32 = 14.;
-const FRAMED_TOAST_INSET_Y: f32 = 10.;
 const FRAMED_TOAST_ICON_SIZE: f32 = 16.;
+const ROUNDED_TOAST_ICON_SIZE: f32 = 15.;
+const TOAST_ICON_GAP: f32 = 9.;
+
+fn toast_padding(framed: bool, has_actions: bool) -> (f32, f32, f32) {
+    match (framed, has_actions) {
+        (true, _) => (14., 14., 10.),
+        (false, true) => (18., 8., 8.),
+        (false, false) => (18., 18., 12.),
+    }
+}
+
+fn capsule_extra_padding(height: f32, is_error: bool, has_actions: bool) -> gpui::Pixels {
+    let (left, _, vertical) = toast_padding(false, has_actions);
+    let radius = height / 2.;
+    let text_clearance = 4.;
+    let depth = vertical - text_clearance;
+    let inset = radius - (depth * (height - depth)).sqrt();
+    let available = if is_error && has_actions {
+        left + ROUNDED_TOAST_ICON_SIZE + TOAST_ICON_GAP
+    } else {
+        left
+    };
+    px((inset - available).max(0.).ceil())
+}
 
 fn toast_message(message: SharedString, framed: bool, ui: ColorPalette) -> gpui::Div {
     div()
@@ -391,7 +410,7 @@ impl PaneFlowApp {
         let on_click = cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.run_toast_action(&action, window, cx);
         });
-        if circular() {
+        if classic() {
             let (fill, ink) = inverse_fill(ui);
             return raised_button(button_id, label, fill, ink)
                 .flex_none()
@@ -399,56 +418,51 @@ impl PaneFlowApp {
                 .on_activate(on_click)
                 .into_any_element();
         }
-        let group = SharedString::from(format!("{button_id}-squircle"));
-        squircle_skin(
-            div()
-                .id(SharedString::from(button_id))
-                .h(px(26.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .text_color(ui.text_color)
-                .text_size(px(12.))
-                .font_weight(gpui::FontWeight::MEDIUM),
-            group,
-            ROW_RADIUS,
-            Some(with_alpha(ui.text_color, 0.08)),
-            Some(with_alpha(ui.text_color, 0.12)),
-        )
-        .role(gpui::accesskit::Role::Button)
-        .aria_label(label)
-        .child(label)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(on_click)
-        .into_any_element()
+        div()
+            .id(SharedString::from(button_id))
+            .h(px(26.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .text_color(ui.text_color)
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .rounded_full()
+            .bg(with_alpha(ui.text_color, 0.08))
+            .hover(move |style| style.bg(with_alpha(ui.text_color, 0.12)))
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(label)
+            .child(label)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_activate(on_click)
+            .into_any_element()
     }
 
-    pub(crate) fn render_toast(
+    fn toast_body(
         &self,
         toast: &Toast,
         ui: ColorPalette,
+        is_error: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let framed = circular();
+    ) -> gpui::Div {
+        let framed = classic();
         let has_actions = !toast.actions.is_empty();
-        let is_error = toast.actions.iter().any(ToastAction::reports_failure)
-            || toast_message_reads_like_error(&toast.message);
-        let max_w = if is_error || has_actions {
-            px(440.)
-        } else {
-            px(340.)
-        };
 
         let header = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(9.))
-            .when(framed, |header| header.flex_1().min_w_0())
+            .gap(px(TOAST_ICON_GAP))
+            .flex_1()
+            .min_w_0()
             .when(is_error, |header| {
                 header.child(
                     svg()
-                        .size(px(if framed { FRAMED_TOAST_ICON_SIZE } else { 15. }))
+                        .size(px(if framed {
+                            FRAMED_TOAST_ICON_SIZE
+                        } else {
+                            ROUNDED_TOAST_ICON_SIZE
+                        }))
                         .flex_none()
                         .path("icons/triangle-alert.svg")
                         .text_color(ui.danger_color),
@@ -460,18 +474,68 @@ impl PaneFlowApp {
                 ui,
             ));
 
-        let buttons: Vec<AnyElement> = toast
-            .actions
-            .iter()
-            .enumerate()
-            .map(|(idx, action)| self.render_toast_action(idx, action, ui, cx))
-            .collect();
+        let (left, right, vertical) = toast_padding(framed, has_actions);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(left))
+            .pr(px(right))
+            .py(px(vertical))
+            .child(header)
+            .when(has_actions, |body| {
+                let buttons = toast
+                    .actions
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, action)| self.render_toast_action(idx, action, ui, cx));
+                body.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.))
+                        .children(buttons),
+                )
+            })
+    }
+
+    pub(crate) fn render_toast(
+        &self,
+        toast: &Toast,
+        ui: ColorPalette,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let framed = classic();
+        let glass = self.cached_config.glass_panes_enabled();
+        let is_error = toast.actions.iter().any(ToastAction::reports_failure)
+            || toast_message_reads_like_error(&toast.message);
+        let max_w = if is_error || !toast.actions.is_empty() {
+            px(440.)
+        } else {
+            px(340.)
+        };
+        let extra = if framed {
+            px(0.)
+        } else {
+            let size = self
+                .toast_body(toast, ui, is_error, cx)
+                .font_family("Geist")
+                .text_sm()
+                .w(max_w)
+                .into_any_element()
+                .layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
+            capsule_extra_padding(size.height.as_f32(), is_error, !toast.actions.is_empty())
+        };
 
         let hold_ms = toast.hold_ms;
         let static_motion = toast.id == STANDING_TOAST_ID || toast_motion_is_static(cx);
         let rest = 20.0 + self.clone_bubble_clearance();
         let frame = div()
             .id(SharedString::from(format!("copy-toast-{}", toast.id)))
+            .debug_selector(|| "toast-frame".into())
             .when(toast.id == STANDING_TOAST_ID, |toast_el| {
                 toast_el
                     .role(gpui::Role::Status)
@@ -480,62 +544,30 @@ impl PaneFlowApp {
             .absolute()
             .right(px(18.))
             .bottom(px(18.))
-            .max_w(max_w)
+            .max_w((max_w + extra * 2.).min(window.viewport_size().width - px(36.)))
+            .px(extra)
             .min_w(px(220.))
             .text_sm()
             .text_color(ui.text_color)
-            .cursor(CursorStyle::Arrow);
-        let toast_el = if framed {
+            .cursor(CursorStyle::Arrow)
+            .shadow(floating_shadow());
+        let frame = if framed {
             frame
-                .rounded(frame_corner(TOAST_RADIUS))
+                .rounded(CLASSIC_CONTAINER)
                 .bg(select_menu_surface(ui))
-                .border_1()
-                .border_color(surface_edge(ui))
-                .shadow(floating_shadow())
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.))
-                        .px(px(FRAMED_TOAST_INSET_X))
-                        .py(px(FRAMED_TOAST_INSET_Y))
-                        .child(header)
-                        .when(has_actions, |body| {
-                            body.child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(6.))
-                                    .children(buttons),
-                            )
-                        }),
-                )
+                .when(!glass, |frame| {
+                    frame.border_1().border_color(surface_edge(ui))
+                })
+                .when(glass, |frame| {
+                    frame.p(px(1.)).child(crate::pane_group::glass_card_edge(
+                        CLASSIC_CONTAINER,
+                        ui.appearance,
+                    ))
+                })
         } else {
-            frame
-                .overflow_hidden()
-                .child(squircle_fill(TOAST_RADIUS, ui.surface_hover_color))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .child(header)
-                        .when(has_actions, |body| {
-                            body.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(8.))
-                                    .mt(px(10.))
-                                    .when(is_error, |row| row.pl(px(24.)))
-                                    .children(buttons),
-                            )
-                        }),
-                )
+            frame.rounded_full().child(sidebar_tab_surface(ui, glass))
         };
+        let toast_el = frame.child(self.toast_body(toast, ui, is_error, cx));
         let toast_el = if static_motion {
             let (opacity, lift) = toast_frame(TOAST_HOLD_STAGE, 0.0);
             toast_el

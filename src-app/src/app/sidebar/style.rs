@@ -113,6 +113,13 @@ pub(super) fn sidebar_tab_radius() -> gpui::Pixels {
     crate::ui_primitives::interface_style::pick(gpui::Pixels::MAX, rail_row_radius())
 }
 
+pub(in crate::app) fn sidebar_tab_surface(
+    ui: crate::theme::ColorPalette,
+    glass: bool,
+) -> AnyElement {
+    sidebar_focus_surface(ui, sidebar_tab_radius(), sidebar_selected_fill(ui), glass)
+}
+
 pub(super) fn sidebar_focus_surface(
     ui: crate::theme::ColorPalette,
     radius: gpui::Pixels,
@@ -1211,12 +1218,7 @@ mod tests {
                 .relative()
                 .w(px(200.))
                 .h(px(32.))
-                .child(sidebar_focus_surface(
-                    ui,
-                    sidebar_tab_radius(),
-                    sidebar_selected_fill(ui),
-                    false,
-                ))
+                .child(sidebar_tab_surface(ui, false))
         }
     }
 

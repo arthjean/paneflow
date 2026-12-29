@@ -220,8 +220,8 @@ hides the workspace name while Settings is open.
 | Terminal find bar | Top right of the pane, 10 px from its top and 16 px from its sides | Squircle 8 on `surface_color` with a 1 px `divider_color`, 320 by 36, shadow 4 down and 12 blur in black at 0.5, padding 12 left and 6 right, gap 4: a 13 px search glyph, the field with its caret trail, the count at 12 px (`3/12`, newest first, `0/0` without a match), a 1 by 18 divider, then previous, next and close as 24 px icon buttons with a tooltip; the arrows drop to 0.45 without a match. One bar for the window: it moves to the terminal you focus and keeps its text once closed. While the field holds text, black at 0.25 covers the terminal except the matches, under the cursor. The current match is a `#f5d161` fill with `#141414` text, the others a 1 px `#f5d161` outline of radius 2 | `src-app/src/terminal/find_bar.rs` |
 | File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The compact panel of 5.7 at 560 wide, with the keys and completion of the command palette: the search field, then up to 200 files with a 13 px language icon, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 28 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
 | Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | Its own 300 px panel of 5.7, ten rows before the list scrolls, with the field text at the cursor's column | `src-app/src/terminal/path_picker/` |
-| Toast | Bottom right, 18 px inset | Squircle 20 on `surface_hover_color`, minimum width 220, one header row and an optional action row; a one-line toast is too short for 20, so its corner caps at the height limit and reads as a capsule | `src-app/src/app/notifications.rs` |
-| Key mode badge | Bottom center of the window, 18 px inset, while a key mode is active or a key sequence waits for its next key | A 28 px capsule on the toast's surface, padding 12, gap 6, 12 px text: `Mode` in `text_muted_color` before the mode's name in Medium, `resize`. Several active modes read `jump / resize`, the last entered at the end. A sequence shows the keys pressed so far and an ellipsis, `Ctrl+B …`, after the mode and a colon when both apply. It takes no click, does not animate, and leaves with the mode or the sequence | `render_key_mode_badge` in `src-app/src/app/key_modes.rs` |
+| Toast | Bottom right, 18 px from the right and 20 px above the bottom, clear of the clone bubble | Minimum width 220, wrapping message and optional trailing actions. Rounded uses the selected sidebar tab surface. Classic uses the menu surface. Both follow Glass. | `src-app/src/app/notifications.rs` |
+| Key mode badge | Bottom center of the window, 18 px inset, while a key mode is active or a key sequence waits for its next key | A 28 px capsule on `surface_hover_color`, padding 12, gap 6, 12 px text: `Mode` in `text_muted_color` before the mode's name in Medium, `resize`. Several active modes read `jump / resize`, the last entered at the end. A sequence shows the keys pressed so far and an ellipsis, `Ctrl+B …`, after the mode and a colon when both apply. It takes no click, does not animate, and leaves with the mode or the sequence | `render_key_mode_badge` in `src-app/src/app/key_modes.rs` |
 | Pane banner | Bottom right of its pane, 16 px inset, 340 wide at most | The Settings dialog surface (`kit::floating_card`): opaque `ink.dialog`, 1 px `dialog_edge`, shadow 6 down and 20 blur, radius 12, padding 16. A 13 px Medium headline on two lines at most, an optional 12 px secondary line truncated from its start (the directory of a resume offer), then 14 below, the actions aligned to the end with gap 8: 28 px pill buttons, the secondary action first and the primary last in `#339cff` under a white label (`kit::Tone::Accent`). Shared by program resume offers, conversation offers and write requests; a write request keeps Deny and Allow both secondary | `src-app/src/terminal/view/conversation.rs`, `src-app/src/terminal/view/program_resume_banner.rs` |
 | Worktree removal dialog | Centered | The card of the unsaved files dialog: squircle at `PANE_CARD_RADIUS`, 460 wide, padding 20 over a 0.55 black scrim, the blocking workspaces, tabs and sessions on `surface_hover_color` at 0.5 on radius 8, one kind word per row at 10 px muted, then `Cancel` and a destructive `Remove` | `src-app/src/app/worktree_remove.rs` |
 | Quit dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 460 wide: the question with the session and agent counts (detached terminals are counted and named as such), one muted line of consequence, the `Remember my choice` toggle row on `surface_hover_color` at 0.5 on radius 8 (after a failed stop, a muted 11 px `Show details` trigger with a 12 px chevron instead, collapsed by default, that unfolds a `menu_panel` of the raw host errors, one per line in Geist Mono 11, scrolling past 160 px), then a footer whose alternative destructive action (`destructive_button`) sits alone on the leading edge, apart from `Cancel` and the default action on the trailing edge. The default action is the one Enter runs: a solid `switch_blue` button, or `Cancel` when every other choice ends sessions. When the setting is to stop everything and the window has not reached a server that is starting, the same card shows the server's step and says programs keep running, with only `Cancel` and `Quit anyway`. Tab, Shift-Tab, left and right move a 1 px `outline_color` ring at 0.35, drawn 3 px outside the control with a concentric radius, across the toggle row or the details trigger and the buttons; Enter or Space runs the ringed control and Escape cancels | `src-app/src/app/quit_dialog.rs` |
@@ -263,7 +263,7 @@ Tidepool is the built-in dark default. Default Light is the built-in light defau
 | `cursor`, `cursor_text` | Terminal cursor and the glyph drawn under a block cursor | `#7fd8c4`, `#14181a` | `#1f2328`, `#fafafa` |
 | `terminal_selection_background` | Terminal selection; its foreground is recomputed, never set | `#23393c` | `#b6d5fb` |
 | `surface_color` | Cards inside a panel, menu surfaces, the title bar of Default | `#111516` | `#e6e6e9` |
-| `surface_hover_color` | Pills, search fields, toasts, resting control fill | `#191d1f` | `#d7d7dc` |
+| `surface_hover_color` | Pills, search fields, resting control fill | `#191d1f` | `#d7d7dc` |
 | `divider_color` | Hairlines, card outlines, pane card border | `#42484a` | black at 0.2 |
 | `text_color` | Primary text, icons on hover | `#c8d3d3` | `#111318` |
 | `text_muted_color` | Secondary text, icons at rest, eyebrows | `#949d9e` | `#464a52` |
@@ -383,7 +383,8 @@ reporting no limits draws the bare track and never tints the capsule.
 | Window | 10 | round | 1 px `divider_color` on free edges |
 | Main panel | 10 | round, masked | none |
 | Pane card, right diff dock and welcome screen | 8 (`PANE_RADIUS`) | squircle | 1 px `divider_color`, or `conflict_color` at 0.7 with attention; content stays inside the corner curve through its inset, 10 by 6 for a pane and 8 for the dock body, because GPUI clips to rectangles only. In compact density a pane rounds only the corners it shares with the outer edge of the grid, at the main panel radius 10, and draws its `divider_color` only on those outer sides; attention outlines the whole pane. The dock keeps a full 1 px `divider_color`, which is the line between the grid and the dock |
-| System Info dialog, toast | 20 | squircle | 1 px `divider_color` at 0.6 on a dialog, none on a toast |
+| System Info dialog | 20 | squircle | 1 px `divider_color` at 0.6 |
+| Toast | full in Rounded, 12 in Classic | circular | Glass rim when enabled. Otherwise only Classic has a 1 px edge. |
 | Key mode badge | 14 | squircle, a capsule at 28 px | none |
 | About dialog | 8 (`PANE_RADIUS`) | squircle | 1 px `divider_color` at 0.6 |
 | Settings card | 12 | circular, the surface contract of 4.9 | none |
@@ -401,7 +402,7 @@ reporting no limits draws the bare track and never tints the capsule.
 | Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; 16 px, stroke 2.5 |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
 | Sidebar row glyphs revealed on hover (tab close) | 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
-| Tab icon cards, shared row skin, secondary button, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card, 1 px `divider_color` |
+| Tab icon cards, shared row skin, secondary button, title bar update pill, sidebar update banner | 14 | squircle | tab icon card, 1 px `divider_color` |
 | Tooltip | 4 | round | 1 px `tooltip_border_color` |
 | Theme tile | 16 | squircle in both interface styles | 1 px `divider_color` of the active theme; when selected, a 3 px `accent_color` ring of the active theme around it, 2 px off, concentric at 21 |
 | App icon card | 16 | squircle in both interface styles | the plate and selection ring of the theme tile, 88 by 64, filled `text_color` at 0.035 |
@@ -459,7 +460,7 @@ call site never branches on the style to pick a radius.
 | Icon buttons | small 20 outer with 12 icon, medium 24 outer with 13 icon |
 | Toolbar pill | height 24, padding 8, gap 5 |
 | Filter field | padding 10 by 6, gap 6, 13 px search icon, 16 px clear button with a 10 px glyph |
-| Toast | inset 18, padding 16 by 12, minimum width 220, action buttons 26 tall |
+| Toast, Rounded | Minimum width 220. Padding 18 by 12 without actions. With actions, 18 leading and 8 on the other sides, with 26 px tall capsule buttons. |
 | Scrollbar | width 6, gutter 10, minimum thumb 24, inset 2. Terminal panes overlay it: shown on any viewport move, held 1 s, faded out over 200 ms; hovering the gutter or dragging pins it, grows the thumb to the full gutter and reveals the track over 120 ms; `reduce_motion` snaps both |
 | Diff | body inset 8 on the sides and bottom, row 20, file header 32 and sticky at the same height, 8 after an expanded file, hunk separator 24 inset 8 with a 32 expand cell, a gap of 2 and radius 6, gutter of 2 characters, the line number (3 digits at least) and 1 character, then a 2 px gap in the background color and 1 character before the code, change bar 4, split divider 2, column header 30, minimum split column 360, revert chip 56 by 16 inset 10 |
 | Changes toolbar and tree | toolbar row 28 with 8 below, controls 24, layout segments 20 tall, icons 14; tree 40 % of the dock between 160 and 256 wide, header 28, rows 24 inset 6, indentation 12, icons 14, chevrons 12 |
@@ -622,13 +623,14 @@ menus, and motion are shared by every style.
 | Rounded | The continuous corners and radii of 4.4 on the chrome; circular corners on a 6, 8, 12, 14 scale on menus, select popups, the usage bubble and settings cards | A `text_color` edge at 0.12 on menus and select popups, which carry the panel shadow of the shadow inventory below; toasts carry a two-layer shadow (0 6 20 at 0.10, 0 1 3 at 0.10); a `divider_color` edge at 0.6 and no shadow elsewhere |
 
 The **Glass** switch uses `glass_panes` to light the edges of comfortable pane
-cards in either interface style. Both interface styles support Themed and
+cards, selected sidebar tabs, and toasts in either interface style. Both interface styles support Themed and
 Blended backgrounds with Glass enabled. Comfortable panes have 8 px corners
 and 8 px gaps. Compact panes meet at shared dividers, and floating panes keep
 their solid edges. Dark themes use a 10 px inner falloff along the rim.
 
-The Rounded style draws three shapes. Its chrome (pane cards, tabs, the
-Settings navigation rows, dialogs, toasts, the command palette, the pane palette, buttons) keeps the
+The Rounded style draws three shapes. Selected sidebar tabs and toasts use
+capsules. Its chrome (pane cards, Settings navigation rows, dialogs, the
+command palette, the pane palette, buttons) keeps the
 squircles of 4.4. Four surface families draw the surface shape instead: popup
 and context menus, select popups, the sidebar usage bubble, and settings
 cards. Workspaces and tabs share `rail_row_radius()` with Settings navigation.
@@ -681,7 +683,7 @@ and the composer at radius 12; a menu at radius 14 with 6 px of padding.
 
 | Design radius (4.4) | Classic radius | Surfaces |
 | --- | --- | --- |
-| 20 and above | 12 | Settings card, dialog, toast, and a pane card outside the edge-to-edge shell |
+| 20 and above | 12 | Settings card, dialog, and a pane card outside the edge-to-edge shell |
 | 16 to 19 | 14 | Menu, select popup |
 | 8 to 15 | 6 under 26 px of height, 8 from 26 px | Buttons, sidebar controls, inputs, terminal find bar, tab icon cards |
 | Under 8 | The design radius, capped at 6 | Header controls, inline actions, badges, chips |
@@ -2238,8 +2240,12 @@ Every other target clones with git.
 
 ### 5.8 Feedback
 
-Toasts stack bottom right on a squircle 20 of `surface_hover_color` with 12.5 px text and
-26 px squircle 14 action buttons at 12 px Medium on `text_color` at 0.08 to 0.12.
+Toasts appear one at a time at the bottom right. The 12.5 px message wraps
+beside the actions. In Rounded, the fill and Glass edge follow the same
+capsule as a selected sidebar tab, even when the message spans several lines.
+The toast grows on both sides to keep the first and last lines clear of the
+curved ends. Rounded action labels use 12 px Medium on `text_color` at 0.08,
+rising to 0.12 on hover.
 A success toast carries no icon; error messages are detected
 and get the 15 px error icon. The release toast is an ordinary toast: the line
 `Updated to Paneflow x.y.z` and a `View release notes` action that opens
