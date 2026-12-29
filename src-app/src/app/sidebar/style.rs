@@ -706,25 +706,31 @@ pub(super) fn render_diffstat_counts(
     stats: &crate::workspace::GitDiffStats,
     ui: crate::theme::ColorPalette,
 ) -> gpui::Div {
+    let counts = [
+        ('+', stats.insertions, ui.added_color),
+        ('−', stats.deletions, ui.deleted_color),
+    ];
     div()
         .flex_none()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.))
+        .gap(px(6.))
         .text_size(crate::ui_primitives::BODY)
         .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
         .font_features(tabular_numerals())
-        .child(
-            div()
-                .text_color(ui.added_color)
-                .child(format!("+{}", stats.insertions)),
-        )
-        .child(
-            div()
-                .text_color(ui.deleted_color)
-                .child(format!("\u{2212}{}", stats.deletions)),
-        )
+        .text_color(ui.text_muted_color)
+        .children(counts.into_iter().filter(|&(_, count, _)| count > 0).map(
+            |(sign, count, color)| {
+                let style = gpui::HighlightStyle {
+                    color: Some(color),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                gpui::StyledText::new(format!("{sign}{count}"))
+                    .with_highlights([(0..sign.len_utf8(), style)])
+            },
+        ))
 }
 
 impl PaneFlowApp {
@@ -754,6 +760,34 @@ mod tests {
         AvailableSpace, InteractiveElement, ParentElement, Styled, TestAppContext, div, point, px,
         size,
     };
+
+    #[gpui::test]
+    fn zero_counts_take_no_room_in_the_sidebar(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let mut width = |insertions, deletions| {
+            let stats = crate::workspace::GitDiffStats {
+                insertions,
+                deletions,
+                ..Default::default()
+            };
+            cx.draw(
+                point(px(0.), px(0.)),
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                |_, _| {
+                    div().flex().child(
+                        render_diffstat_counts(&stats, crate::theme::active_palette())
+                            .debug_selector(|| "counts".into()),
+                    )
+                },
+            );
+            cx.debug_bounds("counts").unwrap().size.width
+        };
+        assert_eq!(width(0, 0), px(0.));
+        let added = width(484, 0);
+        let deleted = width(0, 78);
+        assert!(added > px(0.) && deleted > px(0.));
+        assert_eq!(width(484, 78), added + px(6.) + deleted);
+    }
 
     #[gpui::test]
     fn row_glyphs_share_the_row_vertical_center(cx: &mut TestAppContext) {

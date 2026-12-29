@@ -225,7 +225,11 @@ impl PaneFlowApp {
                     .flex_row()
                     .items_center()
                     .max_w_full()
-                    .pl(px(SIDEBAR_HEADING_GAP))
+                    .pl(px(if has_diffstat && lane_slot.is_none() {
+                        SIDEBAR_TITLE_ROW_GAP
+                    } else {
+                        SIDEBAR_HEADING_GAP
+                    }))
                     .children(lane_slot.map(|slot| {
                         div()
                             .flex_none()
