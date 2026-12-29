@@ -641,7 +641,7 @@ impl PaneFlowApp {
                             .bg(crate::app::constants::sidebar_tab_hover_background())
                             .text_color(ui.text_color)
                     })
-                    .cursor_pointer()
+                    .cursor_default()
             };
             let host = id.clone();
             let open = match item.install_address() {
@@ -730,7 +730,7 @@ impl PaneFlowApp {
                         .role(Role::TreeItem)
                         .aria_level(1)
                         .aria_selected(selected)
-                        .cursor_pointer()
+                        .cursor_default()
                         .rounded(SIDEBAR_TAB_CORNER_RADIUS)
                         .when(selected, |row| {
                             row.bg(crate::app::constants::sidebar_tab_hover_background())
@@ -865,7 +865,7 @@ impl PaneFlowApp {
                 None,
                 Some(hover_bg),
             )
-            .cursor_pointer()
+            .cursor_default()
             .on_activate(cx.listener(|_this, _: &ClickEvent, _window, cx| {
                 crate::worker_bootstrap::retry();
                 cx.notify();

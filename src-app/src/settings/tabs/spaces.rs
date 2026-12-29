@@ -1006,7 +1006,7 @@ impl PaneFlowApp {
             .relative()
             .flex_none()
             .size(px(IDENTITY_MARK))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .role(gpui::accesskit::Role::Button)
             .aria_label(format!("{action} for space {}", space.name))
             .opaque_keyboard_stop(px(IDENTITY_MARK / 2.))
@@ -1183,7 +1183,7 @@ impl PaneFlowApp {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .cursor(CursorStyle::PointingHand)
+                    .cursor(CursorStyle::Arrow)
                     .when(selected, |target| {
                         target.border_1().border_color(ink.secondary)
                     })
@@ -1715,7 +1715,7 @@ fn preset_chip(
         .pr(px(PRESET_PADDING_X))
         .rounded(px(PRESET_RADIUS))
         .bg(ink.well)
-        .cursor(CursorStyle::PointingHand)
+        .cursor(CursorStyle::Arrow)
         .hover(move |style| style.bg(ink.well_hover))
         .active(move |style| style.bg(ink.well_pressed))
         .accessible_control(

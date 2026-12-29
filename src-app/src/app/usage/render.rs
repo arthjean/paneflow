@@ -87,7 +87,7 @@ impl PaneFlowApp {
         .aria_label(view.capsule.accessible_name())
         .aria_expanded(open)
         .delayed_tooltip(text_tooltip(view.capsule.tooltip()))
-        .cursor_pointer()
+        .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -174,7 +174,7 @@ impl PaneFlowApp {
             .flex_row()
             .items_center()
             .gap(px(8.))
-            .cursor_pointer()
+            .cursor_default()
             .child(
                 div()
                     .absolute()

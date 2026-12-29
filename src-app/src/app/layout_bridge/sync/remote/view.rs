@@ -715,7 +715,7 @@ fn button(
         .id(label.clone())
         .role(Role::Button)
         .aria_label(label.clone())
-        .cursor_pointer()
+        .cursor_default()
         .px_1()
         .rounded_sm()
         .hover(|style| style.bg(crate::app::constants::sidebar_tab_hover_background()))

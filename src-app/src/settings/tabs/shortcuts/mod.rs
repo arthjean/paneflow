@@ -620,7 +620,7 @@ impl PaneFlowApp {
             .rounded(toggle_radius)
             .bg(toggle_rest)
             .hover(move |style| style.bg(toggle_hover))
-            .cursor_pointer()
+            .cursor_default()
             .accessible_control(
                 gpui::accesskit::Role::Button,
                 if armed {
@@ -977,7 +977,7 @@ fn recorder(
         .border_1()
         .border_color(edge.unwrap_or(gpui::transparent_black()))
         .bg(resting)
-        .cursor_pointer()
+        .cursor_default()
         .when_some(hovered, |button, hovered| {
             button
                 .hover(move |style| style.bg(hovered))

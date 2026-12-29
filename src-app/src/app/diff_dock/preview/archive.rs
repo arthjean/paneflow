@@ -631,7 +631,7 @@ impl ArchiveView {
                     })
                     .when(!current, |crumb| {
                         crumb
-                            .cursor(CursorStyle::PointingHand)
+                            .cursor(CursorStyle::Arrow)
                             .hover(|style| style.bg(ui.surface_hover_color))
                             .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.go_to(depth, cx);
@@ -710,7 +710,7 @@ impl Render for ArchiveView {
                             .items_center()
                             .gap(px(6.))
                             .px(px(8.))
-                            .cursor(CursorStyle::PointingHand)
+                            .cursor(CursorStyle::Arrow)
                             .hover(move |style| style.bg(hover))
                             .on_activate(move |_, _, cx| {
                                 entity.update(cx, |view, cx| view.back(cx));
@@ -736,7 +736,7 @@ impl Render for ArchiveView {
                         .flex_row()
                         .items_center()
                         .when(is_dir, |el| {
-                            el.cursor(CursorStyle::PointingHand)
+                            el.cursor(CursorStyle::Arrow)
                                 .hover(move |style| style.bg(hover))
                                 .on_activate(move |_, _, cx| {
                                     let name = name.clone();

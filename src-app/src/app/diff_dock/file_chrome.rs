@@ -238,7 +238,7 @@ pub(super) fn render_file_breadcrumbs(
         let label = if crumb.is_dir {
             let path = crumb.path.clone();
             label
-                .cursor_pointer()
+                .cursor_default()
                 .accessible_control(gpui::accesskit::Role::Link, crumb.label.clone())
                 .animated_hover_bg(
                     gpui::transparent_black(),

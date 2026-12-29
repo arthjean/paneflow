@@ -242,7 +242,7 @@ pub(crate) fn switch(
             .w(px(WIDTH))
             .h(px(HEIGHT))
             .focusable()
-            .cursor(gpui::CursorStyle::PointingHand)
+            .cursor(gpui::CursorStyle::Arrow)
             .role(gpui::accesskit::Role::Switch)
             .aria_label(label.into())
             .aria_toggled(if on {

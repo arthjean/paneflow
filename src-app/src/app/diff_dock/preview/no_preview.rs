@@ -65,7 +65,7 @@ fn action_button(
     let button = button.debug_selector(|| id.to_string());
     match on_click {
         Some(on_click) => button
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .hover(|style| style.bg(ui.surface_hover_color))
             .on_activate(move |event, window, cx| on_click(event, window, cx))
             .into_any_element(),

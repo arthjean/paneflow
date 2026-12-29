@@ -743,7 +743,7 @@ fn render_agents_header(
                 .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui.text_muted_color)
-                .cursor_pointer()
+                .cursor_default()
                 .debug_selector(|| "agents-toggle".into())
                 .role(Role::Button)
                 .aria_label("Agents")

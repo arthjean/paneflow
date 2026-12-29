@@ -142,9 +142,7 @@ fn about_update_control(
         )
     };
     crate::ui_primitives::squircle_skin(
-        shell
-            .cursor(gpui::CursorStyle::PointingHand)
-            .text_color(ink),
+        shell.cursor(gpui::CursorStyle::Arrow).text_color(ink),
         "about-check-updates-squircle",
         crate::ui_primitives::ROW_RADIUS,
         Some(resting),

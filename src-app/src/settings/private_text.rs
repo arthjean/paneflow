@@ -131,7 +131,7 @@ pub(crate) fn private_text(
         .id(SharedString::from(format!("private-text-{key}")))
         .min_w_0()
         .rounded(px(FOCUS_RADIUS))
-        .cursor_pointer()
+        .cursor_default()
         .tab_index(0)
         .focus_visible(move |style| style.shadow(ring.clone()))
         .accessible_control(

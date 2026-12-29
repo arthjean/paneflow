@@ -154,7 +154,7 @@ impl FilesSidebar {
             .rounded(px(6.))
             .border_1()
             .border_color(ui.divider_color)
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .hover(|style| style.bg(ui.surface_hover_color))
             .text_size(crate::ui_primitives::BODY)
             .text_color(ui.text_color)

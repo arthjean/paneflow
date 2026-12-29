@@ -1813,7 +1813,7 @@ sentence on a second line at 0.7 of that ink (`While a pane has focus.`), then
 A row is the action at 12 px Medium in `text_color`, truncated with its full text in
 a tooltip and never narrower than 96 px, and its control 16 px after it: a
 24 px recorder button filled with `text_color` at 0.06 and 0.12 on hover, the
-fill of `soft_skin` so it reads on any card surface (pointing hand),
+fill of `soft_skin` so it reads on any card surface,
 showing the chord as one run of 12 px Medium text, alternate chords separated
 by a regular `or` in `text_muted_color`, or a muted `None` when unassigned. A key
 sequence shows its keys apart (`Ctrl+B C`), and a key of a mode follows the
@@ -2331,8 +2331,8 @@ every modal answers Enter and Escape.
 
 ### 6.2 Pointer
 
-The shell cursor is Arrow. `PointingHand` appears only on rows and buttons
-that act; text fields show the text cursor; dividers show column or row
+Buttons, rows, links, and terminal pointer requests use the default
+arrow. Text fields show the text cursor. Dividers show column or row
 resize. Hover reveals destructive or secondary controls (the pane close
 button, sidebar row actions) rather than showing them at rest; the primary
 pane actions stay visible. Drag and drop is available for panes into

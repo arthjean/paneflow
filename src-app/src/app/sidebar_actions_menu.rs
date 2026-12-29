@@ -181,7 +181,7 @@ impl PaneFlowApp {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .cursor_default()
             .delayed_tooltip(crate::ui_primitives::text_tooltip("Settings"))
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.open_settings_window(window, cx);

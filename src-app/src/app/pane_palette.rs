@@ -839,7 +839,7 @@ impl PaneFlowApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor(CursorStyle::PointingHand)
+                    .cursor(CursorStyle::Arrow)
                     .hover(move |style| {
                         style.bg(crate::ui_primitives::icon_button_wash(ui.text_color))
                     })
@@ -1174,7 +1174,7 @@ impl PaneFlowApp {
                     .path("icons/chevron-down.svg")
                     .text_color(ui.text_muted_color),
             )
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 if let Some(draft) = this
@@ -1430,7 +1430,7 @@ fn palette_preset_row(
     .when(!launchable, |row| {
         row.aria_description(PRESET_NOT_INSTALLED)
     })
-    .cursor(CursorStyle::PointingHand)
+    .cursor(CursorStyle::Arrow)
     .gap(px(8.))
     .h(px(34.))
     .child(icon)
@@ -1484,7 +1484,7 @@ fn palette_branch_trigger(
     .role(Role::Button)
     .aria_label(SharedString::from(branch_trigger_label(&current)))
     .aria_expanded(open)
-    .cursor(CursorStyle::PointingHand)
+    .cursor(CursorStyle::Arrow)
     .child(
         svg()
             .size(px(11.))
@@ -1527,7 +1527,7 @@ fn palette_worktree_switch(worktree: bool, ui: crate::theme::ColorPalette) -> St
         .gap(px(6.))
         .rounded(px(6.))
         .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.05)))
-        .cursor(CursorStyle::PointingHand)
+        .cursor(CursorStyle::Arrow)
         .child(
             div()
                 .flex_1()

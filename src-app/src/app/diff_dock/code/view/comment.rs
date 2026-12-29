@@ -682,7 +682,7 @@ impl CodeView {
                 .justify_center()
                 .rounded(px(COMMENT_BUTTON_RADIUS))
                 .bg(palette.add_button)
-                .cursor(CursorStyle::PointingHand)
+                .cursor(CursorStyle::Arrow)
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(COMMENT_BUTTON_TOOLTIP)
                 .delayed_tooltip(crate::ui_primitives::text_tooltip(COMMENT_BUTTON_TOOLTIP))
@@ -747,7 +747,7 @@ impl CodeView {
                 button
                     .bg(palette.primary)
                     .text_color(palette.on_primary)
-                    .cursor(CursorStyle::PointingHand)
+                    .cursor(CursorStyle::Arrow)
                     .hover(|style| style.opacity(0.9))
                     .on_activate(cx.listener(|view, _: &ClickEvent, window, cx| {
                         view.request_send_comment(window, cx);
@@ -768,7 +768,7 @@ impl CodeView {
             .text_size(crate::ui_primitives::BODY)
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.placeholder)
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .hover(|style| style.bg(palette.ghost_hover).text_color(ui.text_color))
             .on_activate(cx.listener(|view, _: &ClickEvent, window, cx| {
                 view.cancel_comment(window, cx);

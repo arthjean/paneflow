@@ -382,7 +382,7 @@ pub fn secondary_button(
             .id(id.clone())
             .px(px(10.))
             .py(px(4.))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .text_size(px(12.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(ui.text_color),
@@ -460,7 +460,7 @@ pub(crate) fn raised_skin(
         .group(group.clone())
         .shadow(vec![lift])
         .active(|style| style.shadow(Vec::new()))
-        .cursor(CursorStyle::PointingHand)
+        .cursor(CursorStyle::Arrow)
         .child(
             div()
                 .absolute()
@@ -539,7 +539,7 @@ pub fn solid_button(
             .id(id)
             .px(px(10.))
             .py(px(4.))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .text_size(px(12.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(gpui::white()),
@@ -1363,7 +1363,7 @@ pub fn select_item_shaped(
             .flex_row()
             .items_center()
             .gap(px(8.))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .text_size(menu_text_size())
             .font_weight(menu_text_weight()),
         group,
@@ -1506,7 +1506,7 @@ pub(crate) fn settings_breadcrumb(
             div()
                 .id(id)
                 .flex_none()
-                .cursor(CursorStyle::PointingHand)
+                .cursor(CursorStyle::Arrow)
                 .text_size(px(PAGE_TITLE_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ui.text_muted_color)

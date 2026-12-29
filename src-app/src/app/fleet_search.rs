@@ -361,7 +361,7 @@ impl PaneFlowApp {
                     .py(px(7.))
                     .text_size(px(12.))
                     .bg(resting_background)
-                    .cursor_pointer()
+                    .cursor_default()
                     .animated_hover(move |style, delta| {
                         style.bg(lerp_color(
                             resting_background,

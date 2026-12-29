@@ -749,7 +749,7 @@ impl PaneFlowApp {
             .py(px(10.))
             .rounded(px(QUIT_REMEMBER_RADIUS))
             .bg(with_alpha(ui.surface_hover_color, 0.5))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.activate_quit_action(QuitAction::ToggleRemember, window, cx);
                 cx.stop_propagation();
@@ -781,7 +781,7 @@ impl PaneFlowApp {
                     .flex_row()
                     .items_center()
                     .gap(px(4.))
-                    .cursor(CursorStyle::PointingHand)
+                    .cursor(CursorStyle::Arrow)
                     .text_size(LABEL_SM)
                     .text_color(ui.text_muted_color)
                     .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {

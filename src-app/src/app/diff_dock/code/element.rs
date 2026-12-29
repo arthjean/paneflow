@@ -1494,7 +1494,7 @@ impl Element for CodeElement {
                     ));
                 }
                 if layout.marker_pointer {
-                    window.set_cursor_style(CursorStyle::PointingHand, &layout.marker_hitbox);
+                    window.set_cursor_style(CursorStyle::Arrow, &layout.marker_hitbox);
                 }
                 for g in layout.glyphs {
                     if let Some(clip) = g.clip {

@@ -482,7 +482,7 @@ impl PaneFlowApp {
             .border_color(ui.divider_color)
             .bg(fill.alpha(1.))
             .shadow(shadow(offset, blur, alpha))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let next = hovered.then_some(id);
                 let current = this.floating_windows.hovered_capsule;

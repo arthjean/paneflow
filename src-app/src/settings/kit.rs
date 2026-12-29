@@ -630,7 +630,7 @@ pub(crate) fn link_row(
     row_frame()
         .flex_nowrap()
         .id(id.into())
-        .cursor(gpui::CursorStyle::PointingHand)
+        .cursor(gpui::CursorStyle::Arrow)
         .when(place.rounds_top(), |row| row.rounded_t(inner))
         .when(place.rounds_bottom(), |row| row.rounded_b(inner))
         .tab_index(0)
@@ -734,7 +734,7 @@ pub(crate) fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor(gpui::CursorStyle::PointingHand)
+        .cursor(gpui::CursorStyle::Arrow)
         .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ink.primary)))
         .active(move |style| style.bg(ink.pressed))
         .accessible_control(gpui::accesskit::Role::Button, label)
@@ -840,7 +840,7 @@ pub(crate) fn button_with(
         .when(!enabled, |button| button.opacity(DISABLED_OPACITY))
         .when(interactive, move |button| {
             button
-                .cursor(gpui::CursorStyle::PointingHand)
+                .cursor(gpui::CursorStyle::Arrow)
                 .hover(move |style| style.bg(hover).text_color(text_hover))
                 .active(move |style| style.bg(pressed).text_color(text_hover))
         })
@@ -1025,7 +1025,7 @@ pub(crate) fn step_button(
         .when(!enabled, |button| button.opacity(DISABLED_OPACITY))
         .when(enabled, move |button| {
             button
-                .cursor(gpui::CursorStyle::PointingHand)
+                .cursor(gpui::CursorStyle::Arrow)
                 .hover(move |style| style.bg(ink.well_hover))
                 .active(move |style| style.bg(ink.well_pressed))
         })

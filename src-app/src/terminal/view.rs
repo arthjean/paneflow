@@ -46,8 +46,7 @@ fn pointer_cursor_style(shape: MouseShape) -> gpui::CursorStyle {
     match shape {
         MouseShape::Text => Style::IBeam,
         MouseShape::VerticalText => Style::IBeamCursorForVerticalLayout,
-        MouseShape::Default => Style::Arrow,
-        MouseShape::Pointer => Style::PointingHand,
+        MouseShape::Default | MouseShape::Pointer => Style::Arrow,
         MouseShape::ContextMenu => Style::ContextualMenu,
         MouseShape::Crosshair | MouseShape::Cell => Style::Crosshair,
         MouseShape::Alias => Style::DragLink,
@@ -1430,10 +1429,11 @@ impl TerminalView {
 
 impl TerminalView {
     fn pointer_style(&self, mouse_position: gpui::Point<gpui::Pixels>) -> gpui::CursorStyle {
-        if self.scrollbar_grabbed() || self.scrollbar_gutter_contains(mouse_position) {
+        if self.scrollbar_grabbed()
+            || self.scrollbar_gutter_contains(mouse_position)
+            || self.ctrl_hovered_link.is_some()
+        {
             gpui::CursorStyle::Arrow
-        } else if self.ctrl_hovered_link.is_some() {
-            gpui::CursorStyle::PointingHand
         } else {
             pointer_cursor_style(self.terminal.session_backend().mouse_shape())
         }
@@ -4354,7 +4354,7 @@ mod tests {
         terminal.update(cx, |view, _| {
             view.terminal.write_output(b"\x1b]22;pointer\x1b\\");
         });
-        assert_eq!(pointer(cx), gpui::CursorStyle::PointingHand);
+        assert_eq!(pointer(cx), gpui::CursorStyle::Arrow);
 
         let on_scrollbar = gpui::point(gpui::px(305.0), gpui::px(40.0));
         terminal.update(cx, |view, _| {
@@ -4379,7 +4379,7 @@ mod tests {
             gpui::CursorStyle::Arrow,
             "the scrollbar keeps the arrow over a requested pointer shape"
         );
-        assert_eq!(pointer(cx), gpui::CursorStyle::PointingHand);
+        assert_eq!(pointer(cx), gpui::CursorStyle::Arrow);
 
         terminal.update(cx, |view, _| {
             view.terminal.write_output(b"\x1b]22;col-resize\x1b\\");
@@ -4396,7 +4396,7 @@ mod tests {
                 col: None,
             });
         });
-        assert_eq!(pointer(cx), gpui::CursorStyle::PointingHand);
+        assert_eq!(pointer(cx), gpui::CursorStyle::Arrow);
         assert_eq!(
             terminal.read_with(cx, |view, _| view.pointer_style(on_scrollbar)),
             gpui::CursorStyle::Arrow,
@@ -4420,7 +4420,7 @@ mod tests {
                 Style::IBeamCursorForVerticalLayout,
             ),
             (MouseShape::Default, Style::Arrow),
-            (MouseShape::Pointer, Style::PointingHand),
+            (MouseShape::Pointer, Style::Arrow),
             (MouseShape::ContextMenu, Style::ContextualMenu),
             (MouseShape::Crosshair, Style::Crosshair),
             (MouseShape::Cell, Style::Crosshair),

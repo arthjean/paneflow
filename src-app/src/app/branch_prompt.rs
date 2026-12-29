@@ -222,7 +222,7 @@ impl PaneFlowApp {
                     } else {
                         ui.accent_color
                     })
-                    .when(!running, |d| d.cursor_pointer())
+                    .when(!running, |d| d.cursor_default())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.branch_prompt_confirm(cx);

@@ -1104,7 +1104,7 @@ pub(crate) fn filter_field(
                     .justify_center()
                     .rounded_full()
                     .bg(ui.text_muted_color.opacity(0.2))
-                    .cursor_pointer()
+                    .cursor_default()
                     .accessible_control(gpui::accesskit::Role::Button, clear_label)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(on_clear)

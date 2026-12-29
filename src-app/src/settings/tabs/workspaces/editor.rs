@@ -136,7 +136,7 @@ impl PaneFlowApp {
             .gap(px(8.))
             .px(px(PICKER_PADDING_X))
             .rounded(px(PICKER_RADIUS))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .hover(move |style| style.bg(ink.well))
             .active(move |style| style.bg(ink.well_hover))
             .accessible_control(gpui::accesskit::Role::Button, "Choose the project folder")
@@ -352,7 +352,7 @@ impl PaneFlowApp {
             .flex()
             .items_center()
             .overflow_hidden()
-            .cursor(CursorStyle::PointingHand);
+            .cursor(CursorStyle::Arrow);
         let frame = if upright {
             frame
                 .flex_col()
@@ -429,7 +429,7 @@ impl PaneFlowApp {
                     .rounded_full()
                     .when(selected, |pill| pill.bg(ink.well))
                     .hover(move |style| style.bg(hover))
-                    .cursor_pointer()
+                    .cursor_default()
                     .role(gpui::accesskit::Role::RadioButton)
                     .aria_label(*label)
                     .aria_toggled(if selected {
@@ -573,7 +573,7 @@ impl PaneFlowApp {
                     .rounded_full()
                     .when(selected, |pill| pill.bg(ink.well))
                     .hover(move |style| style.bg(hover))
-                    .cursor_pointer()
+                    .cursor_default()
                     .text_size(px(kit::SIZE_SM))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(label_ink)
