@@ -708,6 +708,13 @@ mod tests {
 
     #[test]
     fn a_pane_opens_on_a_disk_without_access_filters_as_it_did_before() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_pane_opens_on_a_disk_without_access_filters_as_it_did_before,
+        )
+        .unwrap()
+        {
+            return;
+        }
         log::set_logger(&Warnings).unwrap();
         log::set_max_level(log::LevelFilter::Warn);
         for request in [Request::ReadFilters, Request::SetFilters] {
