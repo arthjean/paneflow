@@ -172,12 +172,12 @@ struct FilterDrivers {
 }
 
 impl FilterDrivers {
-    fn neutralize(&self, command: &mut Command) -> Result<(), String> {
+    fn remember_in(&self, command: &mut Command) -> Result<(), String> {
         let drivers = self.resolved.get_or_init(|| {
             crate::command::filter_drivers_in(Some(&self.cwd))
                 .map_err(|error| error.of("git config"))
         });
-        crate::command::neutralize_filters(command, drivers.as_ref().map_err(Clone::clone)?);
+        crate::command::remember_the_filters_of(command, drivers.as_ref().map_err(Clone::clone)?);
         Ok(())
     }
 }
@@ -255,15 +255,15 @@ impl IndexSnapshot {
         command.env("GIT_INDEX_FILE", self.private_index_path());
     }
 
-    pub fn neutralize_filters(&self, command: &mut Command) -> Result<(), String> {
-        self.filters.neutralize(command)
+    pub fn remember_the_filters_in(&self, command: &mut Command) -> Result<(), String> {
+        self.filters.remember_in(command)
     }
 
     pub fn git<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Result<Command, String> {
         let mut command = git(GitProfile::Probe, args);
         command.current_dir(&self.cwd);
         self.apply(&mut command);
-        self.neutralize_filters(&mut command)?;
+        self.remember_the_filters_in(&mut command)?;
         Ok(command)
     }
 }
@@ -714,7 +714,7 @@ fn list_entries(
     );
     command.current_dir(cwd);
     command.env("GIT_INDEX_FILE", private_index);
-    filters.neutralize(&mut command)?;
+    filters.remember_in(&mut command)?;
     let stdout = stdout_of(command, deadline, LISTING_STDOUT_CAP)?;
     parse_debug_listing(&stdout)
 }

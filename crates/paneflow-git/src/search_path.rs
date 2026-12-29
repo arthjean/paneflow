@@ -22,7 +22,10 @@ mod git_for_windows;
 
 const PATH: &str = "PATH";
 
-const PLACES_PROGRAMS_ARE_READ_FROM: [&str; 2] = ["BASH_ENV", "GIT_EXEC_PATH"];
+#[cfg(windows)]
+const NO_PROGRAM_OF_THE_CURRENT_FOLDER: &str = "NoDefaultCurrentDirectoryInExePath";
+
+const PLACES_PROGRAMS_ARE_READ_FROM: [&str; 3] = ["BASH_ENV", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"];
 
 const PROGRAMS_GIT_AND_SSH_START: [&str; 7] = [
     "GIT_ASKPASS",
@@ -176,7 +179,8 @@ impl LeftOut {
 
 pub fn vet_every_launch() {
     paneflow_process::vet_every_launch_with(|command| {
-        keep_panes_out_of_the_search_of(command).map(drop)
+        keep_panes_out_of_the_search_of(command)?;
+        crate::leads::ssh::refuse_to_connect_through_a_pane(command)
     });
 }
 
@@ -198,6 +202,10 @@ pub(crate) fn keep_panes_out_of_the_path_of(
     let places = LazyCell::new(|| panes.iter().map(|pane| place_of(pane)).collect());
     let is_in_a_pane = |place: &Path| is_in_a_pane(place, &panes, &places);
 
+    #[cfg(windows)]
+    if starts_ssh(Path::new(command.get_program())) {
+        command.env(NO_PROGRAM_OF_THE_CURRENT_FOLDER, "1");
+    }
     for name in PLACES_PROGRAMS_ARE_READ_FROM {
         let place = variable_of(command, name).map(PathBuf::from);
         if place.is_some_and(|place| !place.is_absolute() || is_in_a_pane(&place)) {
@@ -304,6 +312,14 @@ fn links_of_the_path(path: &OsStr, panes: &[PathBuf]) -> Arc<HashMap<String, Vec
         links: Arc::clone(&links),
     });
     links
+}
+
+#[cfg(windows)]
+fn starts_ssh(program: &Path) -> bool {
+    let name = program.file_stem().unwrap_or_default();
+    ["gh", "git", "ssh"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 fn files_a_shell_starts_with(shell: &OsStr, command: &Command) -> Vec<PathBuf> {

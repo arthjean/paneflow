@@ -26,6 +26,9 @@ mod programs_in_settings_tests;
 #[path = "settings_ssh_reads_tests.rs"]
 mod settings_ssh_reads;
 
+#[path = "ssh_paneflow_starts_tests.rs"]
+mod ssh_paneflow_starts;
+
 #[path = "programs_through_ssh_tests.rs"]
 mod programs_through_ssh;
 

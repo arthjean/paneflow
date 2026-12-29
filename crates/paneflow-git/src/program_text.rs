@@ -1,5 +1,7 @@
 pub(crate) const UNKNOWN: char = '\0';
 
+const THE_PATH_IT_HAD: char = '\u{e001}';
+
 const MOST_NESTED_TEXTS: usize = 8;
 
 const COME_BEFORE_A_PROGRAM: &[&str] = &[
@@ -51,6 +53,14 @@ pub(crate) fn places_in(word: &str) -> Vec<&str> {
         .filter_map(without_its_option)
         .filter(|place| !place.is_empty())
         .collect()
+}
+
+pub(crate) fn path_set_by(word: &str) -> Option<&str> {
+    let after = word.strip_prefix("PATH")?;
+    match after.strip_prefix("+=") {
+        Some(added) => Some(added.trim_start_matches(':')),
+        None => after.strip_prefix('='),
+    }
 }
 
 pub(crate) fn is_an_assignment(text: &str) -> bool {
@@ -112,6 +122,16 @@ impl Letters<'_> {
         std::iter::from_fn(|| self.0.next_if(is_of_a_name)).collect()
     }
 
+    fn is_the_path_itself(&mut self) -> bool {
+        let mut ahead = Letters(self.0.clone());
+        let is_in_braces = ahead.follows('{');
+        let is_it = ahead.name() == "PATH" && (!is_in_braces || ahead.follows('}'));
+        if is_it {
+            self.0 = ahead.0;
+        }
+        is_it
+    }
+
     fn until(&mut self, end: char) -> String {
         self.0
             .by_ref()
@@ -158,7 +178,12 @@ impl Reader<'_> {
                     }
                 }
                 '$' | '`' | '%' => {
-                    let known = self.expanded(letter, &mut letters);
+                    let sets_the_path = word.as_deref().and_then(path_set_by).is_some();
+                    let known = if sets_the_path && letters.is_the_path_itself() {
+                        THE_PATH_IT_HAD.to_string()
+                    } else {
+                        self.expanded(letter, &mut letters)
+                    };
                     *word.get_or_insert_default() += &known;
                 }
                 _ if is_quoted => word.get_or_insert_default().push(letter),

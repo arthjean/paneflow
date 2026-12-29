@@ -204,7 +204,7 @@ fn run_hash_object(
         command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &location.objects);
     }
     if conversion == Conversion::Filtered {
-        snapshot.neutralize_filters(&mut command)?;
+        snapshot.remember_the_filters_in(&mut command)?;
     }
     let mut stdin = Vec::new();
     for member in members {

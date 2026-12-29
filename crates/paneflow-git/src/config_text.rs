@@ -67,6 +67,41 @@ pub(crate) fn entries(text: &str) -> Vec<Entry> {
     entries
 }
 
+pub(crate) fn given_as_parameters(text: &str) -> Vec<(String, Option<String>)> {
+    let mut settings = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some((given, after)) = dequoted(rest) {
+        let (setting, after) = match (after.strip_prefix('='), given.split_once('=')) {
+            (Some(after), _) => match dequoted(after) {
+                Some((value, after)) => ((given, Some(value)), after),
+                None => ((given, None), after),
+            },
+            (None, Some((key, value))) => ((key.to_string(), Some(value.to_string())), after),
+            (None, None) => ((given, None), after),
+        };
+        settings.push(setting);
+        rest = after.trim_start();
+    }
+    settings
+}
+
+fn dequoted(text: &str) -> Option<(String, &str)> {
+    let mut read = String::new();
+    let mut rest = text.strip_prefix('\'')?;
+    loop {
+        let (inside, after) = rest.split_once('\'')?;
+        read += inside;
+        let escaped = ["\\''", "\\!'"]
+            .iter()
+            .find_map(|escaped| Some((&escaped[1..2], after.strip_prefix(escaped)?)));
+        let Some((letter, after)) = escaped else {
+            return Some((read, after));
+        };
+        read += letter;
+        rest = after;
+    }
+}
+
 fn is_a_space(letter: char) -> bool {
     matches!(letter, ' ' | '\t' | '\r' | '\n')
 }
@@ -189,6 +224,43 @@ two
                 None => (entry.to_string(), None),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_settings_git_gives_its_children_are_read_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let given = [
+            ("alias.a=b.x", Some("!sh 'it''s' = \"x\"!")),
+            ("core.bare", None),
+            ("user.name", Some("")),
+        ];
+        let mut arguments = Vec::new();
+        for (key, value) in given {
+            let value = value.map_or_else(String::new, |value| format!("={value}"));
+            arguments.extend(["-c".to_string(), format!("{key}{value}")]);
+        }
+        let tell = "alias.tell=!printf %s \"$GIT_CONFIG_PARAMETERS\"";
+        arguments.extend(["-c", tell, "tell"].map(String::from));
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let told = fixture::output(folder.path(), &arguments).stdout;
+        let told = given_as_parameters(std::str::from_utf8(&told).unwrap());
+        for (key, value) in &given[1..] {
+            let value = value.map(str::to_string);
+            assert!(told.contains(&(key.to_string(), value)), "{told:?}");
+        }
+        assert!(told.last().is_some_and(|(key, _)| key == "alias.tell"));
+
+        let read = given_as_parameters(r"'url.a=b.x'='it'\''s'\!'' 'core.bare'= 'old.form=a=b'");
+        let read: Vec<_> = read
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_deref()))
+            .collect();
+        let expected = [
+            ("url.a=b.x", Some("it's!")),
+            ("core.bare", None),
+            ("old.form", Some("a=b")),
+        ];
+        assert_eq!(read, expected);
     }
 
     #[test]

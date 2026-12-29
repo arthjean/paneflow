@@ -13,6 +13,7 @@ use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
+use crate::config_text::Entry;
 use crate::leads::data::{Data, LeftOutOf};
 pub use crate::leads::says_a_filter_was_withheld;
 use crate::leads::ssh::SshPlaces;
@@ -115,7 +116,7 @@ impl Values {
             Self::RemoteName => is_a_remote_name(value),
             Self::Reference => is_a_reference(value),
             Self::Refspec => is_a_refspec(value),
-            Self::Text => !value.contains(char::is_control),
+            Self::Text => !value.contains(|c: char| c.is_control() && !"\n\t".contains(c)),
         }
     }
 }
@@ -179,6 +180,7 @@ const HARMLESS_SETTINGS: &[(&str, Values)] = &[
 ];
 
 const HARMLESS_SETTINGS_OF_A_NAME: &[(&str, &str, Values)] = &[
+    ("branch", "description", Values::Text),
     ("branch", "merge", Values::Reference),
     ("branch", "pushremote", Values::RemoteName),
     (
@@ -195,6 +197,19 @@ const HARMLESS_SETTINGS_OF_A_NAME: &[(&str, &str, Values)] = &[
         "ignore",
         Values::Word(&["all", "dirty", "none", "untracked"]),
     ),
+];
+
+const VARIABLES_GIT_RUNS_FROM: [&str; 10] = [
+    "EDITOR",
+    "GIT_COMMON_DIR",
+    "GIT_DIFFTOOL_EXTCMD",
+    "GIT_DIR",
+    "GIT_EDITOR",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "GIT_SEQUENCE_EDITOR",
+    "PAGER",
+    "VISUAL",
 ];
 
 const SECTIONS_NO_CHECKOUT_NEEDS: &[&str] = &["credential", "http", "include", "includeif", "url"];
@@ -313,6 +328,17 @@ impl<'a> Around<'a> {
         crate::left_out::rules_kept_on_a_share(default.as_deref(), ask, root)
     }
 
+    fn variables_that_name_a_program(&self) -> Vec<Entry> {
+        let entry = |key: &&str| {
+            let value = self.variable(key)?.to_string_lossy().into_owned();
+            Some(Entry {
+                key: key.to_string(),
+                value: Some(value),
+            })
+        };
+        VARIABLES_GIT_RUNS_FROM.iter().filter_map(entry).collect()
+    }
+
     fn places_of_ssh(&self) -> SshPlaces {
         SshPlaces::by(|name| self.variable(name))
     }
@@ -341,6 +367,7 @@ impl<'a> Around<'a> {
             global: places.settings,
             system,
             rules: places.rules.into_iter().flatten().collect(),
+            variables: Vec::new(),
         }
     }
 }
@@ -511,7 +538,10 @@ impl Repository {
             }
         };
         let reached_through_the_repository = because.is_some();
-        let files = around.settings_of_the_user();
+        let mut files = around.settings_of_the_user();
+        if is_for_a_setup {
+            files.variables = around.variables_that_name_a_program();
+        }
         let mut search = own.when(&holds_here);
         let users = search.in_the_settings_of_the_user(&files);
         let may_use_ssh = [Purpose::ToAct, Purpose::ToRunAProgram].contains(&purpose);
@@ -1064,7 +1094,7 @@ fn has_a_remote_over_ssh(command: &Command) -> bool {
     addresses.any(is_an_address_of_ssh)
 }
 
-fn is_an_address_of_ssh(address: &str) -> bool {
+pub(crate) fn is_an_address_of_ssh(address: &str) -> bool {
     if let Some((scheme, _)) = address.split_once("://") {
         return scheme.to_lowercase().contains("ssh");
     }

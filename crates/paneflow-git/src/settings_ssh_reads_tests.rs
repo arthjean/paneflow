@@ -371,6 +371,8 @@ fn an_ordinary_setup_is_kept_even_in_the_repository_of_a_pane() {
         "Include ~/.ssh/%h.conf",
         "Include /etc/ssh/ssh_config.d/*.conf",
         "PKCS11Provider /usr/lib/opensc-pkcs11.so",
+        "ProxyCommand sh -c 'PATH=/opt/homebrew/bin:$HOME/bin:$PATH; exec nc %h %p'",
+        "ProxyCommand env PATH=/usr/local/bin:${PATH} nc %h %p",
         "ControlMaster auto\nControlPath ~/.ssh/cm/%r@%h:%p",
     ] {
         if is_of_another_system(settings) {
@@ -439,6 +441,10 @@ fn a_file_of_the_repository_of_a_pane_never_runs_wherever_a_command_names_it() {
             "PATH=tools:$PATH x",
             "PATH=.:$PATH x",
             "PATH=$PWD:$PATH x",
+            "D=tools; PATH=$D:$PATH x",
+            "D=tools; PATH=\\\"${PATH}:$D\\\" x",
+            "PATH=$(echo tools):$PATH x",
+            "PATH+=:tools; x",
             "nice -n 5 tools/y",
         ] {
             if command.ends_with("/y") && !cfg!(windows) {
@@ -548,6 +554,7 @@ fn a_setup_does_not_start_while_any_setting_leads_into_a_pane() {
             let is_refused = ended.as_ref().is_err_and(|said| {
                 said.starts_with("Paneflow does not start this setup, because the sandboxed pane")
                     && said.ends_with(crate::search_path::WAY_OUT)
+                    && !said.contains(['!', '\''])
             });
             let ran = bench.ran();
             if is_refused != (folder == "pane") || ran.is_empty() != is_refused {
@@ -582,26 +589,40 @@ fn an_ordinary_setting_of_the_user_stops_no_setup() {
         ("difftool.code.cmd", "code --wait --diff $LOCAL $REMOTE"),
         ("credential.helper", "!f() { echo password=x; }; f"),
         ("url.https://none.invalid/pane/.insteadOf", "x:"),
+        ("url.git@none.invalid:pane/.insteadOf", "https://pane/"),
+        ("url.https://none.invalid/.insteadOf", "../pane/repo"),
+        ("remote.origin.pushurl", "git@none.invalid:pane/repo.git"),
+        ("branch.main.description", "see ../pane/repo\nand more"),
         ("init.defaultBranch", "pane"),
         ("user.name", "pane"),
         ("safe.directory", &pane),
         ("core.excludesFile", &format!("{pane}/ignore")),
         ("commit.template", &format!("{pane}/template")),
+        ("GIT_CEILING_DIRECTORIES", &pane),
+        ("GIT_WORK_DIR", &format!("{pane}/repo")),
     ] {
         the_user_has(&bench, "");
-        let settings = text_of(&bench.at("user.config"));
-        fixture::run(
-            &bench.at("repo"),
-            &["config", "--file", &settings, key, value],
-        );
         publish(&bench, Vec::new());
         give_to_this_process(&bench);
+        let is_a_variable = key.starts_with("GIT_");
+        if is_a_variable {
+            unsafe { std::env::set_var(key, value) };
+        } else {
+            let settings = text_of(&bench.at("user.config"));
+            fixture::run(
+                &bench.at("repo"),
+                &["config", "--file", &settings, key, value],
+            );
+        }
         for repo in ["repo", "pane/repo"] {
             let limit = Duration::from_secs(60);
             let ended = crate::worktree_plan::run_setup("git --version", &bench.at(repo), limit);
             if let Err(said) = ended {
                 wrong.push(format!("{key} = {value} in {repo}: {said}"));
             }
+        }
+        if is_a_variable {
+            unsafe { std::env::remove_var(key) };
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

@@ -437,6 +437,9 @@ fn a_fetch_through_the_ssh_of_the_user_keeps_its_agent_and_its_keys_beside_a_pan
 }
 
 pub(super) fn give_to_this_process(bench: &Bench) {
+    unsafe { std::env::remove_var("NoDefaultCurrentDirectoryInExePath") };
+    #[cfg(unix)]
+    crate::leads::ssh::read_ssh_settings_below(&bench.at("home"));
     #[cfg(unix)]
     unsafe {
         std::env::set_var("PATH", path_whose_ssh_reads_the_settings_of(bench));

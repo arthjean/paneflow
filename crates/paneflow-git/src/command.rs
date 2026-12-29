@@ -37,6 +37,8 @@ pub(crate) const REACH_DEEP_FOLDERS: &str = "core.longpaths=true";
 
 const NO_LAZY_FETCH: &str = "GIT_NO_LAZY_FETCH";
 
+const FILTERS_FOUND: &str = "PANEFLOW_FILTERS_FOUND";
+
 pub(crate) const ANSWER_IN_ENGLISH: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
 
 const REFUSES_THE_OWNER: &str = "fatal: detected dubious ownership in repository at '";
@@ -312,19 +314,39 @@ fn reads_the_worktree(command: &Command) -> bool {
 }
 
 fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_process::ProcError> {
-    if !is_probe(command) || !reads_the_worktree(command) || carries_config_overrides(command) {
+    if !is_probe(command) || !reads_the_worktree(command) {
         return Ok(());
     }
     let cwd = command.get_current_dir().map(Path::to_path_buf);
-    neutralize_filters_configured_in(command, cwd.as_deref())
+    let drivers = filter_drivers_in(cwd.as_deref())?;
+    neutralize_filters(command, &drivers);
+    Ok(())
+}
+
+pub(crate) fn remember_the_filters_of(command: &mut Command, drivers: &BTreeSet<String>) {
+    let drivers: Vec<&str> = drivers.iter().map(String::as_str).collect();
+    command.env(FILTERS_FOUND, drivers.join("\n"));
+}
+
+fn filters_remembered_by(command: &mut Command) -> Option<BTreeSet<String>> {
+    let found = command
+        .get_envs()
+        .find(|(name, _)| *name == FILTERS_FOUND)
+        .and_then(|(_, drivers)| Some(drivers?.to_str()?.lines().map(str::to_string).collect()))?;
+    command.env_remove(FILTERS_FOUND);
+    Some(found)
 }
 
 fn withhold_commands_named_by_the_repository(
     command: &mut Command,
 ) -> Result<Held, paneflow_process::ProcError> {
+    let filters = filters_remembered_by(command);
+    crate::directory_env::apply(command);
     let held = crate::hardening::withhold_repository_commands(command)?;
-    if held.withheld.is_none() {
-        neutralize_repository_filters(command)?;
+    match filters {
+        Some(filters) => neutralize_filters(command, &filters),
+        None if held.withheld.is_none() => neutralize_repository_filters(command)?,
+        None => {}
     }
     #[cfg(test)]
     crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeGit);
@@ -464,21 +486,6 @@ fn finished(
     output
 }
 
-fn carries_config_overrides(command: &Command) -> bool {
-    command
-        .get_envs()
-        .any(|(key, value)| key == "GIT_CONFIG_COUNT" && value.is_some())
-}
-
-fn neutralize_filters_configured_in(
-    command: &mut Command,
-    cwd: Option<&Path>,
-) -> Result<(), paneflow_process::ProcError> {
-    let drivers = filter_drivers_in(cwd)?;
-    neutralize_filters(command, &drivers);
-    Ok(())
-}
-
 pub(crate) fn filter_drivers_in(
     cwd: Option<&Path>,
 ) -> Result<BTreeSet<String>, paneflow_process::ProcError> {
@@ -488,7 +495,7 @@ pub(crate) fn filter_drivers_in(
     }
 }
 
-pub(crate) fn neutralize_filters(command: &mut Command, drivers: &BTreeSet<String>) {
+fn neutralize_filters(command: &mut Command, drivers: &BTreeSet<String>) {
     push_config(
         command,
         drivers.iter().flat_map(|driver| {
@@ -772,7 +779,6 @@ pub fn run(
     deadline: Duration,
     stdout_cap: u64,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
-    crate::directory_env::apply(&mut command);
     let held = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     let command = launch(command, Some(&held))?;
@@ -785,7 +791,6 @@ pub fn run_keeping_stdout_head(
     deadline: Duration,
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
-    crate::directory_env::apply(&mut command);
     let held = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     let command = launch(command, Some(&held))?;
@@ -799,7 +804,6 @@ pub fn run_feeding_stdin_keeping_stdout_head(
     deadline: Duration,
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
-    crate::directory_env::apply(&mut command);
     let held = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     let command = launch(command, Some(&held))?;

@@ -41,6 +41,7 @@ mod remote_surface;
 mod server_adoption;
 mod server_options;
 mod server_service;
+mod ssh_beside_a_pane;
 mod ssh_questions;
 mod targets;
 mod worker_executable_lock;

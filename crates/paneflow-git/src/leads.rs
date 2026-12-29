@@ -196,12 +196,13 @@ pub(crate) struct UsersFiles {
     pub global: Vec<PathBuf>,
     pub system: Vec<PathBuf>,
     pub rules: Vec<PathBuf>,
+    pub variables: Vec<Entry>,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct UsersSettings {
     pub lead: Option<Arc<Lead>>,
-    pub variables: Vec<(&'static str, PathBuf)>,
+    pub variables: Vec<(&'static str, OsString)>,
     pub filters: BTreeSet<String>,
     pub failure: Option<String>,
     pub copies: Option<Arc<PrivateFolder>>,
@@ -209,8 +210,8 @@ pub(crate) struct UsersSettings {
 
 impl UsersSettings {
     pub(crate) fn give_to(&self, command: &mut std::process::Command) {
-        for (variable, file) in &self.variables {
-            command.env(variable, file);
+        for (variable, value) in &self.variables {
+            command.env(variable, value);
         }
     }
 }
@@ -473,17 +474,11 @@ impl<'a> Search<'a> {
                 }
             }
             if is_apart {
-                for filter in &found.filters {
-                    for (name, value) in FILTER_THAT_SAYS_WHY {
-                        let key = format!("filter.{filter}.{name}");
-                        let value = Some((*value).to_string());
-                        text += &Entry { key, value }.written();
-                    }
-                }
-                let copy = self.keep(&text)?;
-                found.variables.push((variable, copy));
+                let copy = self.keep_with_filters_that_say_why(text, &found.filters)?;
+                found.variables.push((variable, copy.into()));
             }
         }
+        self.in_the_settings_of_the_environment(&mut found)?;
         for rules in &files.rules {
             if let Err(lead) = self.go_to(rules) {
                 found.lead.get_or_insert(Arc::new(lead));
@@ -493,12 +488,80 @@ impl<'a> Search<'a> {
         Ok(found)
     }
 
+    fn in_the_settings_of_the_environment(
+        &mut self,
+        found: &mut UsersSettings,
+    ) -> Result<(), String> {
+        let lead = match self.set_by_the_environment() {
+            Ok(settings) if settings.is_empty() => return Ok(()),
+            Ok(settings) => {
+                self.take_note_of(&settings);
+                self.weigh_all(&settings).err()
+            }
+            Err(lead) => Some(lead),
+        };
+        let Some(lead) = lead else {
+            return Ok(());
+        };
+        let mut filters = BTreeSet::new();
+        let kept = match self.settings_of_the_environment() {
+            Err(_) => String::new(),
+            Ok(entries) => {
+                let folder = self.bases.first().cloned().unwrap_or_default();
+                let file = folder.join("environment");
+                let kept = self.without_what_leads_away(
+                    entries,
+                    [&folder, &file],
+                    &mut Vec::new(),
+                    &BTreeSet::new(),
+                    &mut filters,
+                )?;
+                match kept {
+                    Some(kept) => kept,
+                    None => return Ok(()),
+                }
+            }
+        };
+        if !filters.is_empty() {
+            found.lead.get_or_insert(Arc::new(lead));
+        }
+        let copy = self.keep_with_filters_that_say_why(kept, &filters)?;
+        found.filters.append(&mut filters);
+        found.variables.extend([
+            ("GIT_CONFIG_COUNT", "1".into()),
+            ("GIT_CONFIG_KEY_0", "include.path".into()),
+            ("GIT_CONFIG_VALUE_0", copy.into()),
+            ("GIT_CONFIG_PARAMETERS", OsString::new()),
+        ]);
+        Ok(())
+    }
+
+    fn keep_with_filters_that_say_why(
+        &mut self,
+        mut text: String,
+        filters: &BTreeSet<String>,
+    ) -> Result<PathBuf, String> {
+        for filter in filters {
+            for (name, value) in FILTER_THAT_SAYS_WHY {
+                let key = format!("filter.{filter}.{name}");
+                let value = Some((*value).to_string());
+                text += &Entry { key, value }.written();
+            }
+        }
+        self.keep(&text)
+    }
+
     fn in_what_a_setup_reads(&mut self, files: &UsersFiles) -> Found {
         let settings = self.settings_in([&files.system[..], &files.global].concat())?;
         self.take_note_of(&settings);
         self.weigh_all(&settings)?;
         let settings = self.set_by_the_environment()?;
-        self.weigh_all(&settings)
+        self.weigh_all(&settings)?;
+        let bases = self.bases.clone();
+        files
+            .variables
+            .iter()
+            .try_for_each(|entry| self.weigh_whatever_its_key(entry, &bases))
     }
 
     fn set_by_the_environment(&mut self) -> Found<Vec<Setting>> {
@@ -577,14 +640,31 @@ impl<'a> Search<'a> {
         let Ok(text) = self.text_in(file) else {
             return Ok(Apart::LeadsAway);
         };
-        let folder = file.parent().unwrap_or(file).to_path_buf();
+        let folder = file.parent().unwrap_or(file);
         above.push(file.to_path_buf());
+        let entries = config_text::entries(&text.unwrap_or_default());
+        let read_from = [folder, real.as_deref().unwrap_or(file)];
+        let kept = self.without_what_leads_away(entries, read_from, above, conditions, filters)?;
+        above.pop();
+        kept.map_or(Ok(Apart::Unchanged), |kept| {
+            self.keep(&kept).map(Apart::Copied)
+        })
+    }
+
+    fn without_what_leads_away(
+        &mut self,
+        entries: Vec<Entry>,
+        [folder, real]: [&Path; 2],
+        above: &mut Vec<PathBuf>,
+        conditions: &BTreeSet<String>,
+        filters: &mut BTreeSet<String>,
+    ) -> Result<Option<String>, String> {
         let mut is_changed = false;
         let mut kept = String::new();
-        for mut entry in config_text::entries(&text.unwrap_or_default()) {
+        for mut entry in entries {
             if entry.names_another_file() {
                 let mut conditions = conditions.clone();
-                if let Some(condition) = condition_of(&entry.key, real.as_deref().unwrap_or(file)) {
+                if let Some(condition) = condition_of(&entry.key, real) {
                     entry.key = format!("includeif.{condition}.path");
                     conditions.insert(condition);
                 }
@@ -606,7 +686,7 @@ impl<'a> Search<'a> {
             }
             let setting = Setting {
                 entry,
-                folder: folder.clone(),
+                folder: folder.to_path_buf(),
             };
             if self.hold(conditions) {
                 self.take_note_of(std::slice::from_ref(&setting));
@@ -618,11 +698,7 @@ impl<'a> Search<'a> {
             is_changed = true;
             self.withhold_its_filter(&setting.entry, conditions, filters);
         }
-        above.pop();
-        if !is_changed {
-            return Ok(Apart::Unchanged);
-        }
-        self.keep(&kept).map(Apart::Copied)
+        Ok(is_changed.then_some(kept))
     }
 
     fn settings_in(&mut self, files: Vec<PathBuf>) -> Found<Vec<Setting>> {
@@ -727,15 +803,11 @@ impl<'a> Search<'a> {
                 self.weigh_program(entry, &bases)
             }
             Some(Role::Address) if self.fetches_objects => {
-                let address = entry.key.strip_prefix("url.");
-                let address = address.and_then(|address| address.rsplit_once('.'));
-                for address in [entry.text(), address.map_or("", |(address, _)| address)] {
-                    self.go_below(&bases, &self.expanded(address))?;
-                    for named in program_text::places_in(address) {
-                        self.go_below(&bases, &self.expanded(named))?;
-                    }
-                }
-                Ok(())
+                let address = opened_by(entry);
+                self.go_below(&bases, &self.expanded(address))?;
+                program_text::places_in(address)
+                    .into_iter()
+                    .try_for_each(|named| self.go_below(&bases, &self.expanded(named)))
             }
             _ => Ok(()),
         }
@@ -748,20 +820,15 @@ impl<'a> Search<'a> {
         {
             return Ok(());
         }
-        let address = key
-            .strip_prefix("url.")
-            .and_then(|key| key.rsplit_once('.'));
-        for text in [Some(entry.text()), address.map(|(address, _)| address)] {
-            let text = ssh::without_addresses(text.unwrap_or_default());
-            if !is_a_flag_or_a_number(text.trim()) {
-                let entry = Entry {
-                    key: key.to_string(),
-                    value: Some(text.trim().to_string()),
-                };
-                self.weigh_program(&entry, bases)?;
-            }
+        let text = ssh::without_addresses(opened_by(entry));
+        if is_a_flag_or_a_number(text.trim()) {
+            return Ok(());
         }
-        Ok(())
+        let entry = Entry {
+            key: key.to_string(),
+            value: Some(text.trim().to_string()),
+        };
+        self.weigh_program(&entry, bases)
     }
 
     fn look_in_the_path(&mut self, name: &str) -> Found {
@@ -778,9 +845,13 @@ impl<'a> Search<'a> {
             return Ok(());
         }
         let text = word.text.as_str();
-        if let Some(path) = text.strip_prefix("PATH=") {
-            let mut parts = path.split([':', ';']);
-            if parts.any(|part| ["", ".", "./"].contains(&part)) {
+        let sets_the_path = program_text::path_set_by(text);
+        if let Some(path) = sets_the_path {
+            let may_be_here = |part: &str| {
+                ["", ".", "./"].contains(&part)
+                    || part.contains(UNKNOWN) && !is_whole(&self.expanded(part))
+            };
+            if path.split([':', ';']).any(may_be_here) {
                 self.here
                     .clone()
                     .iter()
@@ -818,7 +889,7 @@ impl<'a> Search<'a> {
             }
             for here in self.here.clone() {
                 for found in found_below(&here, &named) {
-                    let may_be_a_folder = text.starts_with("PATH=") || place.contains(['/', '\\']);
+                    let may_be_a_folder = sets_the_path.is_some() || place.contains(['/', '\\']);
                     if may_be_a_folder || !is_a_folder(&found) {
                         self.go_to(&found)?;
                     }
@@ -839,7 +910,7 @@ impl<'a> Search<'a> {
     fn weigh_program(&mut self, entry: &Entry, bases: &[PathBuf]) -> Found {
         let text = entry.text();
         if self.spells_a_pane(text) {
-            return Err(Lead::Into(PathBuf::from(text)));
+            return Err(Lead::Into(self.place_that_spells_a_pane(text)));
         }
         let is_of_ssh = entry.key == ssh::COMMAND_SETTING;
         let is_kept_in_a_pane = self.bases.is_empty() && !self.weighs_every_setting;
@@ -1104,6 +1175,19 @@ impl<'a> Search<'a> {
         as_windows_finds_it(named).unwrap_or_else(|| named.into())
     }
 
+    fn place_that_spells_a_pane(&self, text: &str) -> PathBuf {
+        let words = self.program_in(text).words;
+        let places = words.iter().flat_map(|word| match word {
+            word if word.is_one_place => vec![word.text.as_str()],
+            word if word.holds_words => Vec::new(),
+            word => program_text::places_in(&word.text),
+        });
+        let mut places = places.filter(|place| self.spells_a_pane(place));
+        places
+            .next()
+            .map_or_else(|| text.into(), |place| self.expanded(place))
+    }
+
     fn spells_a_pane(&self, value: &str) -> bool {
         self.spellings.iter().any(|pane| {
             let value = spelled(value);
@@ -1118,6 +1202,18 @@ enum Apart {
     Unchanged,
     LeadsAway,
     Copied(PathBuf),
+}
+
+fn opened_by(entry: &Entry) -> &str {
+    let rewritten_to = entry
+        .key
+        .strip_prefix("url.")
+        .and_then(|key| key.rsplit_once('.'));
+    let opened = rewritten_to.map_or(entry.text(), |(address, _)| address);
+    let is_far_away = role_of(entry) == Some(Role::Address)
+        && !opened.contains("::")
+        && crate::hardening::is_an_address_of_ssh(opened);
+    if is_far_away { "" } else { opened }
 }
 
 fn including(file: &Path) -> String {

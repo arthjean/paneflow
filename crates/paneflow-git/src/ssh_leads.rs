@@ -1,9 +1,11 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use super::{Found, Lead, PATTERN_SIGNS, Search, entries_of, matches, spelled};
-use crate::config_text::Entry;
+use crate::config_text::{self, Entry};
 use crate::program_text::{self, UNKNOWN, Word};
 
 #[path = "ssh_text.rs"]
@@ -257,7 +259,102 @@ impl<'p> Walk<'p> {
     }
 }
 
+pub(crate) fn refuse_to_connect_through_a_pane(command: &Command) -> io::Result<()> {
+    if !is_ssh(&command.get_program().to_string_lossy()) {
+        return Ok(());
+    }
+    let Some(options) = options_of_a_connection(command) else {
+        return Ok(());
+    };
+    let refusal = |because: String| {
+        let reason = format!("Paneflow does not run ssh, {because}");
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
+    };
+    let panes = match crate::hardening::listed_folders() {
+        Ok(panes) if panes.is_empty() => return Ok(()),
+        Ok(panes) => panes,
+        Err(error) => {
+            return refusal(format!(
+                "because it cannot tell which folders a sandboxed pane can write ({error}). {}",
+                crate::search_path::WAY_OUT
+            ));
+        }
+    };
+    let variable = |name: &str| crate::shares::variable_of(command, name);
+    let started_in = match command.get_current_dir() {
+        Some(folder) => folder.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    let is_in_a_pane = crate::work_tree::Way::to(&started_in).crosses(&panes);
+    let (bases, here) = if is_in_a_pane {
+        (Vec::new(), vec![started_in])
+    } else {
+        (vec![started_in], Vec::new())
+    };
+    let home = crate::shares::home_git_uses(variable);
+    let holds = |_: &str| true;
+    let text_of = |name: &str| Some(variable(name)?.to_string_lossy().into_owned());
+    let mut search = Search::of(&panes, bases, home, &holds, &text_of);
+    search.here = here;
+    match search.in_what_a_connection_uses(&options, &SshPlaces::by(variable)) {
+        Ok(()) => Ok(()),
+        Err(lead) => refusal(lead.told_of_ssh(&panes)),
+    }
+}
+
+fn options_of_a_connection(command: &Command) -> Option<Vec<(char, String)>> {
+    let mut given = command.get_args().map(|arg| arg.to_string_lossy());
+    let mut options = Vec::new();
+    let mut names_a_host = false;
+    while let Some(arg) = given.next() {
+        if arg == "--" {
+            names_a_host |= given.next().is_some();
+            break;
+        }
+        let Some(flags) = arg.strip_prefix('-') else {
+            if names_a_host {
+                break;
+            }
+            names_a_host = true;
+            continue;
+        };
+        let mut letters = flags
+            .trim_start_matches(|flag| FLAGS_WITHOUT_A_VALUE.contains(flag))
+            .chars();
+        if let Some(option) = letters.next() {
+            let value = match letters.as_str() {
+                "" => given.next().unwrap_or_default().into_owned(),
+                value => value.to_string(),
+            };
+            options.push((option, value));
+        }
+    }
+    names_a_host.then_some(options)
+}
+
 impl Search<'_> {
+    fn in_what_a_connection_uses(
+        &mut self,
+        options: &[(char, String)],
+        places: &SshPlaces,
+    ) -> Found {
+        let mut walk = Walk::from(places);
+        if options.iter().any(|(option, _)| *option == 'F') {
+            walk.files.clear();
+        }
+        for (option, value) in options {
+            match option {
+                'F' | 'o' => self.weigh_an_option(*option, value, &mut walk)?,
+                'I' => {
+                    let provider = format!("PKCS11Provider {value}");
+                    self.weigh_an_option('o', &provider, &mut walk)?;
+                }
+                _ => {}
+            }
+        }
+        self.in_the_ssh_settings(walk)
+    }
+
     pub(crate) fn in_what_ssh_uses(&mut self, places: &SshPlaces) -> Found {
         let mut walk = Walk::from(places);
         let commands = match (self.variable)("GIT_SSH_COMMAND") {
@@ -296,27 +393,29 @@ impl Search<'_> {
         if count > MOST_SETTINGS_OF_THE_ENVIRONMENT {
             return Err(Lead::Unread(format!("GIT_CONFIG_COUNT={count}")));
         }
-        let setting = |key: &str, value: &str| {
+        let setting = |key: &str, value: Option<String>| {
             let (section, rest) = key.split_once('.')?;
             let (of_a_name, name) = rest.split_at(rest.rfind('.').map_or(0, |at| at + 1));
             let (section, name) = (section.to_lowercase(), name.to_lowercase());
             Some(Entry {
                 key: format!("{section}.{of_a_name}{name}"),
-                value: Some(value.to_string()),
+                value,
             })
         };
         let mut settings: Vec<Entry> = (0..count)
             .filter_map(|at| {
                 let key = (self.variable)(&format!("GIT_CONFIG_KEY_{at}"))?;
-                setting(&key, &(self.variable)(&format!("GIT_CONFIG_VALUE_{at}"))?)
+                let value = (self.variable)(&format!("GIT_CONFIG_VALUE_{at}"))?;
+                setting(&key, Some(value))
             })
             .collect();
         let parameters = (self.variable)("GIT_CONFIG_PARAMETERS").unwrap_or_default();
-        let words = self.program_in(&parameters).words;
-        settings.extend(words.iter().filter_map(|word| {
-            let (key, value) = word.text.split_once('=')?;
-            setting(key, value)
-        }));
+        let parameters = config_text::given_as_parameters(&parameters);
+        settings.extend(
+            parameters
+                .into_iter()
+                .filter_map(|(key, value)| setting(&key, value)),
+        );
         Ok(settings)
     }
 
