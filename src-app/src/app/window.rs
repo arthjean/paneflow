@@ -4,6 +4,7 @@ use crate::*;
 pub(crate) enum SettingsSection {
     General,
     Notifications,
+    Interface,
     Appearance,
     Shortcuts,
     Terminal,
@@ -95,6 +96,8 @@ pub(crate) enum GeneralDropdown {
     OnQuit,
     TaskbarCorner,
     InterfaceStyle,
+    SidebarTabStyle,
+    ActivityTabStyle,
     BackgroundStyle,
     Appearance,
     StatusSound(crate::pane_state::PaneState),

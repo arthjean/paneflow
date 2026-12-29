@@ -291,13 +291,23 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
         ),
         (vec![format!("activity-row-{surface}")], Some(16.)),
     ] {
-        for (style, glass) in [
-            (Classic, false),
-            (Classic, true),
-            (Rounded, true),
-            (Rounded, false),
+        for (style, glass, sidebar, activity) in [
+            (Classic, false, None, None),
+            (Classic, true, None, None),
+            (Rounded, true, None, None),
+            (Rounded, false, None, None),
+            (Classic, true, Some(Rounded), Some(Classic)),
+            (Classic, false, Some(Classic), Some(Rounded)),
+            (Rounded, true, Some(Rounded), Some(Classic)),
+            (Rounded, false, Some(Classic), Some(Rounded)),
         ] {
-            let expected_radius = |height: f32| match style {
+            let row_style = if rounded_radius.is_some() {
+                activity
+            } else {
+                sidebar
+            }
+            .unwrap_or(style);
+            let expected_radius = |height: f32| match row_style {
                 Classic => 8.,
                 Rounded => rounded_radius.unwrap_or(height / 2.),
             };
@@ -305,6 +315,8 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
             desk.cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     app.cached_config.interface_style = Some(style);
+                    app.cached_config.sidebar_tab_style = sidebar;
+                    app.cached_config.activity_tab_style = activity;
                     app.cached_config.glass_panes = Some(glass);
                     crate::ui_primitives::interface_style::set_interface_style(style, cx);
                     cx.notify();
@@ -336,7 +348,7 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
                         layers
                             .clone()
                             .any(|q| q.corner_radii.top_left.0 == radius * scale),
-                        "{selector} {style:?} radius {radius}"
+                        "{selector} {row_style:?} in {style:?} radius {radius}"
                     );
                     assert_eq!(
                         layers.any(|q| q.background == glow),
@@ -363,7 +375,7 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
                                 && q.content_mask.bounds.contains(&bounds.origin)
                                 && q.corner_radii.top_left.0 == radius
                         }),
-                        "{selector} hover should match the {style:?} selection"
+                        "{selector} hover should match the {row_style:?} selection"
                     );
                 });
             }

@@ -442,6 +442,18 @@
       "enum": ["classic", "rounded", null],
       "default": "classic"
     },
+    "sidebar_tab_style": {
+      "type": ["string", "null"],
+      "description": "Tab shape in Projects and Agents. Null follows the interface style.",
+      "enum": ["classic", "rounded", null],
+      "default": null
+    },
+    "activity_tab_style": {
+      "type": ["string", "null"],
+      "description": "Tab shape in the Activity view. Null follows the interface style.",
+      "enum": ["classic", "rounded", null],
+      "default": null
+    },
     "glass_panes": {
       "type": ["boolean", "null"],
       "description": "Add a glass rim to rounded pane cards with either background style. Hot-reloads.",

@@ -484,9 +484,10 @@ fn action_values(entries: &[(&str, &'static str)]) -> Vec<ScopeValue> {
         .collect()
 }
 
-const SETTINGS_PAGES: [(&str, SettingsSection); 12] = [
+const SETTINGS_PAGES: [(&str, SettingsSection); 13] = [
     ("General", SettingsSection::General),
     ("Notifications", SettingsSection::Notifications),
+    ("Interface", SettingsSection::Interface),
     ("Themes", SettingsSection::Appearance),
     ("Terminal", SettingsSection::Terminal),
     ("Shells", SettingsSection::Shells),

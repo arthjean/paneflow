@@ -43,6 +43,14 @@ pub(crate) const INTERFACE_STYLE: SettingCopy = SettingCopy {
     title: "Interface style",
     description: "Classic uses an edge-to-edge shell. Rounded uses an inset shell and continuous corners.",
 };
+pub(crate) const SIDEBAR_TABS: SettingCopy = SettingCopy {
+    title: "Sidebar tabs",
+    description: "Use Classic or Rounded tabs in Projects and Agents, or follow the interface style.",
+};
+pub(crate) const ACTIVITY_TABS: SettingCopy = SettingCopy {
+    title: "Activity tabs",
+    description: "Use Classic or Rounded tabs in Show activity, or follow the interface style.",
+};
 pub(crate) const GLASS_PANES: SettingCopy = SettingCopy {
     title: "Glass",
     description: "Light the pane edges with either Themed or Blended backgrounds.",
@@ -297,7 +305,6 @@ const GENERAL_COPIES: &[&SettingCopy] = &[
 const APPEARANCE_COPIES: &[&SettingCopy] = &[
     &THEME_APPEARANCE,
     &ADAPTIVE_COLOR_PALETTE,
-    &INTERFACE_STYLE,
     &GLASS_PANES,
     &BACKGROUND_STYLE,
     &REDUCE_MOTION,
@@ -347,7 +354,7 @@ const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS];
 const GENERAL_HEADERS: &[&str] = &["Installation", "Updates", "App", "Defaults"];
 const APPEARANCE_HEADERS: &[&str] = &[
     "Theme",
-    "Interface",
+    "Background",
     "Preferences",
     "System",
     "Light",
@@ -384,6 +391,7 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
     match section {
         SettingsSection::General => GENERAL_COPIES,
         SettingsSection::Notifications => NOTIFICATIONS_COPIES,
+        SettingsSection::Interface => &[&INTERFACE_STYLE, &SIDEBAR_TABS, &ACTIVITY_TABS],
         SettingsSection::Appearance => APPEARANCE_COPIES,
         SettingsSection::Terminal => TERMINAL_COPIES,
         SettingsSection::Shells => &[&DEFAULT_SHELL],
@@ -400,6 +408,7 @@ fn section_headers(section: SettingsSection) -> &'static [&'static str] {
     match section {
         SettingsSection::General => GENERAL_HEADERS,
         SettingsSection::Notifications => NOTIFICATIONS_HEADERS,
+        SettingsSection::Interface => &["Style"],
         SettingsSection::Appearance => APPEARANCE_HEADERS,
         SettingsSection::Terminal => TERMINAL_HEADERS,
         SettingsSection::Shells => &["Startup Command", "Shells"],
@@ -679,6 +688,7 @@ mod tests {
     fn material_transparency_and_blur_find_only_the_background_style_row() {
         let sections = [
             SettingsSection::General,
+            SettingsSection::Interface,
             SettingsSection::Appearance,
             SettingsSection::Terminal,
             SettingsSection::Agents,
@@ -725,6 +735,7 @@ mod tests {
     fn every_section_matches_the_empty_query() {
         for section in [
             SettingsSection::General,
+            SettingsSection::Interface,
             SettingsSection::Appearance,
             SettingsSection::Terminal,
             SettingsSection::Agents,

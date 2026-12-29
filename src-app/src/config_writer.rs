@@ -589,6 +589,44 @@ mod tests {
     }
 
     #[test]
+    fn tab_styles_follow_the_interface_until_overridden_individually() {
+        use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+        let config = paneflow_config::schema::PaneFlowConfig::default();
+        assert_eq!(
+            (config.sidebar_tab_style, config.activity_tab_style),
+            (None, None)
+        );
+        let config = with_field(
+            &config,
+            false,
+            "sidebar_tab_style",
+            serde_json::json!("rounded"),
+        )
+        .unwrap();
+        let config = with_field(
+            &config,
+            false,
+            "activity_tab_style",
+            serde_json::json!("classic"),
+        )
+        .unwrap();
+        let config = with_field(
+            &config,
+            false,
+            "interface_style",
+            serde_json::json!("rounded"),
+        )
+        .unwrap();
+        assert_eq!(config.sidebar_tab_style, Some(Rounded));
+        assert_eq!(config.activity_tab_style, Some(Classic));
+        let config =
+            with_field(&config, false, "sidebar_tab_style", serde_json::Value::Null).unwrap();
+        assert_eq!(config.sidebar_tab_style, None);
+        assert_eq!(config.activity_tab_style, Some(Classic));
+        assert_eq!(config.resolved_interface_style(), Rounded);
+    }
+
+    #[test]
     fn a_setting_save_keeps_every_other_key_of_an_unsorted_paneflow_json_in_place() {
         let dir = tempfile::TempDir::new().unwrap();
         let p = dir.path().join("paneflow.json");

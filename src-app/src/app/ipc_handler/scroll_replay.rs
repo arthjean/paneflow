@@ -31,6 +31,7 @@ fn settings_section_named(name: &str) -> Option<crate::SettingsSection> {
     use crate::SettingsSection as Section;
     Some(match name {
         "general" => Section::General,
+        "interface" => Section::Interface,
         "appearance" => Section::Appearance,
         "shortcuts" => Section::Shortcuts,
         "terminal" => Section::Terminal,

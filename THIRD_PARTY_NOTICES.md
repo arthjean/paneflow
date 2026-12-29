@@ -77,7 +77,8 @@ SVG file directly under `icons/` and under `caption/`, `dock/`, `menu/`,
 are Paneflow's own drawings in the Lucide style. `shells/cmd.svg` and
 `shells/wsl.svg` are Paneflow's own drawings too. The color tiles under
 `settings/nav/` are Paneflow's own drawings around Lucide glyphs, except the
-four circles of `spaces.svg`. Lucide derives some of its
+four circles of `spaces.svg` and the window controls and panes in
+`interface.svg` and `interface-light.svg`. Lucide derives some of its
 icons from Feather (https://feathericons.com), and those also carry the
 Feather MIT notice that follows the ISC license.
 

@@ -97,6 +97,12 @@ const NAV_GROUPS: &[NavGroup] = &[
                 keywords: &["pair", "server", "qr code", "link", "remove"],
             },
             NavItem {
+                section: SettingsSection::Interface,
+                label: "Interface",
+                icon: "icons/settings/nav/interface.svg",
+                keywords: &["tabs", "rounded", "classic"],
+            },
+            NavItem {
                 section: SettingsSection::Appearance,
                 label: "Themes",
                 icon: "icons/settings/nav/themes.svg",
@@ -267,6 +273,7 @@ pub(crate) fn section_title(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::General => "General",
         SettingsSection::Notifications => "Notifications",
+        SettingsSection::Interface => "Interface",
         SettingsSection::Appearance => "Themes",
         SettingsSection::Shortcuts => "Shortcuts",
         SettingsSection::Terminal => "Terminal",
@@ -382,7 +389,13 @@ fn settings_nav_tab(
     .aria_selected(tab.selected)
     .aria_position_in_set(tab.position)
     .aria_size_of_set(tab.count)
-    .child(settings_nav_tile(tab.item.icon))
+    .child(settings_nav_tile(
+        if tab.item.section == SettingsSection::Interface && ui.is_light() {
+            "icons/settings/nav/interface-light.svg"
+        } else {
+            tab.item.icon
+        },
+    ))
     .child(
         div()
             .flex_1()
@@ -624,6 +637,7 @@ impl PaneFlowApp {
         let body = match section {
             SettingsSection::General => self.render_general_content(window, cx).into_any_element(),
             SettingsSection::Notifications => self.render_notifications_content(cx),
+            SettingsSection::Interface => self.render_interface_content(cx),
             SettingsSection::Appearance => self
                 .render_appearance_content(window, cx)
                 .into_any_element(),
@@ -1007,6 +1021,29 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn tab_style_search_opens_interface() {
+        for query in [
+            "interface",
+            "sidebar tabs",
+            "activity tabs",
+            "rounded",
+            "classic",
+        ] {
+            assert_eq!(
+                first_matching_section(query, &[]),
+                Some(SettingsSection::Interface),
+                "{query}"
+            );
+        }
+        assert!(nav_section_matches(
+            SettingsSection::Interface,
+            "show activity",
+            &[]
+        ));
+        assert!(crate::assets::Assets::get("icons/settings/nav/interface-light.svg").is_some());
     }
 
     #[test]

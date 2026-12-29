@@ -3,7 +3,7 @@ use gpui::{
     Styled, div, img, prelude::*, px,
 };
 
-use paneflow_config::schema::{AppIcon, BackgroundStyle, InterfaceStyle};
+use paneflow_config::schema::{AppIcon, BackgroundStyle};
 
 use crate::GeneralDropdown;
 use crate::PaneFlowApp;
@@ -108,11 +108,7 @@ impl PaneFlowApp {
             .copied()
             .chain(crate::theme::palettes().iter().map(|palette| palette.name))
             .collect();
-        let (interface_matched, interface_rows) = SearchCard::new()
-            .row(
-                &search::INTERFACE_STYLE,
-                self.render_interface_style_select(ink, ui, cx),
-            )
+        let (background_matched, background_rows) = SearchCard::new()
             .row(
                 &search::GLASS_PANES,
                 self.appearance_toggle_row(
@@ -165,12 +161,12 @@ impl PaneFlowApp {
             .child(div().h(px(kit::SECTION_HEAD_GAP)).flex_none())
             .child(kit::search_group(ink, theme_rows))
             .finish();
-        let interface_block = Block::new("Interface")
+        let background_block = Block::new("Background")
             .top_gap(kit::section_gap(&mut first))
-            .found(interface_matched)
+            .found(background_matched)
             .gap(kit::SECTION_HEAD_GAP)
-            .child(kit::section_head(ink, "Interface", None))
-            .child(kit::search_group(ink, interface_rows))
+            .child(kit::section_head(ink, "Background", None))
+            .child(kit::search_group(ink, background_rows))
             .finish();
         let palettes_block = Block::new("Palettes")
             .top_gap(kit::section_gap(&mut first))
@@ -199,7 +195,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .child(theme_block)
-            .child(interface_block)
+            .child(background_block)
             .child(palettes_block)
             .child(preferences_block)
     }
@@ -395,95 +391,6 @@ impl PaneFlowApp {
                     }),
             )
             .into_any_element()
-    }
-
-    fn render_interface_style_select(
-        &self,
-        ink: Ink,
-        ui: crate::theme::ColorPalette,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let is_open = self.general_dropdown == Some(GeneralDropdown::InterfaceStyle);
-        let current = self.cached_config.resolved_interface_style();
-
-        let mut trigger = select_trigger(
-            "interface-style-select",
-            search::INTERFACE_STYLE.title,
-            is_open,
-            ui,
-        )
-        .on_press(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.general_dropdown = if is_open {
-                None
-            } else {
-                Some(GeneralDropdown::InterfaceStyle)
-            };
-            this.settings_focus.focus(window, cx);
-            cx.notify();
-        }))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.text_color)
-                .truncate()
-                .child(current.label()),
-        )
-        .child(select_chevron(ui));
-
-        if is_open {
-            let mut menu = select_menu("interface-style-list", ui).on_mouse_down_out(cx.listener(
-                |this, _, _w, cx| {
-                    if this.general_dropdown == Some(GeneralDropdown::InterfaceStyle) {
-                        this.general_dropdown = None;
-                        cx.notify();
-                    }
-                },
-            ));
-            for (idx, &style) in InterfaceStyle::ALL.iter().enumerate() {
-                menu = menu.option(
-                    select_option(
-                        ("interface-style", idx),
-                        style.label(),
-                        current == style,
-                        ui,
-                    )
-                    .cursor(CursorStyle::Arrow)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(ui.text_color)
-                            .child(style.label()),
-                    ),
-                    cx.listener(move |this, _: &(), _window, cx| {
-                        this.general_dropdown = None;
-                        this.apply_interface_style(style, cx);
-                    }),
-                );
-            }
-            trigger = trigger.child(deferred_select_menu(menu));
-        }
-
-        kit::row(
-            ink,
-            None,
-            Text::new(search::INTERFACE_STYLE.title),
-            Some(trigger.into_any_element()),
-        )
-        .into_any_element()
-    }
-
-    pub(crate) fn apply_interface_style(&mut self, style: InterfaceStyle, cx: &mut Context<Self>) {
-        self.persist_setting(
-            false,
-            "interface_style",
-            serde_json::Value::String(style.wire_str().to_string()),
-            cx,
-        );
     }
 
     pub(super) fn render_app_icon_row(

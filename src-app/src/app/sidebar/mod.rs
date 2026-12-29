@@ -1195,15 +1195,18 @@ impl PaneFlowApp {
                         cx,
                     )
                     .into_any_element(),
-                SidebarRow::Tab(i, tab_idx) => self
-                    .render_tab_row(
-                        i,
-                        tab_idx,
-                        keyboard_focused && self.sidebar_cursor_matches(*row),
-                        ui,
-                        cx,
-                    )
-                    .into_any_element(),
+                SidebarRow::Tab(i, tab_idx) => {
+                    with_tab_style(self.cached_config.sidebar_tab_style, || {
+                        self.render_tab_row(
+                            i,
+                            tab_idx,
+                            keyboard_focused && self.sidebar_cursor_matches(*row),
+                            ui,
+                            cx,
+                        )
+                        .into_any_element()
+                    })
+                }
             };
             let key = *row;
             let (SidebarRow::Folder(ws_idx) | SidebarRow::Tab(ws_idx, _)) = *row;

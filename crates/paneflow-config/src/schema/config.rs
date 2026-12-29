@@ -58,6 +58,10 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub interface_style: Option<InterfaceStyle>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub sidebar_tab_style: Option<InterfaceStyle>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub activity_tab_style: Option<InterfaceStyle>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub glass_panes: Option<bool>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub app_icon: Option<AppIcon>,

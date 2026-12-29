@@ -1131,6 +1131,7 @@ pub(super) fn render_agents_resize_handle(
 }
 
 pub(super) struct AgentsSectionFrame<'a> {
+    pub(super) tab_style: Option<paneflow_config::schema::InterfaceStyle>,
     pub(super) groups: &'a [AgentGroup<'a>],
     pub(super) cursor: Option<u64>,
     pub(super) collapsed: bool,
@@ -1189,6 +1190,7 @@ pub(super) fn render_agents_section(
     on_pick: PickAgent,
 ) -> Option<gpui::Div> {
     let AgentsSectionFrame {
+        tab_style,
         groups,
         cursor,
         collapsed,
@@ -1220,7 +1222,9 @@ pub(super) fn render_agents_section(
     }
     let resize_handle = resize_handle.filter(|_| !collapsed && open >= 1. && presence >= 1.);
     let fade_line = EdgeFadeLine::default();
-    let list = render_agents_list(groups, cursor, scroll, &fade_line, ui, on_pick);
+    let list = with_tab_style(tab_style, || {
+        render_agents_list(groups, cursor, scroll, &fade_line, ui, on_pick)
+    });
     let section = section
         .child(
             div()
@@ -1354,6 +1358,7 @@ impl PaneFlowApp {
             .filter(|_| interactive && self.sidebar_focus.is_focused(window));
         let section = render_agents_section(
             AgentsSectionFrame {
+                tab_style: self.cached_config.sidebar_tab_style,
                 groups: &groups,
                 cursor,
                 collapsed,
@@ -2025,6 +2030,7 @@ mod tests {
                 )
                 .children(render_agents_section(
                     AgentsSectionFrame {
+                        tab_style: None,
                         groups: &groups,
                         cursor: None,
                         collapsed: self.section.collapsed,
@@ -2772,6 +2778,7 @@ mod tests {
                 )
                 .children(render_agents_section(
                     AgentsSectionFrame {
+                        tab_style: None,
                         groups: &groups,
                         cursor: self.cursor,
                         collapsed: self.collapsed,

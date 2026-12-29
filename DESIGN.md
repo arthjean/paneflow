@@ -609,7 +609,7 @@ the flag. Feedback is never removed, only its interpolation.
 
 ### 4.9 Interface styles
 
-`interface_style` (Settings, Themes, **Interface style**) selects the
+`interface_style` (Settings, Interface, **Interface style**) selects the
 layout and shape language of the whole app. Classic is the default; a config
 that still says `paneflow`, the former name of Rounded, selects Rounded. `ui_primitives/interface_style.rs` holds the
 active style, set at boot, on every config reload, and when the setting
@@ -635,8 +635,12 @@ and context menus, select popups, the sidebar usage bubble, and settings
 cards. Workspaces and tabs share `rail_row_radius()` with Settings navigation.
 Their backgrounds, selection fills, and keyboard focus rings use continuous
 9 px corners in Rounded and circular 8 px corners in Classic.
-Agent and activity rows in Rounded keep a 16 px radius, half the
-minimum row height. No corner exceeds half the short side.
+In Settings, Interface, **Sidebar tabs** controls the tabs in Projects and
+Agents. **Activity tabs** controls the rows in **Show activity**. Both default
+to **Follow interface**. Choosing Classic or Rounded overrides the shape for
+that view alone. Classic uses 8 px corners in both views. Rounded gives
+Projects and Agents tabs fully rounded ends and Activity rows a 16 px radius.
+No corner exceeds half the short side.
 `interface_style::Shape` names the four shapes (`Rounded`, `Surface`,
 `Capsule`, `Classic`), and `surface_shape` maps Rounded to Surface and leaves the
 others unchanged. The builders of those surfaces in `settings/components.rs`

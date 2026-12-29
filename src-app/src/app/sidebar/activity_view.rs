@@ -248,23 +248,25 @@ impl PaneFlowApp {
             .line_height(px(ACTIVITY_DETAIL_LINE_HEIGHT))
             .id(SharedString::from(format!("activity-row-{surface_id}")))
             .debug_selector(move || format!("activity-row-{surface_id}"));
-        let radius = sidebar_row_radius();
-        with_sidebar_row_shape(|| {
-            squircle_skin(
-                shell,
-                group,
-                radius,
-                None,
-                (!row.focused).then(sidebar_row_hover_color),
-            )
-        })
-        .when(row.focused, |card| {
-            card.child(sidebar_focus_surface(
-                ui,
-                radius,
-                ui.text_color.opacity(0.08),
-                self.cached_config.glass_panes_enabled(),
-            ))
+        with_tab_style(self.cached_config.activity_tab_style, || {
+            let radius = sidebar_row_radius();
+            with_sidebar_row_shape(|| {
+                squircle_skin(
+                    shell,
+                    group,
+                    radius,
+                    None,
+                    (!row.focused).then(sidebar_row_hover_color),
+                )
+            })
+            .when(row.focused, |card| {
+                card.child(sidebar_focus_surface(
+                    ui,
+                    radius,
+                    ui.text_color.opacity(0.08),
+                    self.cached_config.glass_panes_enabled(),
+                ))
+            })
         })
         .role(Role::Button)
         .aria_label(SharedString::from(format!(

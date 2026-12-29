@@ -56,6 +56,14 @@ pub(super) const SIDEBAR_ROW_SPACING: f32 = 2.0;
 pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = crate::app::constants::SIDEBAR_HEADER_ICON_SIZE;
 pub(super) const SIDEBAR_TITLE_TOOLTIP_MIN_CHARS: usize = 13;
 
+pub(super) fn with_tab_style<T>(
+    style: Option<paneflow_config::schema::InterfaceStyle>,
+    build: impl FnOnce() -> T,
+) -> T {
+    use crate::ui_primitives::interface_style::{scoped, shape};
+    scoped(style.map_or_else(shape, Into::into), build)
+}
+
 pub(super) fn sidebar_row_radius() -> gpui::Pixels {
     use crate::ui_primitives::interface_style::{Shape, shape};
     match shape() {
@@ -1276,6 +1284,24 @@ mod tests {
             sidebar_selected_fill(light).to_rgb(),
             gpui::white().to_rgb()
         );
+    }
+
+    #[test]
+    fn tab_overrides_only_change_the_target_rows() {
+        use crate::ui_primitives::interface_style::{Shape, scoped, shape};
+        use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+        for global in [Shape::Classic, Shape::Rounded] {
+            scoped(global, || {
+                let radii = || (sidebar_tab_radius(), sidebar_row_radius());
+                assert_eq!(with_tab_style(None, radii), radii());
+                assert_eq!(
+                    with_tab_style(Some(Rounded), radii),
+                    (gpui::Pixels::MAX, px(16.))
+                );
+                assert_eq!(with_tab_style(Some(Classic), radii), (px(8.), px(8.)));
+                assert_eq!(shape(), global);
+            });
+        }
     }
 
     #[test]
