@@ -75,7 +75,8 @@ pub(crate) fn start_contained(
     use std::os::windows::io::AsHandle;
     let name =
         session.map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
-    let job = paneflow_peer::PaneJob::that_ends_its_programs(name.as_deref());
+    let unused_job = || paneflow_peer::PaneJob::that_ends_its_programs(name.as_deref());
+    let job = unused_job();
     let every_program = crate::console_guard::every_program();
     let born_inside = job.as_ref().ok().and_then(|job| {
         let outermost_first: Vec<_> = every_program
@@ -88,6 +89,7 @@ pub(crate) fn start_contained(
     let (child, job) = match born_inside {
         Some(child) => (child, job),
         None => {
+            drop(job);
             let child = pty
                 .slave
                 .spawn_command(command)
@@ -96,7 +98,7 @@ pub(crate) fn start_contained(
             if let Some(Err(error)) = every_program.map(|programs| programs.adopt(pid)) {
                 log::debug!("paneflow-host: the console guard cannot follow {pid}: {error}");
             }
-            let job = job.and_then(|job| {
+            let job = unused_job().and_then(|job| {
                 job.adopt(pid)?;
                 Ok(job)
             });

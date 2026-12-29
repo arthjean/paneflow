@@ -1310,6 +1310,16 @@ fn resume_report(steps: &[String]) -> Result<(), u8> {
                 );
                 emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
             }
+            "report-itself" => {
+                let own_argv = std::iter::once("paneflow-session-fixture".to_owned())
+                    .chain(std::env::args().skip(1))
+                    .collect();
+                let body = paneflow_program_resume::signed_body(
+                    &reporter.report(paneflow_program_resume::Action::Argv(own_argv)),
+                    &token,
+                );
+                emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
+            }
             "sized" => {
                 let content_bytes: usize = value.parse().map_err(|_| 2_u8)?;
                 let body = sized_report_body(&reporter, &token, content_bytes)?;

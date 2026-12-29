@@ -52,8 +52,10 @@ the console misses it and stays, hidden, with its console. Two things cover it:
   (`spawn_command_in_jobs`). That job ends it with the server until Windows has
   initialized it (`wait_until_started`), and no longer after that: the program
   then gets the event, can save, or live on if it is windowed. Windows refuses a
-  job at birth for a Store program, such as `pwsh.exe` from the Store: it joins
-  its jobs right after its creation.
+  job at birth for a Store program, such as `pwsh.exe` from the Store, and the
+  refused job takes no Store program afterwards: give the program a new job right
+  after its creation. What a Store program starts belongs to no job of the pane,
+  so only its parents link it to the pane.
 - `paneflow-server guard-consoles` starts with the first console and waits for
   the end of the server. It gives the programs the time Windows gives a closed
   program to save, twice over and at least 10 seconds, then ends the ones still
