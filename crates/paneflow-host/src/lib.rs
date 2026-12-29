@@ -45,6 +45,8 @@ mod managed_pi;
 pub mod manifest;
 pub mod owner_facts;
 pub mod owner_watch;
+#[cfg(any(target_os = "macos", test))]
+mod paced_input;
 pub mod pairing;
 pub mod pane_endpoint;
 pub mod pane_facts;

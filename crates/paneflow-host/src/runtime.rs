@@ -1944,11 +1944,7 @@ fn wire_pty(
     .map_err(|e| format!("failed to clone the PTY reader: {e}"))?;
     let mut written_to = match far {
         Some(far) => WrittenTo::Far(Arc::clone(far)),
-        None => WrittenTo::Pty(
-            master
-                .take_writer()
-                .map_err(|e| format!("failed to take the PTY writer: {e}"))?,
-        ),
+        None => WrittenTo::program_of(master)?,
     };
     let reader_shared = Arc::clone(&shared);
     let accounting = shared;
@@ -1986,26 +1982,107 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: SyncSender<Message>, shared: A
 
 struct PtyInput {
     bytes: Vec<u8>,
+    by_the_user: bool,
     far_program: Option<u64>,
     report: Report,
     at: Instant,
 }
 
+struct InputQueue<'a> {
+    rx: &'a Receiver<PtyInput>,
+    came_early: VecDeque<PtyInput>,
+    #[cfg(any(target_os = "macos", test))]
+    shared: &'a Shared,
+}
+
+impl InputQueue<'_> {
+    fn next(&mut self) -> Option<PtyInput> {
+        self.came_early.pop_front().or_else(|| self.rx.recv().ok())
+    }
+
+    fn try_next(&mut self) -> Option<PtyInput> {
+        self.came_early
+            .pop_front()
+            .or_else(|| self.rx.try_recv().ok())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn forget_what_came_early(&mut self) {
+        for input in self.came_early.drain(..) {
+            self.shared.input_left_the_queue(input.bytes.len());
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl crate::paced_input::Arrivals for InputQueue<'_> {
+    fn next_within(&mut self, pause: Duration) -> crate::paced_input::Arrival {
+        use crate::paced_input::Arrival;
+        match self.rx.recv_timeout(pause) {
+            Ok(input) => {
+                let arrival = Arrival::Input {
+                    only_byte: match input.bytes[..] {
+                        [byte] => Some(byte),
+                        _ => None,
+                    },
+                    by_the_user: input.by_the_user,
+                };
+                self.came_early.push_back(input);
+                arrival
+            }
+            Err(RecvTimeoutError::Timeout) => Arrival::Nothing,
+            Err(RecvTimeoutError::Disconnected) => Arrival::Closed,
+        }
+    }
+
+    fn take_last(&mut self) {
+        if let Some(input) = self.came_early.pop_back() {
+            self.shared.input_left_the_queue(input.bytes.len());
+        }
+    }
+}
+
 enum WrittenTo {
     Pty(Box<dyn Write + Send>),
+    #[cfg(any(target_os = "macos", test))]
+    Paced(crate::paced_input::PacedInput<Box<dyn crate::paced_input::Terminal + Send>>),
     Far(Arc<crate::far::Far>),
 }
 
 impl WrittenTo {
-    fn write(&mut self, input: PtyInput) -> std::io::Result<()> {
+    fn program_of(master: &(dyn portable_pty::MasterPty + Send)) -> Result<Self, String> {
+        let writer = master
+            .take_writer()
+            .map_err(|e| format!("failed to take the PTY writer: {e}"))?;
+        #[cfg(target_os = "macos")]
+        if let Some(descriptor) = master.as_raw_fd() {
+            let descriptor = unsafe { std::os::fd::BorrowedFd::borrow_raw(descriptor) };
+            let terminal = crate::paced_input::OpenTerminal::new(descriptor, writer)
+                .map_err(|e| format!("failed to share the PTY with its writer: {e}"))?;
+            let paced = crate::paced_input::PacedInput::new(Box::new(terminal) as Box<_>);
+            return Ok(Self::Paced(paced));
+        }
+        Ok(Self::Pty(writer))
+    }
+
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(unused_variables))]
+    fn write(&mut self, input: PtyInput, later: &mut InputQueue<'_>) -> std::io::Result<()> {
         match self {
+            #[cfg(any(target_os = "macos", test))]
+            Self::Paced(paced) => {
+                let sent = paced.write(&crate::pty::program_input(&input.bytes), later)?;
+                if sent == crate::paced_input::Sent::CutShortByASignal {
+                    later.forget_what_came_early();
+                }
+                Ok(())
+            }
             Self::Pty(writer) => writer
                 .write_all(&crate::pty::program_input(&input.bytes))
                 .and_then(|()| writer.flush()),
             Self::Far(far) => far.type_in(crate::far::Typed {
                 program: input.far_program.unwrap_or_else(|| far.program()),
                 at: input.at,
-                by_the_user: is_user_input(&input.bytes),
+                by_the_user: input.by_the_user,
                 bytes: input.bytes,
                 reports: vec![input.report],
             }),
@@ -2014,18 +2091,24 @@ impl WrittenTo {
 }
 
 fn write_pty_queue(to: &mut WrittenTo, rx: &Receiver<PtyInput>, shared: &Shared) {
-    while let Ok(input) = rx.recv() {
+    let mut queue = InputQueue {
+        rx,
+        came_early: VecDeque::new(),
+        #[cfg(any(target_os = "macos", test))]
+        shared,
+    };
+    while let Some(input) = queue.next() {
         let count = input.bytes.len();
         #[cfg(any(test, feature = "test-support"))]
         shared.input_gate.pass();
-        let written = to.write(input);
+        let written = to.write(input, &mut queue);
         shared.input_left_the_queue(count);
         if let Err(error) = written {
             log::debug!("paneflow-host: PTY write failed, closing the input queue: {error}");
             break;
         }
     }
-    while let Ok(input) = rx.try_recv() {
+    while let Some(input) = queue.try_next() {
         shared.input_left_the_queue(input.bytes.len());
     }
 }
@@ -2417,12 +2500,13 @@ impl Session {
         }
         if let Some(line) = &self.drawn {
             line.reply(replies);
-        } else if let Err(error) = write_pty(
+        } else if let Err(error) = queue_for_pty(
             &mut self.writer,
             &self.shared,
             self.far.as_deref(),
             replies,
             Report::default(),
+            false,
         ) {
             log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
         }
@@ -3530,6 +3614,18 @@ fn write_pty(
     bytes: Vec<u8>,
     report: Report,
 ) -> std::io::Result<usize> {
+    let by_the_user = is_user_input(&bytes);
+    queue_for_pty(writer, shared, far, bytes, report, by_the_user)
+}
+
+fn queue_for_pty(
+    writer: &mut Option<Sender<PtyInput>>,
+    shared: &Shared,
+    far: Option<&crate::far::Far>,
+    bytes: Vec<u8>,
+    report: Report,
+    by_the_user: bool,
+) -> std::io::Result<usize> {
     let Some(sender) = writer.as_ref() else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::BrokenPipe,
@@ -3563,6 +3659,7 @@ fn write_pty(
     };
     let input = PtyInput {
         bytes,
+        by_the_user,
         far_program,
         report,
         at: Instant::now(),
@@ -3736,6 +3833,7 @@ pub(crate) mod tests {
     use crate::image_relay::IMAGE_BYTES;
 
     mod images;
+    mod long_input;
     mod rest;
 
     #[test]
