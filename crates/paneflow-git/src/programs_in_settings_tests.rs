@@ -396,8 +396,9 @@ fn a_program_git_runs_without_a_shell_is_found_in_a_pane() {
 }
 
 #[test]
-fn a_program_a_setting_names_alone_is_found_in_a_pane() {
+fn only_an_optional_filter_named_alone_and_linked_into_a_pane_restricts_a_repository() {
     const NAME: &str = "tool-of-these-tests";
+    const OPTIONAL_FILTER: &str = "filter.a.process";
     for (key, link_of_the_pane, value) in [
         ("core.askPass", NAME, NAME.to_string()),
         ("core.gitProxy", NAME, format!("{NAME} for x.org")),
@@ -408,7 +409,7 @@ fn a_program_a_setting_names_alone_is_found_in_a_pane() {
         ),
         ("credential.helper", NAME, format!("!{NAME} --all")),
         ("diff.a.textconv", NAME, NAME.to_string()),
-        ("filter.a.process", NAME, format!("{NAME} process %f")),
+        (OPTIONAL_FILTER, NAME, format!("{NAME} process %f")),
         ("gpg.program", NAME, NAME.to_string()),
         ("lfs.customtransfer.a.path", NAME, NAME.to_string()),
         ("merge.a.driver", NAME, format!("{NAME} %O %A %B")),
@@ -437,7 +438,7 @@ fn a_program_a_setting_names_alone_is_found_in_a_pane() {
                 vec![(key, value.clone())]
             })
         });
-        assert_eq!(found, [true, false], "{key} {value}");
+        assert_eq!(found, [key == OPTIONAL_FILTER, false], "{key} {value}");
     }
 }
 

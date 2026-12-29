@@ -1,4 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -487,9 +489,7 @@ fn write_private_index(bytes: Option<&[u8]>) -> Result<PrivateFile, String> {
 
 pub(crate) fn scratch_path(kind: &str) -> Result<PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let created = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
+    let created = seconds(SystemTime::now());
     Ok(scratch_dir()?.join(format!(
         "{kind}-{created}-{}-{}",
         std::process::id(),
@@ -509,6 +509,34 @@ pub(crate) fn private_scratch_folder(kind: &str) -> std::io::Result<PathBuf> {
 
 const COPIES_OF_SETTINGS: &str = "settings_copy";
 
+const PROGRAMS_THAT_REFUSE: &str = "refusing_programs";
+
+#[cfg(unix)]
+pub(crate) fn write_programs_that_refuse(
+    programs: &[(OsString, String)],
+) -> std::io::Result<PathBuf> {
+    let folder = private_scratch_folder(PROGRAMS_THAT_REFUSE)?;
+    let written = programs.iter().try_for_each(|(name, text)| {
+        let program = folder.join(name);
+        write_private_file(&program, text.as_bytes())?;
+        let is_run_by_its_owner = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&program, is_run_by_its_owner)
+    });
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(error);
+    }
+    Ok(folder)
+}
+
+#[cfg(unix)]
+pub(crate) fn date_the_use_of(folder: &Path) {
+    let dated = std::fs::File::open(folder).and_then(|file| file.set_modified(SystemTime::now()));
+    if let Err(error) = dated {
+        log::warn!("git: cannot date {}: {error}", folder.display());
+    }
+}
+
 const LOCK_OF_A_FOLDER: &str = "lock";
 
 const TIME_TO_LOCK_A_FOLDER: Duration = Duration::from_secs(60);
@@ -522,7 +550,7 @@ pub(crate) struct PrivateFolder {
 
 impl PrivateFolder {
     pub(crate) fn for_settings() -> Result<Self, String> {
-        sweep_abandoned_copies(&scratch_dir()?);
+        sweep_abandoned_copies(&scratch_dir()?, seconds(SystemTime::now()));
         let folder = private_scratch_folder(COPIES_OF_SETTINGS).map_err(cannot_copy)?;
         let mut kept = Self {
             folder,
@@ -561,10 +589,17 @@ fn cannot_copy(error: impl std::fmt::Display) -> String {
     format!("Paneflow cannot copy your Git settings: {error}")
 }
 
-fn sweep_abandoned_copies(dir: &Path) {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
+fn seconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+pub(crate) fn sweep_when_paneflow_starts(dir: &Path, now: u64) {
+    sweep_stale(dir, now);
+    sweep_abandoned_copies(dir, now);
+}
+
+fn sweep_abandoned_copies(dir: &Path, now: u64) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let is_old = name.to_str().is_some_and(|name| {
@@ -599,11 +634,7 @@ fn scratch_dir() -> Result<PathBuf, String> {
         let dir = scratch_parent().join(SCRATCH_DIR_NAME);
         std::fs::create_dir_all(&dir)
             .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        sweep_stale(&dir, now);
-        sweep_abandoned_copies(&dir);
+        sweep_when_paneflow_starts(&dir, seconds(SystemTime::now()));
         Ok(dir)
     })
     .clone()
@@ -673,10 +704,16 @@ pub(crate) fn sweep_stale(dir: &Path, now: u64) {
         if name.is_some_and(|name| name.starts_with(COPIES_OF_SETTINGS)) {
             continue;
         }
-        let stale = name
-            .and_then(created_seconds)
-            .is_none_or(|created| now.saturating_sub(created) > STALE_SCRATCH_AGE.as_secs());
+        let is_past = |then: u64| now.saturating_sub(then) > STALE_SCRATCH_AGE.as_secs();
         let path = entry.path();
+        let was_used_lately = || {
+            name.is_some_and(|name| name.starts_with(PROGRAMS_THAT_REFUSE))
+                && path
+                    .metadata()
+                    .and_then(|folder| folder.modified())
+                    .is_ok_and(|used| !is_past(seconds(used)))
+        };
+        let stale = name.and_then(created_seconds).is_none_or(is_past) && !was_used_lately();
         if stale && may_hold_work(&path) {
             log::warn!(
                 "git: {} is kept, because it may hold commits or a worktree may use it",

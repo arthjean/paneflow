@@ -62,42 +62,42 @@ pub(super) fn is_git(program: &Path) -> bool {
 
 pub(super) fn folder_of_a_pane_git_adds(
     command: &Command,
-    is_in_a_pane: &dyn Fn(&Path) -> bool,
+    why_not: &dyn Fn(&Path) -> Option<Why>,
 ) -> Option<PathBuf> {
     crate::shares::home_git_uses(|name| variable_of(command, name))
         .map(|home| home.join("bin"))
-        .filter(|added| is_in_a_pane(added))
+        .filter(|added| why_not(added).is_some())
 }
 
 pub(super) fn refused_because(
     folder: &Path,
     adds_a_pane: bool,
-    is_in_a_pane: &dyn Fn(&Path) -> bool,
+    why_not: &dyn Fn(&Path) -> Option<Why>,
 ) -> Option<Why> {
-    judged(folder, adds_a_pane, is_in_a_pane).err()
+    judged(folder, adds_a_pane, why_not).err()
 }
 
 pub(super) fn with_a_git_no_pane_wrote(
     command: &mut Command,
     mut kept: Vec<PathBuf>,
-    is_in_a_pane: &dyn Fn(&Path) -> bool,
+    why_not: &dyn Fn(&Path) -> Option<Why>,
     told: &dyn Fn(&Why) -> String,
     left_out: &mut Vec<Refused>,
 ) -> Vec<PathBuf> {
     let is_git = is_git(Path::new(command.get_program()));
-    let added = folder_of_a_pane_git_adds(command, is_in_a_pane);
+    let added = folder_of_a_pane_git_adds(command, why_not);
     let holds_git = |folder: &Path| holds_program(folder, Path::new("git"));
     let of_paneflow = std::env::var_os(PATH).unwrap_or_default();
     let elsewhere = whole_folders_of(&of_paneflow, None)
         .into_iter()
-        .filter(|folder| is_git && !kept.contains(folder) && !is_in_a_pane(folder));
+        .filter(|folder| is_git && !kept.contains(folder) && why_not(folder).is_none());
     let mut refused = Vec::new();
     let mut chosen = None;
     for folder in kept.iter().cloned().chain(elsewhere) {
         if !holds_git(&folder) {
             continue;
         }
-        match judged(&folder, added.is_some(), is_in_a_pane) {
+        match judged(&folder, added.is_some(), why_not) {
             Ok(install) => {
                 chosen = Some((folder, install));
                 break;
@@ -120,8 +120,9 @@ pub(super) fn with_a_git_no_pane_wrote(
         return kept;
     };
     if left_out.iter().all(|refused| refused.folder != added) {
+        let why = why_not(&added).unwrap_or_else(|| Why::PanesWrite(added.clone()));
         left_out.push(Refused {
-            because: told(&Why::PanesWrite(added.clone())),
+            because: told(&why),
             folder: added,
         });
     }
@@ -142,7 +143,7 @@ pub(super) fn with_a_git_no_pane_wrote(
             };
             match other.is_started_by(&folder) {
                 None => Some(folder),
-                Some("bin") if judged(&folder, true, is_in_a_pane).is_ok() => {
+                Some("bin") if judged(&folder, true, why_not).is_ok() => {
                     Some(tools_of(&other.root))
                 }
                 Some(_) => None,
@@ -167,10 +168,14 @@ pub(super) fn with_a_git_no_pane_wrote(
 fn judged(
     folder: &Path,
     adds_a_pane: bool,
-    is_in_a_pane: &dyn Fn(&Path) -> bool,
+    why_not: &dyn Fn(&Path) -> Option<Why>,
 ) -> Result<Install, Why> {
     let install = install_of(folder).ok_or(Why::ItsProgramsAreUnknown)?;
-    if let Some(place) = install.programs.iter().find(|place| is_in_a_pane(place)) {
+    if let Some(place) = install
+        .programs
+        .iter()
+        .find(|place| why_not(place).is_some())
+    {
         return Err(Why::PanesWriteTheGitItStarts(place.clone()));
     }
     if adds_a_pane && !install.systems.is_empty() && !has_a_shell(&install.root) {

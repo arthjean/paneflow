@@ -12,6 +12,7 @@ use crate::pointers::{
     is_absent, is_on_a_share, is_the_null_device, look, place_of, without_line_end,
 };
 use crate::program_text::{self, ProgramText, UNKNOWN, Word};
+use crate::search_path::NamedBy;
 use crate::snapshot::PrivateFolder;
 use crate::work_tree::Way;
 
@@ -184,6 +185,15 @@ impl std::fmt::Display for Lead {
     }
 }
 
+fn filter_of(key: &str) -> Option<&str> {
+    let (filter, _) = key.strip_prefix("filter.")?.rsplit_once('.')?;
+    Some(filter)
+}
+
+fn is_off(flag: &str) -> bool {
+    ["false", "no", "off", "0"].contains(&flag.to_lowercase().as_str())
+}
+
 type Found<T = ()> = Result<T, Lead>;
 
 #[derive(Clone)]
@@ -238,6 +248,8 @@ pub(crate) struct Search<'a> {
     recurses: bool,
     has_submodules: bool,
     ssh_commands: Vec<String>,
+    required_filters: BTreeSet<String>,
+    is_for_ssh: bool,
 }
 
 impl<'a> Search<'a> {
@@ -268,6 +280,8 @@ impl<'a> Search<'a> {
             recurses: false,
             has_submodules: false,
             ssh_commands: Vec::new(),
+            required_filters: BTreeSet::new(),
+            is_for_ssh: false,
         }
     }
 
@@ -310,6 +324,8 @@ impl<'a> Search<'a> {
             recurses: self.recurses,
             has_submodules: self.has_submodules,
             ssh_commands: self.ssh_commands.clone(),
+            required_filters: self.required_filters.clone(),
+            is_for_ssh: self.is_for_ssh,
         }
     }
 
@@ -342,9 +358,15 @@ impl<'a> Search<'a> {
             if key == ssh::COMMAND_SETTING && !self.ssh_commands.iter().any(|it| it == command) {
                 self.ssh_commands.push(command.to_string());
             }
+            if let Some(filter) = filter_of(key).filter(|_| key.ends_with(".required")) {
+                if is_off(entry.text()) && entry.value.is_some() {
+                    self.required_filters.remove(filter);
+                } else {
+                    self.required_filters.insert(filter.to_string());
+                }
+            }
             self.fetches_objects |= key.ends_with(".promisor") || key == "extensions.partialclone";
-            self.recurses |= key == "submodule.recurse"
-                && !["false", "no", "off", "0"].contains(&entry.text().to_lowercase().as_str());
+            self.recurses |= key == "submodule.recurse" && !is_off(entry.text());
             self.has_submodules |= key.starts_with("submodule.")
                 && (key.ends_with(".url") || key.ends_with(".active"));
         }
@@ -616,8 +638,7 @@ impl<'a> Search<'a> {
         conditions: &BTreeSet<String>,
         filters: &mut BTreeSet<String>,
     ) {
-        let filter = entry.key.strip_prefix("filter.");
-        if let Some((filter, _)) = filter.and_then(|filter| filter.rsplit_once('.'))
+        if let Some(filter) = filter_of(&entry.key)
             && self.hold(conditions)
         {
             filters.insert(filter.to_string());
@@ -831,12 +852,14 @@ impl<'a> Search<'a> {
         self.weigh_program(&entry, bases)
     }
 
-    fn look_in_the_path(&mut self, name: &str) -> Found {
+    fn look_in_the_path(&mut self, name: &str, named_by: NamedBy) -> Found {
         if name.contains(['/', '\\', UNKNOWN]) {
             return Ok(());
         }
         let path = (self.variable)("PATH").unwrap_or_default();
-        crate::search_path::link_into_a_pane(name, OsStr::new(&path), self.folders)
+        let path = OsStr::new(&path);
+        let [bases, panes] = [&self.bases, self.folders];
+        crate::search_path::link_into_a_pane(name, named_by, path, bases, panes)
             .map_or(Ok(()), |link| Err(Lead::Into(link)))
     }
 
@@ -913,6 +936,15 @@ impl<'a> Search<'a> {
             return Err(Lead::Into(self.place_that_spells_a_pane(text)));
         }
         let is_of_ssh = entry.key == ssh::COMMAND_SETTING;
+        let is_an_optional_filter =
+            filter_of(&entry.key).is_some_and(|filter| !self.required_filters.contains(filter));
+        let named_by = if self.is_for_ssh {
+            Some(NamedBy::Ssh)
+        } else if self.weighs_every_setting {
+            Some(NamedBy::ASetup)
+        } else {
+            is_an_optional_filter.then_some(NamedBy::AnOptionalFilter)
+        };
         let is_kept_in_a_pane = self.bases.is_empty() && !self.weighs_every_setting;
         if let Some(path) = run_without_a_shell(entry) {
             let named = self.expanded(path);
@@ -920,7 +952,9 @@ impl<'a> Search<'a> {
             if is_kept_in_a_pane && is_in_the_repository {
                 return Err(Lead::Into(named));
             }
-            self.look_in_the_path(path)?;
+            if let Some(named_by) = named_by {
+                self.look_in_the_path(path, named_by)?;
+            }
             return self.go_below(&self.bases_of(path, bases), &named);
         }
         let text = text.strip_prefix('!').unwrap_or(text);
@@ -955,7 +989,9 @@ impl<'a> Search<'a> {
             for place in places {
                 let named = self.expanded(place);
                 let bases = self.bases_of(place, bases);
-                self.look_in_the_path(place)?;
+                if let Some(named_by) = named_by {
+                    self.look_in_the_path(place, named_by)?;
+                }
                 let starts_here = [".", "..", "\0"].iter().any(|here| {
                     let below = place.strip_prefix(here);
                     below.is_some_and(|below| below.starts_with(['/', '\\']))

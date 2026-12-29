@@ -17,6 +17,9 @@ const EVENTS: [&str; 3] = [
 #[path = "beside_tests.rs"]
 mod beside;
 
+#[path = "links_in_the_path_tests.rs"]
+mod links_in_the_path;
+
 #[path = "programs_in_the_path_tests.rs"]
 mod programs_in_the_path;
 

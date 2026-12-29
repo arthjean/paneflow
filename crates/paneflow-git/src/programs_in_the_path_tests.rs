@@ -609,7 +609,7 @@ fn a_setup_whose_tool_is_left_out_of_the_path_says_so() {
 }
 
 #[test]
-fn a_link_of_the_path_no_setting_names_is_never_followed() {
+fn a_background_status_follows_the_links_of_the_path_only_once() {
     let paths_followed = |links: usize| {
         let bench = Bench::new();
         let repo = bench.at("repo");
@@ -625,12 +625,17 @@ fn a_link_of_the_path_no_setting_names_is_never_followed() {
         the_user_has(&bench, "[filter \"a\"]\n\tclean = tool-of-these-tests\n");
         use_path(&bench, &text_of(&bench.at("bin")));
         let counter = crate::counters::paths_followed();
-        let before = crate::counters::counted_on_this_thread(counter);
-        let mut ask = git(GitProfile::Probe, ["status", "--porcelain"]);
-        ask.current_dir(&repo);
-        let asked = crate::command::run(ask, Duration::from_secs(60), 1 << 20).unwrap();
-        assert!(asked.status.success());
-        crate::counters::counted_on_this_thread(counter) - before
+        let followed_by_a_status = || {
+            let before = crate::counters::counted_on_this_thread(counter);
+            let mut ask = git(GitProfile::Probe, ["status", "--porcelain"]);
+            ask.current_dir(&repo);
+            let asked = crate::command::run(ask, Duration::from_secs(60), 1 << 20).unwrap();
+            assert!(asked.status.success());
+            crate::counters::counted_on_this_thread(counter) - before
+        };
+        followed_by_a_status();
+        crate::search_path::let_time_pass(Duration::from_secs(6));
+        followed_by_a_status()
     };
     let [none, many] = [0, 40].map(paths_followed);
     assert!(none > 0);

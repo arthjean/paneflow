@@ -346,9 +346,9 @@ fn run_setup_until(
 ) -> Result<(), String> {
     let mut command = setup_command(setup);
     command.current_dir(cwd);
+    let ssh = crate::hardening::keep_panes_out_of_a_setup(&mut command, cwd)?;
     let left_out = crate::search_path::keep_panes_out_of_the_search_of(&mut command)
         .map_err(|error| error.to_string())?;
-    let ssh = crate::hardening::keep_panes_out_of_a_setup(&mut command, cwd)?;
     let sink = tail.clone();
     let result = paneflow_process::run_cancelable_tapping_stderr(
         command,

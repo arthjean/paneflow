@@ -6,7 +6,7 @@ use super::*;
 
 pub(super) const NOWHERE: &str = "ssh://none.invalid/repository";
 
-const SAID: &str = "planted";
+pub(super) const SAID: &str = "planted";
 
 pub(super) const OF_THE_PATH: &str = "program-of-these-tests";
 

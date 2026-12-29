@@ -5,8 +5,8 @@ use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use paneflow_home::FolderPlace;
 
@@ -14,11 +14,14 @@ use crate::hardening::listed_folders;
 use crate::leads::data::entries_of;
 use crate::pointers::{is_on_a_share, place_of, refused_unless_on_a_share};
 use crate::shares::variable_of;
-use crate::work_tree::{Way, readable, shown};
+use crate::work_tree::{MOST_LINKS, Way, readable, shown};
 
 #[cfg(windows)]
 #[path = "git_for_windows.rs"]
 mod git_for_windows;
+
+#[path = "refusing_programs.rs"]
+pub(crate) mod refusing_programs;
 
 const PATH: &str = "PATH";
 
@@ -44,6 +47,8 @@ const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
 const TIME_A_PLACE_IS_KNOWN: Duration = Duration::from_secs(5);
 
+const TIME_LINKS_ARE_TRUSTED: Duration = Duration::from_secs(60);
+
 pub const LEFT_OUT_OF_THE_PATH: &str = " (Paneflow left ";
 
 pub(crate) const WAY_OUT: &str = "Close that pane, then trust its folder in Settings, Worktrees";
@@ -59,21 +64,63 @@ struct Known {
     panes: Vec<PathBuf>,
     places: HashMap<PathBuf, (Instant, bool)>,
     told: HashSet<PathBuf>,
+    links: HashMap<PathBuf, LinksIntoAPane>,
 }
 
-struct LinksOfThePath {
-    since: Instant,
-    path: OsString,
-    panes: Vec<PathBuf>,
-    links: Arc<HashMap<String, Vec<PathBuf>>>,
+#[derive(Clone)]
+struct LinksIntoAPane {
+    followed: Instant,
+    checked: Instant,
+    changed: Option<SystemTime>,
+    links: Vec<PathBuf>,
 }
 
-static LINKS_OF_THE_PATH: Mutex<Option<LinksOfThePath>> = Mutex::new(None);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Links {
+    Ignored,
+    Followed,
+    FollowedOnceUntilTheirFolderChanges,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+#[cfg(test)]
+pub(crate) fn let_time_pass(time: Duration) {
+    LATER.set(LATER.get() + time);
+}
+
+fn now() -> Instant {
+    #[cfg(test)]
+    return Instant::now() + LATER.get();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+fn was_within(time: Duration, since: Instant) -> bool {
+    now().saturating_duration_since(since) < time
+}
+
+impl Links {
+    fn for_git(command: &Command) -> Self {
+        if crate::command::is_probe(command) && !crate::command::may_fetch(command) {
+            Self::FollowedOnceUntilTheirFolderChanges
+        } else {
+            Self::Followed
+        }
+    }
+}
 
 static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
 
 #[derive(Clone, Debug, Default)]
-pub struct LeftOut(Vec<Refused>);
+pub struct LeftOut {
+    refused: Vec<Refused>,
+    kept: Vec<PathBuf>,
+    said: Vec<String>,
+}
 
 #[derive(Clone, Debug)]
 struct Refused {
@@ -84,6 +131,7 @@ struct Refused {
 #[derive(Clone, Debug)]
 enum Why {
     PanesWrite(PathBuf),
+    ALinkLeadsIntoAPane(PathBuf),
     #[cfg(windows)]
     PanesWriteTheGitItStarts(PathBuf),
     #[cfg(windows)]
@@ -96,6 +144,11 @@ impl Why {
             Self::PanesWrite(place) => {
                 format!("{} can write that folder", who_writes(place, panes))
             }
+            Self::ALinkLeadsIntoAPane(link) => format!(
+                "its link {}, which you can remove, leads to a program that {} can write",
+                readable(&link.file_name().unwrap_or_default().to_string_lossy()),
+                who_writes(link, panes)
+            ),
             #[cfg(windows)]
             Self::PanesWriteTheGitItStarts(place) => format!(
                 "{} can write the folder of the Git it starts",
@@ -140,7 +193,7 @@ fn way_out(program: &Path) -> String {
 
 impl LeftOut {
     pub fn explain(&self, output: &mut paneflow_process::BoundedOutput) {
-        if self.0.is_empty() || output.status.success() {
+        if self.refused.is_empty() && self.said.is_empty() || output.status.success() {
             return;
         }
         if let Some(reason) = self.explains(&String::from_utf8_lossy(&output.stderr)) {
@@ -152,20 +205,29 @@ impl LeftOut {
     }
 
     pub(crate) fn explains(&self, failure: &str) -> Option<String> {
+        if let Some(said) = self.said.iter().find(|said| failure.contains(*said)) {
+            return Some(said.clone());
+        }
         let is_of_a_name = |letter: char| letter.is_alphanumeric() || "-_.+".contains(letter);
         let words: HashSet<String> = failure
             .split(|letter| !is_of_a_name(letter))
             .map(|word| word.trim_matches('.').to_lowercase())
             .filter(|word| !word.is_empty())
             .collect();
-        self.0.iter().find_map(|Refused { folder, because }| {
+        self.refused.iter().find_map(|Refused { folder, because }| {
             let program = entries_of(folder).into_iter().find_map(|(kind, name)| {
                 let name = Path::new(&name);
                 let is_named = |name: Option<&OsStr>| {
-                    name.is_some_and(|name| words.contains(&name.to_string_lossy().to_lowercase()))
+                    let name = name.unwrap_or_default().to_string_lossy().to_lowercase();
+                    let command = name.strip_prefix("git-").unwrap_or(&name);
+                    words.contains(&name) || words.contains(command)
                 };
                 let is_told = is_named(name.file_name()) || is_named(name.file_stem());
-                (!kind.is_dir() && is_told).then(|| name.display().to_string())
+                let is_kept = || {
+                    let mut kept = self.kept.iter();
+                    kept.any(|kept| holds_a_program_named(kept, name))
+                };
+                (!kind.is_dir() && is_told && !is_kept()).then(|| name.display().to_string())
             })?;
             Some(format!(
                 "Paneflow left {} out of the PATH, where {program} is, because {because}. \
@@ -179,8 +241,14 @@ impl LeftOut {
 
 pub fn vet_every_launch() {
     paneflow_process::vet_every_launch_with(|command| {
-        keep_panes_out_of_the_search_of(command)?;
-        crate::leads::ssh::refuse_to_connect_through_a_pane(command)
+        let links = if is_git_gh_or_ssh(Path::new(command.get_program())) {
+            Links::for_git(command)
+        } else {
+            Links::Ignored
+        };
+        let started_in = command.get_current_dir().map(Path::to_path_buf);
+        crate::leads::ssh::refuse_to_connect_through_a_pane(command)?;
+        keep_panes_and_links_out(command, started_in.as_deref(), links).map(drop)
     });
 }
 
@@ -193,6 +261,15 @@ pub(crate) fn keep_panes_out_of_the_path_of(
     command: &mut Command,
     started_in: Option<&Path>,
 ) -> io::Result<LeftOut> {
+    let links = Links::for_git(command);
+    keep_panes_and_links_out(command, started_in, links)
+}
+
+fn keep_panes_and_links_out(
+    command: &mut Command,
+    started_in: Option<&Path>,
+    links: Links,
+) -> io::Result<LeftOut> {
     let listed = listed_folders();
     if listed.as_ref().is_ok_and(Vec::is_empty) {
         return Ok(LeftOut::default());
@@ -201,42 +278,77 @@ pub(crate) fn keep_panes_out_of_the_path_of(
     let panes = listed.unwrap_or_default();
     let places = LazyCell::new(|| panes.iter().map(|pane| place_of(pane)).collect());
     let is_in_a_pane = |place: &Path| is_in_a_pane(place, &panes, &places);
+    let links_of = |folder: &Path| links_into_a_pane(folder, &panes, &is_in_a_pane, links);
+    let program = PathBuf::from(command.get_program());
+    let refusing_in = |folder: &Path| {
+        let into_a_pane = links_of(folder);
+        let is_the_program = |link: &PathBuf| link.file_name() == Some(program.as_os_str());
+        if into_a_pane.iter().any(is_the_program) {
+            return None;
+        }
+        refusing_programs::instead_of(&into_a_pane, &panes)
+            .filter(|refusing| !is_in_a_pane(refusing.folder()))
+    };
+    let why_not = |folder: &Path| {
+        if is_in_a_pane(folder) {
+            return Some(Why::PanesWrite(folder.to_path_buf()));
+        }
+        let link = links_of(folder).into_iter().next()?;
+        refusing_in(folder)
+            .is_none()
+            .then_some(Why::ALinkLeadsIntoAPane(link))
+    };
 
     #[cfg(windows)]
-    if starts_ssh(Path::new(command.get_program())) {
+    if is_git_gh_or_ssh(Path::new(command.get_program())) {
         command.env(NO_PROGRAM_OF_THE_CURRENT_FOLDER, "1");
     }
     for name in PLACES_PROGRAMS_ARE_READ_FROM {
         let place = variable_of(command, name).map(PathBuf::from);
-        if place.is_some_and(|place| !place.is_absolute() || is_in_a_pane(&place)) {
+        let may_be_of_a_pane = |place: PathBuf| {
+            !place.is_absolute() || is_in_a_pane(&place) || !links_of(&place).is_empty()
+        };
+        if place.is_some_and(may_be_of_a_pane) {
             command.env_remove(name);
         }
     }
     let told = |why: &Why| why.told(&panes);
-    let written_by_a_pane = |folder: PathBuf| Refused {
-        because: told(&Why::PanesWrite(folder.clone())),
-        folder,
-    };
-    let mut left_out = Vec::new();
+    let mut left_out = LeftOut::default();
     if let Some(path) = variable_of(command, PATH) {
-        let (in_a_pane, kept): (Vec<_>, Vec<_>) = whole_folders_of(&path, started_in)
-            .into_iter()
-            .partition(|folder| is_in_a_pane(folder));
-        left_out = in_a_pane.into_iter().map(written_by_a_pane).collect();
+        let mut kept = Vec::new();
+        for folder in whole_folders_of(&path, started_in) {
+            match why_not(&folder) {
+                None => {
+                    if let Some(refusing) = refusing_in(&folder)
+                        && kept.iter().all(|kept| kept != refusing.folder())
+                    {
+                        kept.push(refusing.folder().to_path_buf());
+                        left_out.said.extend_from_slice(refusing.said());
+                    }
+                    kept.push(folder);
+                }
+                Some(why) => left_out.refused.push(Refused {
+                    because: told(&why),
+                    folder,
+                }),
+            }
+        }
         #[cfg(windows)]
         let kept = git_for_windows::with_a_git_no_pane_wrote(
             command,
             kept,
-            &is_in_a_pane,
+            &why_not,
             &told,
-            &mut left_out,
+            &mut left_out.refused,
         );
+        left_out.kept.clone_from(&kept);
         let safe = joined(kept);
         if safe != path {
             command.env(PATH, safe);
         }
     }
-    refuse_a_program_of_a_pane(command, &is_in_a_pane, &told)?;
+    let before = |folder: &Path| Some(refusing_in(folder)?.folder().to_path_buf());
+    refuse_a_program_of_a_pane(command, &is_in_a_pane, &why_not, &before, &told)?;
     for name in PROGRAMS_GIT_AND_SSH_START {
         let named = variable_of(command, name);
         let is_run_from_where_ssh_starts = name == "SHELL"
@@ -253,69 +365,159 @@ pub(crate) fn keep_panes_out_of_the_path_of(
             continue;
         }
         let is_found_in_a_pane = |named: &OsString| {
-            crate::leads::program_a_variable_names(named).map_or_else(
-                || {
-                    let path = variable_of(command, PATH).unwrap_or_default();
-                    link_into_a_pane(&named.to_string_lossy(), &path, &panes).is_some()
-                },
-                |program| !program.is_absolute() || is_in_a_pane(&program),
-            )
+            crate::leads::program_a_variable_names(named)
+                .is_some_and(|program| !program.is_absolute() || is_in_a_pane(&program))
         };
         if named.as_ref().is_some_and(is_found_in_a_pane) {
             command.env_remove(name);
         }
     }
-    Ok(LeftOut(left_out))
+    Ok(left_out)
 }
 
-pub(crate) fn link_into_a_pane(name: &str, path: &OsStr, panes: &[PathBuf]) -> Option<PathBuf> {
-    let links = links_of_the_path(path, panes);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NamedBy {
+    AnOptionalFilter,
+    ASetup,
+    Ssh,
+}
+
+pub(crate) fn link_into_a_pane(
+    name: &str,
+    named_by: NamedBy,
+    path: &OsStr,
+    bases: &[PathBuf],
+    panes: &[PathBuf],
+) -> Option<PathBuf> {
     let name = crate::leads::name_of_a_program(OsStr::new(name));
-    START_THE_NAME_OF_A_PROGRAM_OF_GIT
-        .iter()
-        .filter_map(|start| links.get(&format!("{start}{name}")))
-        .flatten()
-        .find(|link| Way::to(link).crosses(panes))
-        .cloned()
+    let names = START_THE_NAME_OF_A_PROGRAM_OF_GIT.map(|start| format!("{start}{name}"));
+    let paths = if bases.is_empty() {
+        vec![whole_folders_of(path, None)]
+    } else {
+        let below = |base: &PathBuf| whole_folders_of(path, Some(base));
+        bases.iter().map(below).collect()
+    };
+    paths.iter().find_map(|folders| {
+        let mut names = names.iter();
+        names.find_map(|name| link_found_first(name, named_by, folders, panes))
+    })
 }
 
-fn links_of_the_path(path: &OsStr, panes: &[PathBuf]) -> Arc<HashMap<String, Vec<PathBuf>>> {
-    let known = || {
-        LINKS_OF_THE_PATH
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    };
-    let is_still_known = |known: &&LinksOfThePath| {
-        known.since.elapsed() < TIME_A_PLACE_IS_KNOWN && known.path == path && known.panes == panes
-    };
-    if let Some(known) = known().as_ref().filter(is_still_known) {
-        return Arc::clone(&known.links);
-    }
-    let mut links: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for folder in whole_folders_of(path, None) {
-        if is_on_a_share(&folder) || Way::to(&folder).crosses(panes) {
+fn link_found_first(
+    name: &str,
+    named_by: NamedBy,
+    folders: &[PathBuf],
+    panes: &[PathBuf],
+) -> Option<PathBuf> {
+    let places = LazyCell::new(|| panes.iter().map(|pane| place_of(pane)).collect());
+    let is_in_a_pane = |place: &Path| is_in_a_pane(place, panes, &places);
+    let has_the_name = |program: &OsStr| crate::leads::name_of_a_program(program) == name;
+    let mut lost = None;
+    let mut is_kept = false;
+    for folder in folders.iter().filter(|folder| !is_in_a_pane(folder)) {
+        let links = Links::FollowedOnceUntilTheirFolderChanges;
+        let links = links_into_a_pane(folder, panes, &is_in_a_pane, links);
+        let named = |link: &&PathBuf| link.file_name().is_some_and(has_the_name);
+        if let Some(link) = links.iter().find(named) {
+            if named_by == NamedBy::Ssh || cfg!(unix) && !is_kept {
+                return Some(link.clone());
+            }
+            lost.get_or_insert_with(|| link.clone());
             continue;
         }
-        for (kind, name) in entries_of(&folder) {
-            if kind.is_symlink() {
-                let link = folder.join(&name);
-                let name = crate::leads::name_of_a_program(&name);
-                links.entry(name).or_default().push(link);
+        if cfg!(unix) || links.is_empty() {
+            is_kept |= holds_a_program_named(folder, name);
+        } else if named_by != NamedBy::ASetup {
+            let mut entries = entries_of(folder).into_iter();
+            if entries.any(|(_, program)| has_the_name(&program)) {
+                lost.get_or_insert_with(|| links[0].clone());
             }
         }
     }
-    let links = Arc::new(links);
-    *known() = Some(LinksOfThePath {
-        since: Instant::now(),
-        path: path.to_os_string(),
-        panes: panes.to_vec(),
-        links: Arc::clone(&links),
-    });
+    lost.filter(|_| !is_kept)
+}
+
+fn links_into_a_pane(
+    folder: &Path,
+    panes: &[PathBuf],
+    is_in_a_pane: &dyn Fn(&Path) -> bool,
+    links: Links,
+) -> Vec<PathBuf> {
+    if links == Links::Ignored || is_on_a_share(folder) {
+        return Vec::new();
+    }
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_recent = |since| was_within(TIME_A_PLACE_IS_KNOWN, since);
+    let may_be_old = links == Links::FollowedOnceUntilTheirFolderChanges;
+    let before = {
+        let known = known();
+        let before = known.links.get(folder).filter(|_| known.panes == panes);
+        before.cloned()
+    };
+    if let Some(before) = &before
+        && (is_recent(before.followed) || may_be_old && is_recent(before.checked))
+    {
+        return before.links.clone();
+    }
+    let now = now();
+    let changed = {
+        let _refused = refused_unless_on_a_share(folder);
+        folder.metadata().and_then(|folder| folder.modified()).ok()
+    };
+    let found = match before {
+        Some(before)
+            if may_be_old
+                && was_within(TIME_LINKS_ARE_TRUSTED, before.followed)
+                && changed.is_some()
+                && before.changed == changed =>
+        {
+            LinksIntoAPane {
+                checked: now,
+                ..before
+            }
+        }
+        _ => LinksIntoAPane {
+            followed: now,
+            checked: now,
+            changed,
+            links: entries_of(folder)
+                .into_iter()
+                .filter(|(kind, _)| kind.is_symlink())
+                .map(|(_, name)| folder.join(name))
+                .filter(|link| leads_into_a_pane(link, is_in_a_pane))
+                .collect(),
+        },
+    };
+    let links = found.links.clone();
+    let mut known = known();
+    if known.panes == panes {
+        known.links.insert(folder.to_path_buf(), found);
+    }
     links
 }
 
-#[cfg(windows)]
-fn starts_ssh(program: &Path) -> bool {
+fn leads_into_a_pane(link: &Path, is_in_a_pane: &dyn Fn(&Path) -> bool) -> bool {
+    let mut at = link.to_path_buf();
+    for _ in 0..MOST_LINKS {
+        let target = {
+            let _refused = refused_unless_on_a_share(&at);
+            std::fs::read_link(&at)
+        };
+        let Ok(target) = target else {
+            return false;
+        };
+        at = at.parent().unwrap_or(&at).join(target);
+        if is_on_a_share(&at) {
+            return false;
+        }
+        if is_in_a_pane(at.parent().unwrap_or(&at)) {
+            return true;
+        }
+    }
+    true
+}
+
+fn is_git_gh_or_ssh(program: &Path) -> bool {
     let name = program.file_stem().unwrap_or_default();
     ["gh", "git", "ssh"]
         .iter()
@@ -366,6 +568,8 @@ fn joined(folders: Vec<PathBuf>) -> OsString {
 fn refuse_a_program_of_a_pane(
     command: &mut Command,
     is_in_a_pane: &dyn Fn(&Path) -> bool,
+    why_not: &dyn Fn(&Path) -> Option<Why>,
+    before: &dyn Fn(&Path) -> Option<PathBuf>,
     told: &dyn Fn(&Why) -> String,
 ) -> io::Result<()> {
     let own_folder = std::env::current_exe().ok();
@@ -373,14 +577,14 @@ fn refuse_a_program_of_a_pane(
     let program = PathBuf::from(command.get_program());
     #[cfg(windows)]
     let adds_a_pane = git_for_windows::is_git(&program)
-        && git_for_windows::folder_of_a_pane_git_adds(command, is_in_a_pane).is_some();
+        && git_for_windows::folder_of_a_pane_git_adds(command, why_not).is_some();
     let refused_because = |folder: &Path| {
         if own_folder != Some(folder) && is_in_a_pane(folder) {
             return Some(Why::PanesWrite(folder.to_path_buf()));
         }
         #[cfg(windows)]
         if git_for_windows::is_git(&program) {
-            return git_for_windows::refused_because(folder, adds_a_pane, is_in_a_pane);
+            return git_for_windows::refused_because(folder, adds_a_pane, why_not);
         }
         None
     };
@@ -429,21 +633,45 @@ fn refuse_a_program_of_a_pane(
         return Ok(());
     };
     let whole = std::path::absolute(found).unwrap_or_else(|_| found.clone());
+    let refused_because = |folder: &Path| {
+        let of_its_links = || why_not(folder).filter(|_| own_folder != Some(folder));
+        refused_because(folder).or_else(of_its_links)
+    };
     let Some(because) = refused_because(&whole) else {
         return Ok(());
     };
     let elsewhere = whole_folders_of(&of_paneflow, None)
         .into_iter()
         .find(|folder| {
-            !is_in_a_pane(folder) && is_there(folder) && refused_because(folder).is_none()
+            why_not(folder).is_none() && is_there(folder) && refused_because(folder).is_none()
         });
     let Some(elsewhere) = elsewhere else {
         return refusal(io::ErrorKind::NotFound, &whole, &because, &program);
     };
     let own_path = own_path.unwrap_or_default();
     let folders = std::env::split_paths(&own_path).filter(|folder| folder.is_absolute());
-    command.env(PATH, joined(folders.chain([elsewhere]).collect()));
+    command.env(
+        PATH,
+        joined(
+            folders
+                .chain(before(&elsewhere))
+                .chain([elsewhere])
+                .collect(),
+        ),
+    );
     Ok(())
+}
+
+fn holds_a_program_named(folder: &Path, name: impl AsRef<Path>) -> bool {
+    let holds_file = || {
+        let _refused = refused_unless_on_a_share(folder);
+        let file = folder.join(&name);
+        #[cfg(unix)]
+        return file.is_file() && refusing_programs::can_be_started(&file);
+        #[cfg(windows)]
+        file.is_file()
+    };
+    holds_file() || cfg!(windows) && holds_program(folder, name.as_ref())
 }
 
 fn holds_program(folder: &Path, program: &Path) -> bool {
@@ -461,7 +689,7 @@ fn is_in_a_pane(
     places: &impl Deref<Target = Vec<FolderPlace>>,
 ) -> bool {
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    let is_recent = |since: &Instant| since.elapsed() < TIME_A_PLACE_IS_KNOWN;
+    let is_recent = |since: &Instant| was_within(TIME_A_PLACE_IS_KNOWN, *since);
     {
         let mut known = known();
         if known.panes != panes {
@@ -487,9 +715,7 @@ fn is_in_a_pane(
     let mut known = known();
     if known.panes == panes {
         known.places.retain(|_, (since, _)| is_recent(since));
-        known
-            .places
-            .insert(place.to_path_buf(), (Instant::now(), answer));
+        known.places.insert(place.to_path_buf(), (now(), answer));
         if answer && known.told.insert(place.to_path_buf()) {
             log::info!(
                 "programs: Paneflow runs none from {}, because {}",

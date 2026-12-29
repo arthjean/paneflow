@@ -7,6 +7,7 @@ use std::process::Command;
 use super::{Found, Lead, PATTERN_SIGNS, Search, entries_of, matches, spelled};
 use crate::config_text::{self, Entry};
 use crate::program_text::{self, UNKNOWN, Word};
+use crate::search_path::NamedBy;
 
 #[path = "ssh_text.rs"]
 mod text;
@@ -296,6 +297,7 @@ pub(crate) fn refuse_to_connect_through_a_pane(command: &Command) -> io::Result<
     let text_of = |name: &str| Some(variable(name)?.to_string_lossy().into_owned());
     let mut search = Search::of(&panes, bases, home, &holds, &text_of);
     search.here = here;
+    search.is_for_ssh = true;
     match search.in_what_a_connection_uses(&options, &SshPlaces::by(variable)) {
         Ok(()) => Ok(()),
         Err(lead) => refusal(lead.told_of_ssh(&panes)),
@@ -356,6 +358,7 @@ impl Search<'_> {
     }
 
     pub(crate) fn in_what_ssh_uses(&mut self, places: &SshPlaces) -> Found {
+        self.is_for_ssh = true;
         let mut walk = Walk::from(places);
         let commands = match (self.variable)("GIT_SSH_COMMAND") {
             Some(command) => {
@@ -376,7 +379,7 @@ impl Search<'_> {
                     .filter(|setting| setting.entry.key == COMMAND_SETTING);
                 commands.extend(of_ssh.map(|setting| setting.entry.text().to_string()));
                 if commands.is_empty() && program.is_none() {
-                    self.look_in_the_path("ssh")?;
+                    self.look_in_the_path("ssh", NamedBy::Ssh)?;
                 }
                 commands
             }
