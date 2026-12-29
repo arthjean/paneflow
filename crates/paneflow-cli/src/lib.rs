@@ -364,6 +364,13 @@ enum ServerCommand {
         #[arg(long, help = "Print a short summary for a person")]
         human: bool,
     },
+    #[command(
+        about = "Start the local server, or leave the one already running as it is",
+        mut_arg("json", |json| json.help("Print the status of the server as JSON")),
+        long_about = "Start the server of this PANEFLOW_HOME in the background. If it already runs, this command succeeds and leaves it as it is. It starts the server even where PANEFLOW_AUTOSTART is off.\n\nThe options apply only to a new server. A running server keeps its own until it restarts, and the command names the ones it did not apply.",
+        after_help = "Example:\n  paneflow server start --env RUST_BACKTRACE=1 -- --exit-empty --log-level debug"
+    )]
+    Start(host_cmd::StartArgs),
     #[command(about = "Stop the local server and end all running programs")]
     Stop(StopArgs),
     #[command(about = "Print the log of the server started in the background")]
@@ -805,7 +812,7 @@ enum Commands {
     Serve(serve_cmd::ServeCommand),
     #[command(
         subcommand,
-        about = "Inspect, stop, restart, or install the Paneflow server"
+        about = "Inspect, start, stop, restart, or install the Paneflow server"
     )]
     Server(ServerCommand),
     #[command(
@@ -1040,7 +1047,8 @@ fn run_edition(edition: Edition) -> i32 {
             Commands::Host(_)
                 | Commands::Terminfo(_)
                 | Commands::Server(
-                    ServerCommand::Stop(_)
+                    ServerCommand::Start(_)
+                        | ServerCommand::Stop(_)
                         | ServerCommand::Restart(_)
                         | ServerCommand::Logs(_)
                         | ServerCommand::Install(_)

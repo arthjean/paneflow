@@ -3,19 +3,40 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Far, FarError, FarTerminal, Machines, Remote, lock};
+use super::{Far, FarError, FarRequest, FarTerminal, Machine, Machines, Remote, lock};
 use paneflow_api::methods::hosts::Host;
 use paneflow_config::schema::SessionId;
 
-const MAX_RECORD_BYTES: u64 = 8 * 1024;
+pub(super) const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 struct Record {
     host: String,
     machine: Option<String>,
     terminal: Remote,
+    #[serde(default = "a_shell")]
+    request: FarRequest,
     #[serde(default)]
     closing: bool,
+}
+
+fn a_shell() -> FarRequest {
+    FarRequest {
+        variant: "terminal.shell".into(),
+        ..FarRequest::default()
+    }
+}
+
+impl Record {
+    fn of(machine: &Machine, terminal: Remote, request: FarRequest) -> Self {
+        Self {
+            host: machine.record.clone(),
+            machine: machine.host_id(),
+            terminal,
+            request,
+            closing: false,
+        }
+    }
 }
 
 fn path(home: &Path, session: &SessionId) -> PathBuf {
@@ -142,8 +163,13 @@ impl crate::host::SessionHost {
                 .and_then(|host| self.machines().reach(&host, self.home()).ok());
             if let Some(machine) = machine
                 && saved.machine.is_some()
-                && machine.host_id == saved.machine
+                && machine.host_id() == saved.machine
                 && machine.stop_terminal(&saved.terminal, false)
+                && saved
+                    .terminal
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|own| machine.close_empty_workspace(own).is_ok())
             {
                 pending |= std::fs::remove_file(path).is_err();
             } else {
@@ -161,10 +187,8 @@ impl Far {
 
     fn write_record(&self, home: &Path, session: &SessionId, closing: bool) -> io::Result<()> {
         let record = Record {
-            host: self.machine.record.clone(),
-            machine: self.machine.host_id.clone(),
-            terminal: self.remote.clone(),
             closing,
+            ..Record::of(&self.machine, self.remote(), self.request.clone())
         };
         write(&path(home, session), &record)
     }
@@ -196,7 +220,8 @@ impl Far {
         home: &Path,
         session: &SessionId,
     ) -> Result<FarTerminal, FarError> {
-        let record = read(&path(home, session)).map_err(|error| {
+        let path = path(home, session);
+        let record = read(&path).map_err(|error| {
             FarError::invalid(format!("the saved remote terminal cannot be read: {error}"))
         })?;
         if record.closing {
@@ -210,14 +235,37 @@ impl Far {
             ));
         }
         let machine = machines.reach(host, home)?;
-        if record.machine.is_some() && machine.host_id != record.machine {
-            return Err(FarError::invalid(
-                "the saved name now points to a different machine",
-            ));
-        }
         let opening = super::Opening::on(&machine);
-        let workspace = record.terminal.workspace;
-        let attached = Self::attach(&machine, record.terminal, false)?;
+        let mut workspace = record.terminal.workspace.clone();
+        let request = record.request;
+        let found = Self::attach(&machine, record.terminal.clone(), request.clone(), false);
+        let attached = match found {
+            Err(error) if error.says_it_is_gone() => {
+                if machine.keeps_the_end_of(&record.terminal, &request)? {
+                    return Err(FarError::invalid(format!(
+                        "its program ended on {} while this server was away",
+                        machine.label
+                    )));
+                }
+                let renewed = machine.create_in_place_of(&record.terminal, &request)?;
+                workspace.clone_from(&renewed.workspace);
+                let saved = Record::of(&machine, renewed.clone(), request.clone());
+                let kept = read(&path).and_then(|now| {
+                    if now.closing {
+                        return Err(io::Error::other("it is already closing"));
+                    }
+                    write(&path, &saved)
+                });
+                if let Err(error) = kept {
+                    machine.stop_terminal(&renewed, false);
+                    return Err(FarError::invalid(format!(
+                        "the new remote terminal cannot be saved: {error}"
+                    )));
+                }
+                Self::attach(&machine, renewed, request, false)?
+            }
+            found => found?,
+        };
         drop(opening);
         let mut current = lock(&machine.workspace);
         if current.is_none() {

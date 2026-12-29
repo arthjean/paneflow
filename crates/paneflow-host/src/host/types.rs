@@ -518,6 +518,8 @@ pub enum HostError {
     ProcessUnverified(SessionId),
     #[error("session {session} could not start: {reason}")]
     SpawnFailed { session: SessionId, reason: String },
+    #[error("session {session} could not start: {reason}")]
+    RemoteUnreachable { session: SessionId, reason: String },
     #[error("invalid request: {0}")]
     InvalidRequest(String),
     #[error("{0}")]

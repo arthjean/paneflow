@@ -30,6 +30,7 @@ impl FarPty {
         Ok(Box::new(FarReader {
             scanner: InbandScanner::new(opened.stream.nonce()),
             opened,
+            connection: self.0.machine.link.connections(),
             ready: Vec::new(),
             ended: false,
             far: Arc::clone(&self.0),
@@ -134,6 +135,7 @@ const RESUME_AGAIN_CEILING: Duration = Duration::from_secs(4);
 
 struct FarReader {
     opened: Opened,
+    connection: u64,
     scanner: InbandScanner,
     ready: Vec<u8>,
     ended: bool,
@@ -186,7 +188,7 @@ impl FarReader {
         let Some(restore) = &self.restore_screen else {
             return Ok(false);
         };
-        let (opened, screen) = self.far.machine.open_screen(&self.far.remote.session)?;
+        let (opened, screen) = self.far.machine.open_screen(&self.far.remote().session)?;
         if !restore(screen) {
             return Ok(false);
         }
@@ -222,7 +224,28 @@ impl FarReader {
         let mut next = self.when_to_resume();
         let mut delay = super::RECONNECT_FIRST;
         let mut last_reported = None;
+        let mut listed_before = None;
         let mut reopen = fresh_screen;
+        let give_up = |error: &super::FarError| {
+            log::warn!(
+                "paneflow-host: a terminal on {} cannot be opened again: {}",
+                far.machine.label,
+                error.message
+            );
+            far.report_outage(None, false);
+        };
+        let left_the_list = || {
+            let gone = !far.is_still_listed();
+            if gone {
+                log::info!(
+                    "paneflow-host: {} left the server list, and its terminal ends here",
+                    far.machine.label
+                );
+                link.close();
+                far.report_outage(None, false);
+            }
+            gone
+        };
         loop {
             let now = Instant::now();
             let (ending, input_waits) = {
@@ -236,9 +259,33 @@ impl FarReader {
             if input_waits && !far.machine.questions.went_unanswered() {
                 link.retry_within(super::RECONNECT_FIRST);
             }
+            let next_try = link.next_reconnect();
+            if !link.is_connected() && listed_before != Some(next_try) {
+                if left_the_list() {
+                    return false;
+                }
+                listed_before = Some(next_try);
+            }
             reopen |= now >= until;
             if link.is_connected() && now >= next {
-                if !reopen {
+                let connection = link.connections();
+                if connection != self.connection && left_the_list() {
+                    return false;
+                }
+                let is_there = connection == self.connection
+                    || match far.find_again() {
+                        Ok(renewed) => {
+                            self.connection = connection;
+                            reopen |= renewed;
+                            true
+                        }
+                        Err(error) if error.code == super::ERR_HOST_UNREACHABLE => false,
+                        Err(error) => {
+                            give_up(&error);
+                            return false;
+                        }
+                    };
+                if is_there && !reopen {
                     let resumed = DataStream::resume(
                         link.endpoint().clone(),
                         crate::data_stream::TERMINAL_SUBPROTOCOL,
@@ -277,7 +324,7 @@ impl FarReader {
                         }
                     }
                 }
-                if reopen {
+                if is_there && reopen {
                     match self.reopen() {
                         Ok(restored) => {
                             far.report_outage(None, false);
@@ -285,12 +332,7 @@ impl FarReader {
                         }
                         Err(error) if error.code == super::ERR_HOST_UNREACHABLE => {}
                         Err(error) => {
-                            log::warn!(
-                                "paneflow-host: a terminal on {} cannot be opened again: {}",
-                                far.machine.label,
-                                error.message
-                            );
-                            far.report_outage(None, false);
+                            give_up(&error);
                             return false;
                         }
                     }

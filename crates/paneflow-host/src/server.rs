@@ -1217,7 +1217,8 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                 HostError::ShuttingDown => ERR_SHUTTING_DOWN,
                 HostError::OwnerBusy(_) => ERR_INTERNAL,
                 HostError::ProcessUnverified(_) => ERR_PROCESS_UNVERIFIED,
-                HostError::SpawnFailed { session, .. } => {
+                HostError::SpawnFailed { session, .. }
+                | HostError::RemoteUnreachable { session, .. } => {
                     return error_envelope(
                         id,
                         ERR_SPAWN_FAILED,

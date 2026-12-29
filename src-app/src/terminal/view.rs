@@ -5,7 +5,7 @@ use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, KeyContext, MouseButton, Render, Styled, Window, div, prelude::*,
 };
-use paneflow_api::methods::facts::is_windows_status;
+use paneflow_api::methods::facts::exit_closes_surface;
 use paneflow_config::schema::{CursorShader, TerminalConfig, TerminalSurfaceProfile};
 use paneflow_layout::WorkspaceId;
 
@@ -1640,19 +1640,19 @@ impl TerminalView {
     }
 }
 
-const UNKNOWN_EXIT_CODE: i32 = -1;
-
 pub(crate) fn exit_closes_pane(
     runtime: std::time::Duration,
     code: i32,
     signal: Option<&str>,
     policy: paneflow_config::schema::TerminalExitPolicy,
 ) -> bool {
-    let stopped =
-        signal.is_some() || code == UNKNOWN_EXIT_CODE || is_windows_status(i64::from(code));
-    policy.on_completion
-        && !stopped
-        && (code == 0 || runtime > std::time::Duration::from_millis(policy.quick_exit_threshold_ms))
+    exit_closes_surface(
+        runtime,
+        i64::from(code),
+        signal,
+        policy.on_completion,
+        policy.quick_exit_threshold_ms,
+    )
 }
 
 pub enum TerminalEvent {
@@ -2524,10 +2524,7 @@ mod tests {
             !check(long, 0xC000_0005_u32.cast_signed(), None),
             "a crash on Windows stays, as a signal does elsewhere"
         );
-        assert!(
-            !check(long, UNKNOWN_EXIT_CODE, None),
-            "a runtime failure stays"
-        );
+        assert!(!check(long, -1, None), "a runtime failure stays");
     }
 
     #[test]

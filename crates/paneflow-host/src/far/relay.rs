@@ -72,6 +72,37 @@ impl Far {
         drop(outbox);
         self.changed.notify_all();
     }
+
+    pub(super) fn lose_input_of(&self, program: u64, mut by_the_user: bool) {
+        let mut outbox = lock(&self.outbox);
+        let now = Instant::now();
+        let connected = self.machine.is_connected();
+        let mut dropped = 0;
+        let Outbox { tasks, gap, .. } = &mut *outbox;
+        tasks.retain(|task| match task {
+            Task::Input(typed) if typed.program == program => {
+                dropped += typed.bytes.len();
+                by_the_user |= typed.by_the_user;
+                for report in &typed.reports {
+                    gap.opens_for(report, now, connected);
+                }
+                false
+            }
+            _ => true,
+        });
+        outbox.typed -= dropped;
+        let shown = by_the_user && !outbox.ending && outbox.exit.is_none();
+        outbox.lost = Some(Loss {
+            program,
+            found_at: now,
+            told: by_the_user,
+        });
+        drop(outbox);
+        self.changed.notify_all();
+        if shown {
+            self.tell_lost_input();
+        }
+    }
 }
 
 impl Relay {
@@ -128,11 +159,12 @@ impl Relay {
                 Task::Reset { program } => {
                     self.call(None, "session.reset", json!({"generation": program}));
                 }
+                Task::Renewed => self.serve_the_new_one(),
                 Task::End { close_remote: true } => break,
                 Task::End {
                     close_remote: false,
                 } => {
-                    lock(&self.far.machine.terminals).remove(&self.far.remote.session);
+                    lock(&self.far.machine.terminals).remove(&self.far.remote().session);
                     return;
                 }
             }
@@ -140,7 +172,7 @@ impl Relay {
         if !lock(&self.far.outbox).ending {
             self.far.record_closing();
         }
-        if self.far.machine.end(&self.far.remote, true) {
+        if self.far.machine.end(&self.far.remote(), true) {
             self.far.clear_record();
         }
     }
@@ -175,7 +207,9 @@ impl Relay {
         mut payload: Value,
     ) -> bool {
         let machine = &self.far.machine;
-        payload["session"] = json!(self.far.remote.session);
+        if payload["session"].is_null() {
+            payload["session"] = json!(self.far.remote().session);
+        }
         loop {
             let Some(left) = self.time_left(give_up_at) else {
                 log::warn!("paneflow-host: {} gives up {method}", machine.label);
@@ -228,7 +262,7 @@ impl Relay {
             outbox.gap.opens_for(report, Instant::now(), connected);
         }
         drop(outbox);
-        self.lose_input_of(typed.program, typed.by_the_user);
+        self.far.lose_input_of(typed.program, typed.by_the_user);
     }
 
     fn deliver(&self, typed: &Typed) -> bool {
@@ -247,24 +281,27 @@ impl Relay {
         })
     }
 
-    fn deliver_part(&self, typed: &Typed, method: &str, payload: Value) -> bool {
+    fn deliver_part(&self, typed: &Typed, method: &str, mut payload: Value) -> bool {
+        let Some(session) = self.far.session_meant_by(typed) else {
+            return false;
+        };
+        payload["session"] = json!(session);
         let waits_from = if self.far.machine.is_connected() {
             Instant::now()
         } else {
             typed.at
         };
         let chunks = u32::try_from(typed.bytes.len() / INPUT_CHUNK).unwrap_or(u32::MAX);
-        typed.program == self.far.program()
-            && self.call_by(
-                (
-                    waits_from + CALL_TIMEOUT,
-                    SLOWEST_CHUNK.saturating_mul(chunks),
-                ),
-                Start::Bounded,
-                None,
-                method,
-                payload,
-            )
+        self.call_by(
+            (
+                waits_from + CALL_TIMEOUT,
+                SLOWEST_CHUNK.saturating_mul(chunks),
+            ),
+            Start::Bounded,
+            None,
+            method,
+            payload,
+        )
     }
 
     fn lose_late_input(&self) {
@@ -277,38 +314,19 @@ impl Relay {
             })
             .filter(|(_, at)| at.elapsed() >= CALL_TIMEOUT);
         if let Some((program, _)) = late {
-            self.lose_input_of(program, false);
+            self.far.lose_input_of(program, false);
         }
     }
 
-    fn lose_input_of(&self, program: u64, mut by_the_user: bool) {
-        let mut outbox = lock(&self.far.outbox);
-        let now = Instant::now();
-        let connected = self.far.machine.is_connected();
-        let mut dropped = 0;
-        let Outbox { tasks, gap, .. } = &mut *outbox;
-        tasks.retain(|task| match task {
-            Task::Input(typed) if typed.program == program => {
-                dropped += typed.bytes.len();
-                by_the_user |= typed.by_the_user;
-                for report in &typed.reports {
-                    gap.opens_for(report, now, connected);
-                }
-                false
-            }
-            _ => true,
-        });
-        outbox.typed -= dropped;
-        let shown = by_the_user && !outbox.ending && outbox.exit.is_none();
-        outbox.lost = Some(Loss {
-            program,
-            found_at: now,
-            told: by_the_user,
-        });
-        drop(outbox);
-        self.far.changed.notify_all();
-        if shown {
-            self.far.tell_lost_input();
+    fn serve_the_new_one(&mut self) {
+        self.owns = false;
+        if let Some(size) = self.size {
+            self.resize(size);
+        }
+        let owner = self.owner.take();
+        self.owned_by(owner);
+        if !self.owns {
+            self.paint();
         }
     }
 

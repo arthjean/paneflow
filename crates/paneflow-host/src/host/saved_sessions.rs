@@ -432,9 +432,13 @@ impl SessionHost {
         host: &str,
         session: &SessionId,
     ) -> Result<Arc<crate::far::Far>, HostError> {
-        let failed = |error: crate::far::FarError| HostError::SpawnFailed {
-            session: session.clone(),
-            reason: error.message,
+        let failed = |error: crate::far::FarError| {
+            let (session, reason) = (session.clone(), error.message);
+            if error.code == crate::protocol::ERR_HOST_UNREACHABLE {
+                HostError::RemoteUnreachable { session, reason }
+            } else {
+                HostError::SpawnFailed { session, reason }
+            }
         };
         let record = self
             .control_shared()

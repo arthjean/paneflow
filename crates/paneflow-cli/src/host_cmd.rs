@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use clap::Subcommand;
+use paneflow_host::bootstrap::HostAdoption;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, Probe};
 use serde_json::{Value, json};
@@ -44,7 +45,7 @@ pub struct StartArgs {
     )]
     elevated: bool,
     #[arg(long, help = "Print the result as JSON, the default")]
-    json: bool,
+    pub(crate) json: bool,
     #[arg(
         last = true,
         value_name = "SERVE OPTIONS",
@@ -78,7 +79,7 @@ pub fn run(command: HostCommand) -> Result<i32, CliError> {
     }
     let home = paneflow_home::state_home().map_err(CliError::runtime)?;
     match command {
-        HostCommand::Start(asked) => start(&home, asked),
+        HostCommand::Start(asked) => start(&home, &asked),
         HostCommand::Status => status(&home),
         HostCommand::Stop { .. } => Err(CliError::runtime(RETIRED_STOP)),
     }
@@ -99,7 +100,7 @@ fn not_applied(asked: &StartArgs) -> Option<String> {
     (!left.is_empty()).then(|| left.join(", "))
 }
 
-fn start(home: &Path, asked: StartArgs) -> Result<i32, CliError> {
+pub(crate) fn started(home: &Path, asked: &StartArgs) -> Result<HostAdoption, CliError> {
     let mut flags = asked.serve.clone();
     let elevated = paneflow_host::bootstrap::ELEVATED_FLAG;
     if asked.elevated && !flags.iter().any(|flag| flag == elevated) {
@@ -122,12 +123,17 @@ fn start(home: &Path, asked: StartArgs) -> Result<i32, CliError> {
     })
     .map_err(|e| CliError::runtime(e.to_string()))?;
     if !adoption.started
-        && let Some(left) = not_applied(&asked)
+        && let Some(left) = not_applied(asked)
     {
         eprintln!(
             "paneflow: a server was already running, so these options were not applied: {left}"
         );
     }
+    Ok(adoption)
+}
+
+fn start(home: &Path, asked: &StartArgs) -> Result<i32, CliError> {
+    let adoption = started(home, asked)?;
     super::print_json(&json!({
         "home": home.display().to_string(),
         "started": adoption.started,

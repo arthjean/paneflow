@@ -2,7 +2,7 @@
 mod roster;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -897,9 +897,7 @@ fn a_surface_that_is_starting_keeps_no_other_request_of_the_connection_waiting()
     shows(&link, session, "said z");
 }
 
-#[test]
-fn a_refused_or_misdirected_drawn_surface_starts_nothing_on_another_host() {
-    let (near, far) = (Bench::open(), Bench::open());
+fn reachable_unless(far: &Bench, offline: &Arc<AtomicBool>) -> std::net::SocketAddr {
     let door = remote_front_door(
         Arc::clone(far.server.as_ref().unwrap().worker().core.host()),
         Arc::default(),
@@ -907,14 +905,73 @@ fn a_refused_or_misdirected_drawn_surface_starts_nothing_on_another_host() {
     );
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    let offline = Arc::clone(offline);
     std::thread::spawn(move || {
         for connection in listener.incoming().flatten() {
+            if offline.load(Ordering::Acquire) {
+                continue;
+            }
             let door = door.clone();
             std::thread::spawn(move || {
                 door.serve(Duplex::remote(TcpLink::new(connection).unwrap()))
             });
         }
     });
+    address
+}
+
+#[test]
+fn a_restore_that_waits_for_another_host_does_not_hold_the_end_of_the_start() {
+    let (mut near, far) = (Bench::open(), Bench::open());
+    let offline = Arc::default();
+    let address = reachable_unless(&far, &offline);
+    let (link, _events) = near.client();
+    let shown = near.show(&link, "other");
+    let host = call(
+        &link,
+        "hosts.put",
+        json!({"host": {"label": "lab", "endpoints": [format!("ws://{address}")]}}),
+    );
+    let made = call(
+        &link,
+        "surface.create",
+        json!({"variant": "roster", "host": host["host"]["id"], "surface_id": shown.terminal}),
+    );
+    let (surface, session) = (&made["surface_id"], made["session"].as_str().unwrap());
+    shows(&link, session, "> Ada");
+    link.close();
+
+    offline.store(true, Ordering::Release);
+    near.start();
+    let (over, heard) = std::sync::mpsc::channel();
+    near.server
+        .as_ref()
+        .unwrap()
+        .worker()
+        .restore_sessions(Restored::Everything, move || {
+            let _ = over.send(());
+        });
+    heard.recv_timeout(WAIT).unwrap();
+    let (link, _events) = near.client();
+    let described = call(&link, "surface.describe", json!({"surface_id": surface}));
+    let shown = &described["surface"]["availability"];
+    assert!(shown["retry_at"].is_string(), "{described}");
+    offline.store(false, Ordering::Release);
+    let deadline = Instant::now() + WAIT;
+    while
+        !call(&link, "surface.describe", json!({"surface_id": surface}))["surface"]["availability"]
+            .is_null()
+    {
+        assert!(Instant::now() < deadline, "the surface never came back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    shows(&link, session, "> Ada");
+}
+
+#[test]
+fn a_refused_or_misdirected_drawn_surface_starts_nothing_on_another_host() {
+    let (near, far) = (Bench::open(), Bench::open());
+    let address = reachable_unless(&far, &Arc::default());
     let (link, _events) = near.client();
     let shown = near.show(&link, "other");
     let host = call(

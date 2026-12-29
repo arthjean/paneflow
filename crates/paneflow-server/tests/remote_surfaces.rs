@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::one_server::{Server, control, serve, server_executable, stop_child};
 
 mod cut_input;
+mod lost_there;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -2207,14 +2208,16 @@ fn a_type_offered_only_by_the_far_server_keeps_its_state_through_undo() {
 }
 
 fn start_counter_server() -> Machine {
+    counter_server_at("127.0.0.1:0")
+}
+
+fn counter_server_at(address: &str) -> Machine {
     let command = format!(
         "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}}}",
         fixture()
     );
-    let far = Machine::scripted(
-        &command,
-        &["--allow-anonymous", "--extra-listen", "tcp://127.0.0.1:0"],
-    );
+    let listen = format!("tcp://{address}");
+    let far = Machine::scripted(&command, &["--allow-anonymous", "--extra-listen", &listen]);
     let mut far_client = Client::of(&far);
     wait_for("the far-only type", || {
         let catalogue = far_client.call("surface_type.list", json!({}));
@@ -2387,26 +2390,65 @@ fn a_remote_surface_that_waits_for_its_server_is_never_called_stopped() {
     }
 
     drop(unanswered);
-    wait_for("the surface to give up", || {
+    let mut tries = std::collections::BTreeSet::new();
+    wait_for("the surface to try more than twice", || {
         let shown = availability(&mut client);
-        (shown["reason"] == "restore_failed" && shown["retry_at"].is_null()).then_some(())
+        if shown["reason"] == "restore_failed" {
+            let next = shown["retry_at"].as_str();
+            tries.insert(next.expect("another try is announced").to_owned());
+        }
+        (tries.len() > 3).then_some(())
     });
     for (method, params) in [("surface.call", &asked), ("data.connect", &connected)] {
         let error = client.try_call(method, params.clone())["error"].clone();
         assert_eq!(error["code"], "surface_unavailable", "{method}: {error}");
         let message = error["message"].as_str().unwrap();
         assert!(
-            message.contains("could not start again"),
+            message.contains("could not start again") && message.contains(". Next try at "),
             "{method}: {error}"
         );
     }
 
     offline.store(false, Ordering::Release);
-    let mut client = restarted_to_restore(&mut near, client, workspace);
     wait_for("the surface to answer again", || {
         let answer = client.try_call("surface.call", asked.clone());
         answer["payload"]["items"].is_array().then_some(())
     });
+}
+
+#[test]
+fn a_saved_remote_surface_stops_trying_once_its_server_is_removed_from_the_list() {
+    let (mut near, far) = (Machine::start(&[]), start_counter_server());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, links) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let surfaces = ["opaque.counter", "files.browser"].map(|variant| {
+        let made = client.call("surface.create", json!({"variant": variant, "host": host}));
+        made["surface_id"].clone()
+    });
+    offline.store(true, Ordering::Release);
+    for link in links.lock().unwrap().drain(..) {
+        let _ = link.shutdown(Shutdown::Both);
+    }
+    let mut client = restarted_to_restore(&mut near, client, workspace);
+    let failed = |client: &mut Client, surface: &Value, tries_again: bool| {
+        let shown = client.call("surface.describe", json!({"surface_id": surface}));
+        let shown = &shown["surface"]["availability"];
+        shown["reason"] == "restore_failed" && shown["retry_at"].is_string() == tries_again
+    };
+    for surface in &surfaces {
+        wait_for("the surface to wait for its server", || {
+            failed(&mut client, surface, true).then_some(())
+        });
+    }
+    client.call("hosts.remove", json!({"id": host}));
+    for surface in &surfaces {
+        wait_for("the surface to stop trying", || {
+            failed(&mut client, surface, false).then_some(())
+        });
+    }
 }
 
 #[test]

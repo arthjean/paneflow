@@ -303,7 +303,7 @@ fn create_there(
     };
     let has_block = started.block.is_some();
     if let Some((block, variant)) = started.block.as_ref().zip(started.variant.as_ref())
-        && let Err(error) = block.save_binding(surface.get(), &variant.variant)
+        && let Err(error) = block.save_binding(surface.get(), &variant.variant, &asked)
     {
         worker.layout.give_up_place(&session);
         return Err(ServeError::internal(format!(

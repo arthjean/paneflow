@@ -134,24 +134,34 @@ fn a_server_stopped_where_autostart_is_off_stays_stopped_until_started_there() {
     };
 
     run(far.path(), &["server", "stop", "--yes"]);
-    let mut attempts = std::collections::BTreeSet::new();
-    await_fact("the pane tried to reconnect several times", || {
-        assert!(!runs_there(), "a reconnection started the stopped server");
-        if let Some(at) = outage()["retry_at"].as_str() {
-            attempts.insert(at.to_string());
-        }
-        attempts.len() >= 4
-    });
+    let retries_without_starting_it = || {
+        let mut attempts = std::collections::BTreeSet::new();
+        await_fact("the pane tried to reconnect several times", || {
+            assert!(!runs_there(), "a reconnection started the stopped server");
+            if let Some(at) = outage()["retry_at"].as_str() {
+                attempts.insert(at.to_string());
+            }
+            attempts.len() >= 4
+        });
+    };
+    retries_without_starting_it();
     let refused = ask(near.path(), &["-S", "lab", "ls"]);
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success());
     assert!(
-        said.contains("no server is running at") && said.contains("PANEFLOW_AUTOSTART"),
+        said.contains("no server is running at")
+            && said.contains("PANEFLOW_AUTOSTART")
+            && !said.contains("in a terminal"),
         "{said}"
     );
     assert!(!runs_there(), "a request started the stopped server");
 
-    run(far.path(), &["server", "status", "--autostart"]);
+    let restarted = ask(near.path(), &["server", "restart", "--yes"]);
+    assert!(restarted.status.success(), "{restarted:?}");
+    retries_without_starting_it();
+
+    let started = run(far.path(), &["server", "start", "--json"]);
+    assert_eq!(started["started"], true, "{started}");
     await_fact("the pane is back", || outage().is_null());
 }
 

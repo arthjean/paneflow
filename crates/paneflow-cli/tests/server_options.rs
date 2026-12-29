@@ -141,6 +141,70 @@ fn a_start_passes_variables_and_options_to_a_new_server_only() {
 }
 
 #[test]
+fn server_start_starts_a_server_once_and_leaves_a_running_one_as_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    let start = |options: &[&str]| {
+        let args = [&["server", "start"], options].concat();
+        command(home, &args)
+            .env("PANEFLOW_AUTOSTART", "false")
+            .output()
+            .unwrap()
+    };
+    let refused = start(&[
+        "--",
+        "--extra-listen",
+        "tcp://0.0.0.0:0",
+        "--allow-anonymous",
+    ]);
+    assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
+    assert!(
+        said(&refused).contains("only loopback addresses are allowed"),
+        "{}",
+        said(&refused)
+    );
+    assert!(!runs(home));
+    let elsewhere = run(home, &["-S", "lab", "server", "start"]);
+    assert_eq!(elsewhere.status.code(), Some(3), "{}", said(&elsewhere));
+    assert!(!runs(home));
+
+    let answered = |output: &Output| {
+        assert_eq!(output.status.code(), Some(0), "{}", said(output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let first = answered(&start(&["--json", "--", "--exit-empty"]));
+    assert_eq!(first["started"], true, "{first}");
+    assert_eq!(first["listeners"][0]["primary"], true, "{first}");
+    let told = start(&[]);
+    assert_eq!(told.status.code(), Some(0), "{}", said(&told));
+    let url = paneflow_home::server_url(&paneflow_home::host_endpoint_path(home));
+    let pid = &first["pid"];
+    assert_eq!(
+        printed(&told).trim_end(),
+        format!("Paneflow server running at {url} (pid {pid})")
+    );
+    let again = start(&[
+        "--json",
+        "--env",
+        "PF_SECRET=hidden",
+        "--",
+        "--log-level=debug",
+    ]);
+    assert!(
+        said(&again).contains("not applied: --env PF_SECRET, --log-level")
+            && !said(&again).contains("hidden"),
+        "{}",
+        said(&again)
+    );
+    let again = answered(&again);
+    assert_eq!(again["started"], false, "{again}");
+    assert_eq!(again["instance_id"], first["instance_id"]);
+    let status = client(home).call("server.status", json!({})).unwrap();
+    assert_eq!(status["exit_empty"], true, "{status}");
+}
+
+#[test]
 fn a_start_option_the_server_refuses_is_reported_with_its_reason() {
     let home = tempfile::tempdir().unwrap();
     let refused = run(

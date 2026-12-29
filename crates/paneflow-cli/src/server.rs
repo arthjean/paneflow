@@ -211,6 +211,71 @@ pub(super) fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
     Ok((home, endpoint))
 }
 
+fn status_told_by(client: &Server) -> Result<Value, CliError> {
+    let mut status = client.call("server.status", json!({}))?;
+    let layout = &client.call("host.status", json!({}))?["layout"];
+    let kept_aside = layout["notices"]
+        .as_array()
+        .is_some_and(|all| !all.is_empty());
+    if kept_aside || layout["write_error"].is_string() {
+        status["layout"] = layout.clone();
+    }
+    if is_local(client)
+        && let Some(service) = service_cmd::status_of_this_home()
+    {
+        status["service"] = service;
+    }
+    Ok(status)
+}
+
+fn sign_ins_that_wait(status: &Value) -> String {
+    let listens_on = |network: &Value| {
+        let addresses = network["addresses"].as_array().into_iter().flatten();
+        let addresses: Vec<_> = addresses.filter_map(Value::as_str).collect();
+        if addresses.is_empty() {
+            "  listen: none, started to connect out\n".to_owned()
+        } else {
+            format!("  listen: {}\n", addresses.join(", "))
+        }
+    };
+    let sign_in = |name: &str, network: &Value, listens: String| {
+        let text = |field: &str| network[field].as_str().filter(|text| !text.is_empty());
+        let link = text("auth_url").filter(|_| network["state"] == "needs_login")?;
+        let error = text("error").map(|error| format!("  error: {error}\n"));
+        Some(format!(
+            "network plugin: {name}: needs login\n{listens}  authenticate: {link}\n{}",
+            error.unwrap_or_default()
+        ))
+    };
+    let plugins = status["network_plugins"].as_array().into_iter().flatten();
+    plugins
+        .filter_map(|plugin| sign_in(plugin["network"].as_str()?, plugin, listens_on(plugin)))
+        .chain(sign_in("tailscale", &status["tailscale"], String::new()))
+        .collect()
+}
+
+fn start(asked: &super::host_cmd::StartArgs) -> Result<i32, CliError> {
+    let (home, endpoint) = only_the_local_server()?;
+    let adoption = super::host_cmd::started(&home, asked)?;
+    let client = open(endpoint.as_path()).map_err(|error| cli_error(&error))?;
+    if asked.json {
+        let mut status = status_told_by(&client)?;
+        status["started"] = json!(adoption.started);
+        super::print_json(&status)?;
+    } else {
+        println!(
+            "Paneflow server running at {} (pid {})",
+            paneflow_home::server_url(&endpoint),
+            adoption.identity.pid
+        );
+        print!(
+            "{}",
+            sign_ins_that_wait(&client.call("server.status", json!({}))?)
+        );
+    }
+    Ok(EXIT_OK)
+}
+
 pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
     match command {
         ServerCommand::Status { human, .. } => {
@@ -218,19 +283,7 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
                 Ok(client) => client,
                 Err(error) => return service_cmd::status_without_a_server(error, human),
             };
-            let mut status = client.call("server.status", json!({}))?;
-            let layout = &client.call("host.status", json!({}))?["layout"];
-            let kept_aside = layout["notices"]
-                .as_array()
-                .is_some_and(|all| !all.is_empty());
-            if kept_aside || layout["write_error"].is_string() {
-                status["layout"] = layout.clone();
-            }
-            if is_local(client)
-                && let Some(service) = service_cmd::status_of_this_home()
-            {
-                status["service"] = service;
-            }
+            let status = status_told_by(client)?;
             if human {
                 println!("{}", summary(&status));
             } else {
@@ -238,6 +291,7 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
             }
             Ok(EXIT_OK)
         }
+        ServerCommand::Start(asked) => start(&asked),
         ServerCommand::Stop(asked) => stop(asked),
         ServerCommand::Logs(asked) => server_logs::run(asked),
         ServerCommand::Tailscale { action, json } => tailscale(action, json),
@@ -1078,6 +1132,31 @@ mod tests {
             assert!(prompt.contains("ends everything"));
             assert!(prompt.contains("Only programs that report Program Resume"));
         }
+    }
+
+    #[test]
+    fn a_start_names_only_the_networks_that_wait_for_a_sign_in() {
+        let status = json!({
+            "network_plugins": [
+                {"network": "shop", "state": "needs_login", "addresses": ["shop://one", "shop://two"],
+                 "auth_url": "https://login.example.test/shop", "error": "expired"},
+                {"network": "away", "state": "needs_login", "auth_url": "https://login.example.test/away"},
+                {"network": "no-link", "state": "needs_login"},
+                {"network": "approval", "state": "needs_approval", "auth_url": "https://login.example.test/a"},
+                {"network": "up", "state": "running"},
+            ],
+            "tailscale": {"state": "needs_login", "auth_url": "https://login.example.test/t"},
+        });
+        assert_eq!(
+            sign_ins_that_wait(&status),
+            "network plugin: shop: needs login\n  listen: shop://one, shop://two\n  \
+             authenticate: https://login.example.test/shop\n  error: expired\n\
+             network plugin: away: needs login\n  listen: none, started to connect out\n  \
+             authenticate: https://login.example.test/away\n\
+             network plugin: tailscale: needs login\n  \
+             authenticate: https://login.example.test/t\n"
+        );
+        assert_eq!(sign_ins_that_wait(&json!({"pid": 7})), "");
     }
 
     #[test]

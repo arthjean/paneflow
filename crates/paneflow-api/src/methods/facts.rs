@@ -139,6 +139,21 @@ pub fn is_windows_status(code: i64) -> bool {
     signed_exit_code(code).is_some_and(|code| code < LOWEST_ORDINARY_CODE)
 }
 
+const UNKNOWN_EXIT_CODE: i64 = -1;
+
+pub fn exit_closes_surface(
+    runtime: std::time::Duration,
+    code: i64,
+    signal: Option<&str>,
+    on_completion: bool,
+    quick_exit_threshold_ms: u64,
+) -> bool {
+    let stopped = signal.is_some() || code == UNKNOWN_EXIT_CODE || is_windows_status(code);
+    on_completion
+        && !stopped
+        && (code == 0 || runtime > std::time::Duration::from_millis(quick_exit_threshold_ms))
+}
+
 pub fn exit_code_text(code: i64) -> String {
     match signed_exit_code(code) {
         Some(status) if status < LOWEST_ORDINARY_CODE => {

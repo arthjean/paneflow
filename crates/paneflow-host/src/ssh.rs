@@ -340,10 +340,12 @@ impl Login {
             );
         }
         let status = status.map_or_else(String::new, |status| format!(" ({status})"));
-        io::Error::other(format!(
-            "ssh: {detail}{status}. Run `{}` once in a terminal.",
-            self.hint
-        ))
+        let failure = format!("ssh: {detail}{status}.");
+        io::Error::other(if needs_a_login_by_hand(detail) {
+            format!("{failure} Run `{}` once in a terminal.", self.hint)
+        } else {
+            failure
+        })
     }
 }
 
@@ -382,6 +384,18 @@ fn printed(diagnostics: &StderrTail) -> Vec<String> {
         })
         .filter(|line| !line.is_empty())
         .collect()
+}
+
+fn needs_a_login_by_hand(detail: &str) -> bool {
+    [
+        "Permission denied (",
+        "Too many authentication failures",
+        "Host key verification failed",
+        "REMOTE HOST IDENTIFICATION HAS CHANGED",
+        "host key is known for",
+    ]
+    .iter()
+    .any(|refusal| detail.contains(refusal))
 }
 
 fn was_dropped_before_login(lines: &[String], asked: bool) -> bool {
@@ -424,6 +438,24 @@ mod tests {
         }
         for target in ["a", "a@b", "a@host-2:22", "a@[::1]:2222"] {
             assert!(endpoint(target).is_ok(), "{target}");
+        }
+    }
+
+    #[test]
+    fn only_a_refused_login_is_told_to_be_tried_by_hand() {
+        for refused in [
+            "dev@lab: Permission denied (publickey,password).",
+            "Host key verification failed.",
+        ] {
+            assert!(needs_a_login_by_hand(refused), "{refused}");
+        }
+        for other in [
+            "ssh: connect to host lab port 22: Connection refused",
+            "ssh: Could not resolve hostname lab: Name or service not known",
+            "paneflow: no server is running at /run/paneflow",
+            "paneflow: Permission denied",
+        ] {
+            assert!(!needs_a_login_by_hand(other), "{other}");
         }
     }
 

@@ -475,27 +475,26 @@ fn an_older_far_server_takes_calls_and_long_pastes_as_before() {
 }
 
 #[test]
-fn a_plugin_closed_on_its_server_is_said_closed_and_not_tried_again() {
-    let (mut near, far, wire, client, workspace, increment) = counter_there(None);
-    let mut there = Client::of(&far);
-    let far_workspace = there.call("workspace.list", json!({}))["workspaces"][0]["workspace_id"]
-        .as_u64()
-        .unwrap();
-    let remote = there.surfaces(far_workspace)[0]["surface_id"].clone();
+fn a_plugin_its_server_cannot_create_again_is_said_lost_and_not_tried_again() {
+    let (mut near, mut far, wire, client, workspace, increment) = counter_there(None);
+    let listen = format!("tcp://{}", far.address());
     wire.cut();
-    there.call("surface.close", json!({"surface_id": remote}));
+    Client::of(&far).call("server.stop", json!({}));
+    let child = far.server.child.take().unwrap();
+    assert!(stop_child(far.home.path(), child));
+    let _without_the_plugin = Machine::start(&["--allow-anonymous", "--extra-listen", &listen]);
     let mut client = restarted_to_restore(&mut near, client, workspace);
     wire.repair();
     let surface = json!({"surface_id": increment["surface_id"]});
-    let shown = wait_for("the near server to say that the surface is closed", || {
+    let shown = wait_for("the near server to say that the surface is lost", || {
         let shown =
             client.call("surface.describe", surface.clone())["surface"]["availability"].to_string();
-        shown.contains("closed on lab").then_some(shown)
+        shown.contains("lab no longer has").then_some(shown)
     });
     assert!(!shown.contains("retry_at"), "{shown}");
     let error = client.try_call("surface.call", increment)["error"].clone();
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("closed on lab"), "{error}");
+    assert!(message.contains("lab no longer has"), "{error}");
     assert!(!message.contains("Next try"), "{error}");
     client.call("surface.close", surface);
 }
