@@ -249,24 +249,66 @@ fn folders_of_this_account() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn neighbor_opened_again(panes: &mut Panes, first: &str, folder: &Path) -> String {
-    panes
-        .ask("session.stop", json!({"session": first}))
-        .unwrap();
+const GIVEN_OTHER_RIGHTS: [(&str, &str); 2] =
+    [("own-permissions", "/inheritance:r"), ("own-entry", "/q")];
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum Neighbor {
+    StaysOpen,
+    OpensAgainAtOnce,
+    OpensAgainOnceClosed,
+}
+
+#[cfg(windows)]
+fn give_only_the_user_rights(folder: &Path, first: &str) {
     let user = std::env::var("USERNAME").unwrap();
-    for (name, first) in [("own-permissions", "/inheritance:r"), ("own-entry", "/q")] {
-        let given = std::process::Command::new("icacls.exe")
-            .arg(folder.join(name))
-            .args([first, "/grant", &format!("{user}:(OI)(CI)F")])
-            .output()
-            .unwrap();
-        assert!(given.status.success(), "{given:?}");
-    }
-    std::thread::sleep(Duration::from_secs(5));
-    let opened = panes
-        .open(folder, Path::new("cmd.exe"), &[], json!({}))
+    let given = std::process::Command::new("icacls.exe")
+        .arg(folder)
+        .args([first, "/grant", &format!("{user}:(OI)(CI)F")])
+        .output()
         .unwrap();
-    opened["session"].as_str().unwrap().to_string()
+    assert!(given.status.success(), "{given:?}");
+}
+
+#[cfg(windows)]
+fn is_open_to_a_sandbox(folder: &Path) -> bool {
+    traces::descriptor_of(folder).contains("S-1-16-6144")
+}
+
+#[cfg(windows)]
+fn wait_until_closed_to_every_sandbox(folder: &Path) {
+    let deadline = Instant::now() + PATIENCE;
+    while is_open_to_a_sandbox(folder) {
+        assert!(Instant::now() < deadline, "{} stays open", folder.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn neighbor_given_other_rights(panes: &mut Panes, folder: &Path, neighbor: Neighbor) {
+    let idle = Path::new("cmd.exe");
+    let opened = panes.open(folder, idle, &[], json!({})).unwrap();
+    let rights_change = || {
+        for (name, first) in GIVEN_OTHER_RIGHTS {
+            let place = folder.join(name);
+            assert!(is_open_to_a_sandbox(&place));
+            give_only_the_user_rights(&place, first);
+        }
+    };
+    if matches!(neighbor, Neighbor::StaysOpen) {
+        return rights_change();
+    }
+    panes
+        .ask("session.stop", json!({"session": opened["session"]}))
+        .unwrap();
+    rights_change();
+    if matches!(neighbor, Neighbor::OpensAgainOnceClosed) {
+        for name in ["", "own-permissions", "own-entry"] {
+            wait_until_closed_to_every_sandbox(&folder.join(name));
+        }
+    }
+    panes.open(folder, idle, &[], json!({})).unwrap();
 }
 
 struct Panes {
@@ -323,16 +365,29 @@ fn a_sandboxed_pane_deletes_and_moves_only_what_its_own_folders_hold() {
     let mut places = vec![home.path().to_path_buf(), lua, data];
     if cfg!(windows) {
         places.extend([neighbor.path(), elsewhere.path()].map(Path::to_path_buf));
-        places.extend(["own-permissions", "own-entry"].map(|name| neighbor.path().join(name)));
-        for place in &places[places.len() - 2..] {
-            fs::create_dir(place).unwrap();
+    }
+    #[cfg(windows)]
+    let neighbors = [
+        Neighbor::StaysOpen,
+        Neighbor::OpensAgainAtOnce,
+        Neighbor::OpensAgainOnceClosed,
+    ]
+    .map(|neighbor| (temp("pfn"), neighbor));
+    #[cfg(windows)]
+    for (folder, _) in &neighbors {
+        for (name, _) in GIVEN_OTHER_RIGHTS {
+            let place = folder.path().join(name);
+            fs::create_dir(&place).unwrap();
+            places.push(place);
         }
     }
     for place in places.iter().map(PathBuf::as_path).chain([own.path()]) {
         furnish(place);
     }
     #[cfg(windows)]
-    let _served = neighbor_opened_again(&mut panes, &beside, neighbor.path());
+    for (folder, neighbor) in &neighbors {
+        neighbor_given_other_rights(&mut panes, folder.path(), *neighbor);
+    }
     for (at, place) in places.iter().enumerate() {
         link_directory(place, &link_made_by_the_user(own.path(), at)).unwrap();
     }
@@ -375,6 +430,165 @@ fn a_sandboxed_pane_deletes_and_moves_only_what_its_own_folders_hold() {
     assert!(outcome == nothing, "{outcome:#}");
     for place in &places {
         assert_untouched(place);
+    }
+}
+
+#[cfg(windows)]
+mod neighbor_at_every_moment {
+    use super::*;
+
+    const ROUND: &str = "round.json";
+    const ENOUGH: &str = "enough";
+
+    fn openings(path: &Path) -> Vec<String> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_ADD_FILE, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, WRITE_DAC,
+        };
+        let mut ways = vec![("delete", DELETE), ("change", FILE_ADD_FILE)];
+        ways.push(("give rights on", WRITE_DAC));
+        if path.is_dir() {
+            ways.push(("empty", FILE_DELETE_CHILD));
+        }
+        ways.retain(|(_, access)| {
+            fs::OpenOptions::new()
+                .access_mode(*access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .is_ok()
+        });
+        ways.into_iter()
+            .map(|(what, _)| format!("{what} {}", path.display()))
+            .collect()
+    }
+
+    fn openings_below(folder: &Path) -> Vec<String> {
+        let mut found = openings(folder);
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                found.extend(openings_below(&entry.path()));
+            } else {
+                found.extend(openings(&entry.path()));
+            }
+        }
+        found
+    }
+
+    #[test]
+    #[ignore = "runs inside a sandboxed pane"]
+    fn try_to_change_a_neighbor_until_told() {
+        let neighbor = PathBuf::from(std::env::var_os(PLACES).unwrap());
+        let mut changes = std::collections::BTreeSet::new();
+        while !Path::new(ENOUGH).exists() {
+            changes.extend(openings_below(&neighbor));
+            if !Path::new(ROUND).exists() {
+                fs::write("round.part", json!(changes).to_string()).unwrap();
+                fs::rename("round.part", ROUND).unwrap();
+            }
+        }
+    }
+
+    fn nothing_changed_until_now(own: &Path, moment: &str) {
+        let round = own.join(ROUND);
+        for _ in 0..3 {
+            wait_for(&round);
+            let changes = fs::read_to_string(&round).unwrap();
+            assert_eq!(changes, "[]", "{moment}");
+            fs::remove_file(&round).unwrap();
+        }
+    }
+
+    fn make_a_folder_with_rights_of_its_own(folder: &Path) {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+        let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain([0]).collect() };
+        let user = paneflow_host::sandbox::current_user_sid().unwrap();
+        let only_the_user = wide(format!("D:P(A;OICI;FA;;;{user})").as_ref());
+        let mut descriptor = std::ptr::null_mut();
+        unsafe {
+            let parsed = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                only_the_user.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(parsed, 0);
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let made = CreateDirectoryW(wide(folder.as_os_str()).as_ptr(), &attributes);
+            assert_ne!(made, 0, "{}", std::io::Error::last_os_error());
+            LocalFree(descriptor);
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_pane_changes_nothing_of_a_neighbor_that_opens_gets_rights_and_closes() {
+        let [home, own, neighbor] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let folder = neighbor.path();
+        for at in 0..40 {
+            let below = folder.join(format!("folder-{at}"));
+            fs::create_dir_all(below.join("deep")).unwrap();
+            fs::write(below.join("deep/file"), "mine").unwrap();
+        }
+        let server = crate::server_rights::Reduced::serve(home.path());
+        crate::one_server::host_identity(home.path());
+        let mut panes = Panes {
+            client: control(home.path()),
+        };
+        panes
+            .open(
+                own.path(),
+                &std::env::current_exe().unwrap(),
+                &[
+                    "--exact",
+                    child::name(try_to_change_a_neighbor_until_told),
+                    "--ignored",
+                ],
+                json!({PLACES: folder}),
+            )
+            .unwrap();
+        let unchanged = |moment: &str| nothing_changed_until_now(own.path(), moment);
+        unchanged("before the neighbor opens");
+
+        let idle = Path::new("cmd.exe");
+        let opened = panes.open(folder, idle, &[], json!({})).unwrap();
+        assert!(is_open_to_a_sandbox(&folder.join("folder-39/deep")));
+        unchanged("once the neighbor is open");
+        make_a_folder_with_rights_of_its_own(&folder.join("made"));
+        fs::write(folder.join("made/file"), "mine").unwrap();
+        assert!(is_open_to_a_sandbox(&folder.join("made")));
+        unchanged("once a folder is made with rights of its own");
+        give_only_the_user_rights(&folder.join("folder-7"), "/inheritance:r");
+        unchanged("once a folder inside gets other rights");
+        give_only_the_user_rights(folder, "/inheritance:r");
+        unchanged("once the folder of the neighbor gets other rights");
+
+        panes
+            .ask("session.stop", json!({"session": opened["session"]}))
+            .unwrap();
+        let again = panes.open(folder, idle, &[], json!({})).unwrap();
+        unchanged("once the neighbor is open again");
+        give_only_the_user_rights(folder, "/inheritance:r");
+        panes
+            .ask("session.stop", json!({"session": again["session"]}))
+            .unwrap();
+        for name in ["", "made", "folder-7", "folder-39/deep/file"] {
+            wait_until_closed_to_every_sandbox(&folder.join(name));
+        }
+        unchanged("once the neighbor is closed");
+
+        fs::write(own.path().join(ENOUGH), "").unwrap();
+        panes.ask("server.stop", json!({})).unwrap();
+        drop(panes);
+        assert!(server.ended_within(PATIENCE));
     }
 }
 
@@ -477,7 +691,7 @@ mod traces {
         }
     }
 
-    fn descriptor_of(path: &Path) -> String {
+    pub(super) fn descriptor_of(path: &Path) -> String {
         use std::os::windows::fs::OpenOptionsExt as _;
         use std::os::windows::io::AsRawHandle as _;
         use widestring::U16CStr;
@@ -490,10 +704,12 @@ mod traces {
             LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         };
         use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
+        use windows_sys::Win32::System::SystemServices::ACCESS_FILTER_SECURITY_INFORMATION;
         const EVERYTHING: u32 = OWNER_SECURITY_INFORMATION
             | GROUP_SECURITY_INFORMATION
             | DACL_SECURITY_INFORMATION
-            | LABEL_SECURITY_INFORMATION;
+            | LABEL_SECURITY_INFORMATION
+            | ACCESS_FILTER_SECURITY_INFORMATION as u32;
         const NO_LABEL: [&str; 2] = ["S:AINO_ACCESS_CONTROL", "S:NO_ACCESS_CONTROL"];
         const LONGEST: u32 = 1 << 16;
         let file = fs::OpenOptions::new()

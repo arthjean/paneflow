@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::neighbors::{Presence, Turn};
-use super::objects::FileId;
+use super::objects::{FileId, Refusal};
 use super::windows;
 use super::workdir::{Workdir, find_again, reopen, volume_of};
 
@@ -31,6 +31,8 @@ struct Mark {
     is_complete: bool,
     is_walked: bool,
     files: Vec<FileId>,
+    #[serde(default)]
+    has_no_filter: bool,
     #[serde(default)]
     earlier_programs: String,
     #[serde(default)]
@@ -143,7 +145,7 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
         }
         Err(error) => return Err(shared(error)),
     };
-    if earlier.is_complete && sandbox.is_complete_on(&folder.rights) {
+    if earlier.is_complete && sandbox.is_complete_on(&folder.rights, earlier.refusal()) {
         return Ok(presence);
     }
     let mut mark = Mark {
@@ -152,6 +154,7 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
         sid: workdir.sid().to_string(),
         is_complete: false,
         is_walked: false,
+        has_no_filter: false,
         files: earlier.files,
         earlier_programs: earlier.earlier_programs,
         boot: earlier.boot,
@@ -160,11 +163,12 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
     write_mark(home, &mark)?;
     let above = windows::rights_above(workdir.path());
     let refused = |error| windows::refused_marks(workdir.path(), &error);
-    mark.add_files(
-        sandbox
-            .open_tree(&folder, above.as_ref())
-            .map_err(refused)?,
-    );
+    let opened = sandbox
+        .open_tree(&folder, above.as_ref())
+        .map_err(refused)?;
+    windows::warn_without_a_filter(workdir.path(), opened.refusal);
+    mark.add_files(opened.files);
+    mark.has_no_filter = opened.refusal == Refusal::EntryAlone;
     mark.is_complete = true;
     write_mark(home, &mark)?;
     Ok(presence)
@@ -176,6 +180,14 @@ impl Mark {
             earlier_programs: paneflow_home::EarlierPrograms::all_running_now().to_string(),
             boot: paneflow_home::this_boot(),
             ..self
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        if self.has_no_filter {
+            Refusal::EntryAlone
+        } else {
+            Refusal::FilterAndEntry
         }
     }
 
@@ -345,8 +357,11 @@ fn in_the_background(home: &Path, work: impl FnOnce(&Path) + Send + 'static) {
 }
 #[cfg(test)]
 mod tests {
-    use super::super::objects::{Rights, describe, rights_at};
+    use super::super::objects::{Request, Rights, describe, rights_at, seams};
     use super::*;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
 
     struct Bench {
         root: tempfile::TempDir,
@@ -635,6 +650,119 @@ mod tests {
     }
 
     #[test]
+    fn a_closing_cut_at_any_step_leaves_no_trace_once_it_is_done_again() {
+        for step in 0.. {
+            let bench = Bench::new();
+            drop(bench.open("home", "app"));
+            bench.describe("app", "D:P(A;OICI;FA;;;USER)");
+            std::fs::create_dir_all(bench.at("app/later/deep")).unwrap();
+            let marked = rights_at(&bench.at("app/later/deep"));
+            assert!(marked.show_that_a_pane_was_open(), "{marked:?}");
+
+            seams::cut_the_closing_after(Some(step));
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            let was_cut = loop {
+                let home = bench.at("home");
+                if std::panic::catch_unwind(|| close_folders(&home)).is_err() {
+                    break true;
+                }
+                if !bench.is_marked("home") {
+                    break false;
+                }
+                assert!(std::time::Instant::now() < deadline, "it never closes");
+            };
+            seams::cut_the_closing_after(None);
+            bench.close("home");
+            let left: Vec<_> = bench
+                .rights()
+                .into_iter()
+                .filter(|(_, rights)| rights.show_that_a_pane_was_open())
+                .collect();
+            assert!(left.is_empty(), "cut at step {step}: {left:#?}");
+            if !was_cut {
+                assert!(step > bench.rights().len() / 2, "{step}");
+                return;
+            }
+        }
+    }
+
+    static WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    struct Warnings;
+
+    impl log::Log for Warnings {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            if record.level() == log::Level::Warn
+                && record.args().to_string().contains("access filter")
+            {
+                WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn a_pane_opens_on_a_disk_without_access_filters_as_it_did_before() {
+        log::set_logger(&Warnings).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+        for request in [Request::ReadFilters, Request::SetFilters] {
+            for code in [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED] {
+                let bench = Bench::new();
+                let before = bench.rights();
+                seams::refuse(Some((request, code)));
+                drop(bench.open("home", "app"));
+                let opened = bench.rights();
+                assert_eq!(
+                    rights_at(&bench.at("app/src/deep")).level(),
+                    Some(windows::PANE_INTEGRITY)
+                );
+                let folder = windows::folder_with_rights(&bench.at("app"));
+                let sandbox = windows::sandbox_of(reopen(&bench.at("app")).unwrap().sid());
+                let (folder, sandbox) = (folder.unwrap().unwrap(), sandbox.unwrap());
+                assert!(sandbox.is_complete_on(&folder.rights, Refusal::EntryAlone));
+                assert!(!sandbox.is_complete_on(&folder.rights, Refusal::FilterAndEntry));
+
+                bench.describe("app/src/deep", "D:P(A;OICI;FA;;;USER)");
+                let given = bench.rights();
+                assert_ne!(given, opened);
+                drop(bench.open("home", "app"));
+                assert_eq!(bench.rights(), given, "it walked the whole folder again");
+                let warned = WARNINGS.swap(0, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(warned, 1, "{request:?} {code}");
+                bench.describe("app/src/deep", "D:(A;OICI;FA;;;USER)(A;OICI;FA;;;SY)");
+                bench.close("home");
+                seams::refuse(None);
+                let levels = |rights: &RightsByPath| -> Vec<_> {
+                    rights.iter().map(|(_, rights)| rights.level()).collect()
+                };
+                assert_eq!(levels(&bench.rights()), levels(&before));
+                let left = bench.rights();
+                assert!(!left.iter().any(|(_, one)| one.show_that_a_pane_was_open()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pane_never_opens_when_its_filter_is_refused_for_another_reason() {
+        for request in [Request::ReadFilters, Request::SetFilters] {
+            for code in [ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER] {
+                let bench = Bench::new();
+                seams::refuse(Some((request, code)));
+                let workdir = reopen(&bench.at("app")).unwrap();
+                let refused = open_to_the_sandbox(&bench.at("home"), &workdir);
+                seams::refuse(None);
+                assert!(refused.is_err(), "{request:?} {code}");
+                assert_eq!(rights_at(&bench.at("app")).level(), None);
+            }
+        }
+    }
+
+    #[test]
     fn a_file_with_a_name_outside_the_folder_is_restored_after_its_name_inside_is_gone() {
         let bench = Bench::new();
         std::fs::write(bench.at("outside/tool.exe"), "shared").unwrap();
@@ -782,7 +910,7 @@ mod tests {
                 assert!(
                     windows::sandbox_of(&sid)
                         .unwrap()
-                        .is_complete_on(&folder.rights),
+                        .is_complete_on(&folder.rights, Refusal::FilterAndEntry),
                     "{first} {second} {closing}"
                 );
                 drop(panes);

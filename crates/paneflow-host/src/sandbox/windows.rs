@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::objects::{
-    Entry, FileId, Rights, Sandbox, Volume, entries_in, identity_of, open_folder,
+    Entry, FileId, Refusal, Rights, Sandbox, Volume, entries_in, identity_of, open_folder,
 };
 use super::workdir::{Workdir, without_verbatim_prefix};
 use super::{ExecArgs, SandboxPlan, Wrapped};
@@ -159,6 +159,15 @@ pub(super) fn folder_with_rights(dir: &Path) -> Result<Option<Folder>, String> {
     }))
 }
 
+pub(super) fn warn_without_a_filter(dir: &Path, refusal: Refusal) {
+    if refusal == Refusal::EntryAlone {
+        log::warn!(
+            "paneflow-host: the drive of {} supports no access filter: other sandboxed panes can delete in its folders whose permissions are replaced while a pane is open",
+            dir.display()
+        );
+    }
+}
+
 pub(super) fn refused_marks(dir: &Path, error: &std::io::Error) -> String {
     format!(
         "cannot change the rights of the sandbox on {}: {error}",
@@ -174,12 +183,13 @@ pub(super) fn grant_access(dir: &Path, sandbox: &Sandbox) -> Result<bool, String
     let Some(folder) = folder_with_rights(dir)? else {
         return Ok(false);
     };
-    if sandbox.is_complete_on(&folder.rights) {
+    if sandbox.is_complete_on(&folder.rights, Refusal::FilterAndEntry) {
         return Ok(false);
     }
-    sandbox
+    let opened = sandbox
         .open_tree(&folder, rights_above(dir).as_ref())
         .map_err(|error| refused_marks(dir, &error))?;
+    warn_without_a_filter(dir, opened.refusal);
     Ok(true)
 }
 

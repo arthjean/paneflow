@@ -5,8 +5,8 @@ use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_FILES, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE,
-    INVALID_HANDLE_VALUE,
+    ERROR_INVALID_FUNCTION, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, GENERIC_ALL, GENERIC_EXECUTE,
+    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
@@ -27,7 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     OpenFileById, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
-    SECURITY_DESCRIPTOR_REVISION, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+    ACCESS_FILTER_SECURITY_INFORMATION, SECURITY_DESCRIPTOR_REVISION,
+    SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
 };
 
 use super::windows::{Folder, PANE_INTEGRITY};
@@ -37,7 +38,10 @@ const DENIED: u8 = 1;
 const ALLOWED_IF: u8 = 9;
 const DENIED_IF: u8 = 10;
 const LABEL: u8 = 17;
+const FILTER: u8 = 21;
 const EVERY_DENIAL: [u8; 4] = [1, 6, 10, 12];
+
+const FILTERS: u32 = ACCESS_FILTER_SECURITY_INFORMATION as u32;
 
 const OURS: &str = "paneflow";
 const LABEL_BEFORE: &str = "paneflow_label_";
@@ -193,15 +197,17 @@ struct Found {
     is_listed: bool,
 }
 
-fn if_no_attribute_is_named(name: &str) -> Vec<u8> {
+const EXISTS: u8 = 0x87;
+const DOES_NOT_EXIST: u8 = 0x8d;
+
+fn if_an_attribute(is_there: u8, name: &str) -> Vec<u8> {
     const LOCAL_ATTRIBUTE: u8 = 0xf8;
-    const DOES_NOT_EXIST: u8 = 0x8d;
     let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut condition = b"artx".to_vec();
     condition.push(LOCAL_ATTRIBUTE);
     condition.extend((name.len() as u32).to_le_bytes());
     condition.extend(name);
-    condition.push(DOES_NOT_EXIST);
+    condition.push(is_there);
     condition.resize(condition.len().next_multiple_of(4), 0);
     condition
 }
@@ -221,7 +227,12 @@ impl Entry {
 
     fn signed(kind: u8, flags: u8, mask: u32, sid: &[u8], signature: &str) -> Self {
         let mut entry = Self::new(kind, flags, mask, sid);
-        entry.0.extend(if_no_attribute_is_named(signature));
+        let is_there = if kind == FILTER {
+            EXISTS
+        } else {
+            DOES_NOT_EXIST
+        };
+        entry.0.extend(if_an_attribute(is_there, signature));
         let size = entry.0.len() as u16;
         entry.0[2..4].copy_from_slice(&size.to_le_bytes());
         entry
@@ -241,7 +252,29 @@ impl Entry {
             .map(|unit| u16::from_le_bytes(*unit))
             .collect();
         let name = String::from_utf16(&name).ok()?;
-        (name.starts_with(OURS) && if_no_attribute_is_named(&name) == condition).then_some(name)
+        (name.starts_with(OURS) && if_an_attribute(DOES_NOT_EXIST, &name) == condition)
+            .then_some(name)
+    }
+
+    fn our_filter(origin: u8, everyone: &[u8]) -> Self {
+        Self::signed(
+            FILTER,
+            FOLDERS_BELOW | origin,
+            FILE_ALL_ACCESS & !FILE_DELETE_CHILD,
+            everyone,
+            OURS,
+        )
+    }
+
+    fn our_filter_on_one_folder(everyone: &[u8]) -> Self {
+        let mut filter = Self::our_filter(0, everyone);
+        filter.0[1] = 0;
+        filter
+    }
+
+    fn is_our_filter(&self) -> bool {
+        self.kind() == FILTER
+            && self.0.get(8 + self.sid().len()..) == Some(&if_an_attribute(EXISTS, OURS))
     }
 
     fn is_signed(&self) -> bool {
@@ -293,7 +326,7 @@ impl Entry {
 
     fn sid(&self) -> &[u8] {
         match self.kind() {
-            ALLOWED | DENIED | ALLOWED_IF | DENIED_IF | LABEL => {
+            ALLOWED | DENIED | ALLOWED_IF | DENIED_IF | LABEL | FILTER => {
                 let length = 8 + 4 * usize::from(self.0[9]);
                 self.0.get(8..8 + length).unwrap_or_default()
             }
@@ -346,6 +379,7 @@ pub(super) struct Rights {
     control: u16,
     access: Option<Vec<Entry>>,
     label: Option<Entry>,
+    filters: Option<Vec<Entry>>,
 }
 
 fn entries_of(list: *const ACL) -> Vec<Entry> {
@@ -398,6 +432,17 @@ fn done(outcome: i32) -> Result<()> {
 
 impl Rights {
     pub(super) fn of(file: &File) -> Result<Self> {
+        let read = answer_of_a_disk(Request::ReadFilters).and_then(|()| Self::read(file, FILTERS));
+        match read {
+            Err(error) if is_not_supported(&error) => Ok(Self {
+                filters: None,
+                ..Self::read(file, 0)?
+            }),
+            read => read,
+        }
+    }
+
+    fn read(file: &File, filters: u32) -> Result<Self> {
         let mut descriptor = vec![0_u64; 128];
         loop {
             let size = std::mem::size_of_val(descriptor.as_slice()) as u32;
@@ -405,7 +450,7 @@ impl Rights {
             let read = unsafe {
                 GetKernelObjectSecurity(
                     file.as_raw_handle(),
-                    DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                    DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION | filters,
                     descriptor.as_mut_ptr().cast(),
                     size,
                     &mut needed,
@@ -443,16 +488,21 @@ impl Rights {
                 &mut defaulted,
             ))?;
         }
+        let labels = if present == 0 || labels.is_null() {
+            Vec::new()
+        } else {
+            entries_of(labels)
+        };
         Ok(Self {
             control: control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED),
             access: (!access.is_null()).then(|| entries_of(access)),
-            label: if present == 0 || labels.is_null() {
-                None
-            } else {
-                entries_of(labels)
+            label: labels.iter().find(|entry| entry.kind() == LABEL).cloned(),
+            filters: Some(
+                labels
                     .into_iter()
-                    .find(|entry| entry.kind() == LABEL)
-            },
+                    .filter(|entry| entry.kind() == FILTER)
+                    .collect(),
+            ),
         })
     }
 
@@ -534,17 +584,42 @@ impl Rights {
         Some(marked)
     }
 
+    fn keeps_our_filter(&self) -> bool {
+        self.filters.iter().flatten().any(Entry::is_our_filter)
+    }
+
+    fn passes_on_our_filter(&self) -> bool {
+        self.filters
+            .iter()
+            .flatten()
+            .any(|entry| entry.is_our_filter() && entry.applies(FOLDERS_BELOW))
+    }
+
+    fn filters_of_others(&self) -> Vec<Entry> {
+        let filters = self.filters.iter().flatten();
+        filters
+            .filter(|entry| !entry.is_our_filter())
+            .cloned()
+            .collect()
+    }
+
     fn has_marks(&self) -> bool {
-        self.access.as_ref().is_some_and(|access| {
-            access.iter().any(|entry| {
-                entry.is_signed() && (entry.names_a(OF_A_FOLDER) || entry.names_a(OF_A_PANE))
+        self.keeps_our_filter()
+            || self.access.as_ref().is_some_and(|access| {
+                access.iter().any(|entry| {
+                    entry.is_signed() && (entry.names_a(OF_A_FOLDER) || entry.names_a(OF_A_PANE))
+                })
             })
-        })
     }
 }
 
 fn label(file: &File, label: Option<&Entry>) -> Result<()> {
-    let mut list = list_of(label.map(std::slice::from_ref).unwrap_or_default())?;
+    let label = label.map(std::slice::from_ref).unwrap_or_default();
+    set_system_entries(file, LABEL_SECURITY_INFORMATION, label)
+}
+
+fn set_system_entries(file: &File, what: u32, entries: &[Entry]) -> Result<()> {
+    let mut list = list_of(entries)?;
     let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
     let descriptor = (&raw mut descriptor).cast();
     unsafe {
@@ -554,16 +629,59 @@ fn label(file: &File, label: Option<&Entry>) -> Result<()> {
         ))?;
         done(SetSecurityDescriptorSacl(
             descriptor,
-            i32::from(label.is_some()),
+            i32::from(!entries.is_empty()),
             list.as_mut_ptr().cast(),
             0,
         ))?;
         done(SetKernelObjectSecurity(
             file.as_raw_handle(),
-            LABEL_SECURITY_INFORMATION,
+            what,
             descriptor,
         ))
     }
+}
+
+fn set_filters(file: &File, filters: &[Entry]) -> Result<()> {
+    answer_of_a_disk(Request::SetFilters)?;
+    set_system_entries(file, FILTERS, filters)
+}
+
+fn is_not_supported(error: &Error) -> bool {
+    error.kind() == ErrorKind::Unsupported
+        || matches!(
+            error.raw_os_error().map(i32::cast_unsigned),
+            Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+        )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Request {
+    ReadFilters,
+    SetFilters,
+}
+
+#[cfg(not(test))]
+fn answer_of_a_disk(_request: Request) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+use seams::{answer_of_a_disk, close_step};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    FilterAndEntry,
+    EntryAlone,
+}
+
+struct Walk {
+    is_first: bool,
+    refusal: Refusal,
+}
+
+pub(super) struct Opened {
+    pub(super) files: Vec<FileId>,
+    pub(super) refusal: Refusal,
 }
 
 pub(super) struct Sandbox {
@@ -679,12 +797,13 @@ impl Sandbox {
             .any(|entry| self.is_our_refusal(entry) && entry.applies(CONTAINER_INHERIT_ACE as u8))
     }
 
-    pub(super) fn is_complete_on(&self, rights: &Rights) -> bool {
+    pub(super) fn is_complete_on(&self, rights: &Rights, refusal: Refusal) -> bool {
         rights.access.as_ref().is_some_and(|access| {
             self.lets_write(access, true) && self.keeps_others_from_deleting(access)
-        }) && self
-            .integrity
-            .is_none_or(|integrity| rights.is_lowered(integrity, true))
+        }) && (refusal == Refusal::EntryAlone || rights.passes_on_our_filter())
+            && self
+                .integrity
+                .is_none_or(|integrity| rights.is_lowered(integrity, true))
     }
 
     pub(super) fn has_opened(&self, rights: &Rights) -> bool {
@@ -779,7 +898,7 @@ impl Sandbox {
         is_root: bool,
         is_folder: bool,
         above: Option<&Rights>,
-        is_first: bool,
+        walk: &mut Walk,
     ) -> Result<Rights> {
         let (file, owns) = volume.open_rights(id)?;
         let rights = Rights::of(&file)?;
@@ -809,7 +928,7 @@ impl Sandbox {
         let has_a_label_to_keep = match &rights.label {
             None => lowers && above.is_some_and(|above| above.gives_a_label(is_folder)),
             Some(before) => {
-                lowers || (is_first && before.level() == PANE_INTEGRITY && !rights.has_marks())
+                lowers || (walk.is_first && before.level() == PANE_INTEGRITY && !rights.has_marks())
             }
         };
         if has_a_label_to_keep && !opened.iter().any(|entry| entry.label_before().is_some()) {
@@ -825,6 +944,25 @@ impl Sandbox {
         if opened != access {
             base.give(&file, &opened)?;
         }
+        if is_folder && walk.refusal == Refusal::FilterAndEntry && !rights.passes_on_our_filter() {
+            let origin = if is_root { 0 } else { INHERITED_ACE as u8 };
+            let mut filters = rights.filters_of_others();
+            filters.push(Entry::our_filter(origin, &self.everyone));
+            let set = if rights.filters.is_none() {
+                Err(Error::from(ErrorKind::Unsupported))
+            } else {
+                set_filters(&file, &filters)
+            };
+            match set {
+                Err(error) if is_root && is_not_supported(&error) => {
+                    walk.refusal = Refusal::EntryAlone;
+                }
+                set => set?,
+            }
+            if is_root && !Rights::of(&file)?.passes_on_our_filter() {
+                walk.refusal = Refusal::EntryAlone;
+            }
+        }
         if !lowers {
             return Ok(rights);
         }
@@ -837,11 +975,14 @@ impl Sandbox {
         Ok(rights)
     }
 
-    pub(super) fn open_tree(&self, folder: &Folder, above: Option<&Rights>) -> Result<Vec<FileId>> {
+    pub(super) fn open_tree(&self, folder: &Folder, above: Option<&Rights>) -> Result<Opened> {
         let Folder { volume, id, rights } = folder;
-        let is_first = !rights.has_marks();
+        let mut walk = Walk {
+            is_first: !rights.has_marks(),
+            refusal: Refusal::FilterAndEntry,
+        };
         let mut files = vec![*id];
-        let rights = self.open_one(volume, *id, true, true, above, is_first)?;
+        let rights = self.open_one(volume, *id, true, true, above, &mut walk)?;
         let mut folders = vec![(*id, Some(rights))];
         while let Some((folder, above)) = folders.pop() {
             for child in volume.children(folder).unwrap_or_default() {
@@ -852,7 +993,7 @@ impl Sandbox {
                         false,
                         child.is_folder,
                         above.as_ref(),
-                        is_first,
+                        &mut walk,
                     )
                     .inspect_err(|error| {
                         log::debug!("paneflow-host: a file stays closed to the sandbox: {error}");
@@ -864,7 +1005,10 @@ impl Sandbox {
                 }
             }
         }
-        Ok(files)
+        Ok(Opened {
+            files,
+            refusal: walk.refusal,
+        })
     }
 
     fn closed(&self, access: &[Entry], keep_the_rest: bool, is_unfinished: bool) -> Vec<Entry> {
@@ -898,7 +1042,7 @@ impl Sandbox {
     ) -> Result<Option<Closed>> {
         let (file, owns) = volume.open_rights(id)?;
         let rights = Rights::of(&file)?;
-        if !is_in_the_tree && !self.has_opened(&rights) {
+        if !is_in_the_tree && !self.has_opened(&rights) && !rights.keeps_our_filter() {
             return Ok(None);
         }
         let access = rights.access.clone().unwrap_or_default();
@@ -928,6 +1072,13 @@ impl Sandbox {
                     .open(id, READ_CONTROL | WRITE_OWNER)
                     .and_then(|file| label(&file, label_before))?;
             }
+        }
+        if !is_open_elsewhere && rights.keeps_our_filter() {
+            let mut filters = rights.filters_of_others();
+            if is_unfinished {
+                filters.push(Entry::our_filter_on_one_folder(&self.everyone));
+            }
+            set_filters(&file, &filters)?;
         }
         let mut closed = self.closed(&access, is_open_elsewhere, is_unfinished);
         if !is_open_elsewhere && self.was_made_with_nothing_to_inherit(&access) {
@@ -978,6 +1129,8 @@ impl Sandbox {
                 if !seen.insert(id) {
                     continue;
                 }
+                #[cfg(test)]
+                close_step();
                 let outcome = self.close_one(volume, id, !is_start, is_start, label.as_ref());
                 let above = match outcome {
                     Err(error) if is_gone(&error) => continue,
@@ -1016,6 +1169,8 @@ impl Sandbox {
                 }
             }
             for id in unfinished {
+                #[cfg(test)]
+                close_step();
                 match self.close_one(volume, id, false, false, None) {
                     Err(error) if !is_gone(&error) => left.push(id),
                     _ => {}
@@ -1083,6 +1238,10 @@ impl Rights {
         self.label.as_ref().map(Entry::level)
     }
 
+    pub(super) fn show_that_a_pane_was_open(&self) -> bool {
+        self.has_marks() || self.level() == Some(PANE_INTEGRITY)
+    }
+
     pub(super) fn without_inheritance_marks(mut self) -> Self {
         self.control &= !SE_DACL_AUTO_INHERITED;
         let mut access: Vec<Entry> = Vec::new();
@@ -1101,5 +1260,39 @@ impl Rights {
             access.sort_by(|one, other| one.0.cmp(&other.0));
         }
         self
+    }
+}
+
+#[cfg(test)]
+pub(super) mod seams {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static REFUSED: Cell<Option<(Request, u32)>> = const { Cell::new(None) };
+        static STEPS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(in super::super) fn refuse(refused: Option<(Request, u32)>) {
+        REFUSED.set(refused);
+    }
+
+    pub(super) fn answer_of_a_disk(request: Request) -> Result<()> {
+        match REFUSED.get() {
+            Some((refused, code)) if refused == request => {
+                Err(Error::from_raw_os_error(code.cast_signed()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(in super::super) fn cut_the_closing_after(steps: Option<usize>) {
+        STEPS_LEFT.set(steps);
+    }
+
+    pub(super) fn close_step() {
+        let left = STEPS_LEFT.get();
+        assert_ne!(left, Some(0), "the server is killed here");
+        STEPS_LEFT.set(left.map(|left| left - 1));
     }
 }
