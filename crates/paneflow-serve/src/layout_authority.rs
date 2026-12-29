@@ -36,6 +36,7 @@ use crate::surface_types::Surfaces;
 use crate::typing::Typed;
 use paneflow_host::drawn::DrawnProgram;
 use paneflow_host::host::{CreatedSession, InheritedSandbox};
+use paneflow_host::manifest::SessionLaunch;
 
 const _: () = assert!(
     paneflow_api::methods::closing::MAX_UNDOABLE_SECS == paneflow_layout::MAX_UNDOABLE_SECS
@@ -2719,6 +2720,20 @@ impl LayoutAuthority {
         let (surface, _) =
             shown_terminals(core.model.state()).find(|(_, shown)| *shown == session)?;
         self.surfaces.drawing(surface)
+    }
+
+    pub(crate) fn shell_to_reopen(
+        &self,
+        session: &SessionId,
+        ran: &SessionLaunch,
+    ) -> Option<SessionLaunch> {
+        let definition = {
+            let core = self.lock();
+            let (surface, _) =
+                shown_terminals(core.model.state()).find(|(_, shown)| *shown == session)?;
+            surface.definition.clone()
+        };
+        crate::launcher::shell_to_reopen(&self.home, &definition, ran)
     }
 
     fn ended_before<'a>(&self, ops: impl IntoIterator<Item = &'a str>) -> HashSet<SessionId> {

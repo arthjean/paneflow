@@ -128,6 +128,7 @@ fn a_stop_that_meets_the_launch_of_a_restoration_ends_it_for_good() {
             let sessions = waiting.host.lock_sessions();
             let mut manifest = sessions[&waiting.session].manifest.lock().unwrap();
             manifest.launch.shell = "no-such-shell".into();
+            manifest.launch.args.clear();
         }
         waiting.when_first_at(met, |host, session| {
             let stop = host.stop(session, None);
@@ -138,6 +139,8 @@ fn a_stop_that_meets_the_launch_of_a_restoration_ends_it_for_good() {
         assert_eq!(waiting.restore().unwrap(), RestoreEnd::Withdrawn, "{met:?}");
         let ended = waiting.listed();
         assert!(!ended.live && !ended.pending_launch, "{ended:?}");
+        let started = ended.manifest.launch.shell != "no-such-shell";
+        assert_eq!(started, has_its_shell, "{ended:?}");
         assert_eq!(waiting.restore().unwrap(), RestoreEnd::Withdrawn, "{met:?}");
         assert_eq!(
             waiting.listed().manifest.generation,
@@ -269,6 +272,7 @@ fn a_failed_restart_by_the_user_leaves_the_restoration_waiting() {
     let shell = |name: &str| {
         let sessions = waiting.host.lock_sessions();
         let mut manifest = sessions[&waiting.session].manifest.lock().unwrap();
+        manifest.launch.args.clear();
         std::mem::replace(&mut manifest.launch.shell, name.into())
     };
     let works = shell("no-such-shell");
@@ -289,6 +293,7 @@ fn a_try_that_meets_a_failing_restart_by_the_user_starts_the_session_itself() {
     let works = {
         let sessions = waiting.host.lock_sessions();
         let mut manifest = sessions[&waiting.session].manifest.lock().unwrap();
+        manifest.launch.args.clear();
         std::mem::replace(&mut manifest.launch.shell, "no-such-shell".into())
     };
     waiting.when_first_at(Barrier::RestartChecked, move |host, session| {

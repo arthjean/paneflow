@@ -205,6 +205,12 @@ pub trait WorkerLane: Send + Sync {
         session: &paneflow_config::schema::SessionId,
     ) -> Option<crate::drawn::DrawnProgram>;
 
+    fn shell_to_reopen(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+        ran: &crate::manifest::SessionLaunch,
+    ) -> Option<crate::manifest::SessionLaunch>;
+
     fn target_places(&self) -> paneflow_api::targets::LayoutPlaces;
 
     fn surface_types(&self) -> SurfaceTypeList;

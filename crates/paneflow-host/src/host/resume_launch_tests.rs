@@ -415,21 +415,14 @@ fn a_restart_refused_for_its_record_still_starts_a_plain_shell_and_names_the_rea
     let id = bench.inject(&first, &["nvim"], None, |admission| {
         admission.first_process = true;
     });
+    assert_eq!(
+        refused(bench.host.prepare_resume(&first, &record(id))),
+        ResumeRefusal::FirstProcess
+    );
     bench.end(&first);
-    assert_eq!(
-        bench
-            .host
-            .inspect(&first)
-            .unwrap()
-            .resume_candidate
-            .unwrap()
-            .blocked,
-        Some(ResumeRefusal::FirstProcess)
-    );
-    assert_eq!(
-        refusal(&bench.restart(&first, record(id))),
-        Some("first_process")
-    );
+    let restarted = bench.restart(&first, record(id));
+    assert_eq!(refusal(&restarted), None);
+    assert_eq!(restarted.resume_attempt.unwrap().record, Some(id));
 }
 
 #[test]

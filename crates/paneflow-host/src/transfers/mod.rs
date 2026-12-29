@@ -29,6 +29,10 @@ use kept::{Kept, KeptFolder, Root};
 pub(crate) use read::{download_begin, list_dir};
 use shell::Shown;
 
+pub(crate) fn is_a_shell(program: &str) -> bool {
+    quoting::Quoting::of_shell(program).is_some()
+}
+
 const WAITING_AT_ONCE: usize = 16;
 const BATCHES_REMEMBERED: usize = 256;
 const KEPT_BESIDE_A_NAME: usize = 1024 + Parked::MOST_MEMORY;

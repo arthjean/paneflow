@@ -18,7 +18,7 @@ use super::{
     AttemptOutcome, Durability, HostError, PreparedResume, ResumeAttemptReport, ResumeCandidate,
     ResumeRefusal, ResumeRequest, SessionHost, SessionManifest, SessionSummary,
 };
-use crate::manifest::now_ms;
+use crate::manifest::{SessionLaunch, now_ms};
 use crate::persistence::WriteClass;
 use crate::program_resume::{self, OwnerExit, PaneToken, ReportSequence};
 use crate::resume_launch::{AttemptFiles, Delivery};
@@ -593,18 +593,15 @@ fn handoff_source(source: CwdSource) -> HandoffSource {
 }
 
 pub(super) fn record_block(
-    delivery: Option<Delivery>,
+    shell_takes_it: bool,
     manifest: &SessionManifest,
     record: &Record,
     live: bool,
 ) -> Option<ResumeRefusal> {
-    if record.first_process {
-        return Some(ResumeRefusal::FirstProcess);
-    }
     if record.sandbox != sandbox_now(manifest, live) {
         return Some(ResumeRefusal::SandboxChanged);
     }
-    if delivery.is_none() {
+    if !shell_takes_it {
         return Some(ResumeRefusal::ShellUnsupported);
     }
     if !std::path::Path::new(&record.cwd).is_dir() {
@@ -631,6 +628,19 @@ impl SessionHost {
             }
         }
         Some(delivery)
+    }
+
+    fn reopens_in_a_shell_that_resumes(&self, manifest: &SessionManifest) -> bool {
+        let SessionLaunch {
+            shell, args, env, ..
+        } = &manifest.launch;
+        let view = ShellView {
+            shell,
+            args: &crate::resume_launch::integration_args(shell, args),
+            env,
+        };
+        crate::resume_launch::may_reopen_as_another_shell(shell, args)
+            || self.shell_delivery(&view, &manifest.session).is_some()
     }
 
     pub(super) fn plan_resume(
@@ -663,7 +673,10 @@ impl SessionHost {
             .program_resume
             .get(id)
             .ok_or(ResumeRefusal::UnknownRecord)?;
-        let judged = self.judge_record(manifest, record, Some(delivery), live);
+        if live && record.first_process {
+            return Err(ResumeRefusal::FirstProcess);
+        }
+        let judged = self.judge_record(manifest, record, true, live);
         let Restart {
             program_path,
             command,
@@ -691,14 +704,14 @@ impl SessionHost {
         &self,
         manifest: &SessionManifest,
         record: &Record,
-        delivery: Option<Delivery>,
+        shell_takes_it: bool,
         live: bool,
     ) -> Judged {
         let refused = |reason| Judged {
             rule: None,
             outcome: Err(reason),
         };
-        match self.record_gate(manifest, record, delivery, live) {
+        match self.record_gate(manifest, record, shell_takes_it, live) {
             Err(reason) => refused(reason),
             Ok(config) => {
                 if let Some(rule) = &record.extra_argument_for {
@@ -823,7 +836,7 @@ impl SessionHost {
         &self,
         manifest: &SessionManifest,
         record: &Record,
-        delivery: Option<Delivery>,
+        shell_takes_it: bool,
         live: bool,
     ) -> Result<crate::resume_rules::ResumeConfig, ResumeRefusal> {
         if self.refuses_reported_programs() {
@@ -836,7 +849,7 @@ impl SessionHost {
         if !record.settled() {
             return Err(ResumeRefusal::AlreadyTried);
         }
-        if let Some(block) = record_block(delivery, manifest, record, live) {
+        if let Some(block) = record_block(shell_takes_it, manifest, record, live) {
             return Err(block);
         }
         match (&record.user, crate::owner_facts::user(std::process::id())) {
@@ -882,22 +895,14 @@ impl SessionHost {
     }
 
     fn resume_rows(&self, manifest: &SessionManifest, live: bool) -> Vec<ResumeRecordRow> {
-        let view = ShellView {
-            shell: &manifest.launch.shell,
-            args: &crate::resume_launch::integration_args(
-                &manifest.launch.shell,
-                &manifest.launch.args,
-            ),
-            env: &manifest.launch.env,
-        };
-        let delivery = self.shell_delivery(&view, &manifest.session);
+        let shell_takes_it = self.reopens_in_a_shell_that_resumes(manifest);
         let chosen = manifest.program_resume.candidate().map(|record| record.id);
         let mut records: Vec<&Record> = manifest.program_resume.records().iter().collect();
         records.sort_by_key(|record| std::cmp::Reverse(record.revision));
         records
             .into_iter()
             .map(|record| {
-                let judged = self.judge_record(manifest, record, delivery, live);
+                let judged = self.judge_record(manifest, record, shell_takes_it, live);
                 let program = record
                     .argv
                     .first()
@@ -1038,14 +1043,6 @@ impl SessionHost {
         live: bool,
     ) -> Option<ResumeCandidate> {
         let record = manifest.program_resume.candidate()?;
-        let view = ShellView {
-            shell: &manifest.launch.shell,
-            args: &crate::resume_launch::integration_args(
-                &manifest.launch.shell,
-                &manifest.launch.args,
-            ),
-            env: &manifest.launch.env,
-        };
         Some(ResumeCandidate {
             record: record.id,
             argv: record.argv.clone(),
@@ -1059,7 +1056,7 @@ impl SessionHost {
                 .then_some(ResumeRefusal::Elevated)
                 .or_else(|| {
                     record_block(
-                        self.shell_delivery(&view, &manifest.session),
+                        self.reopens_in_a_shell_that_resumes(manifest),
                         manifest,
                         record,
                         live,

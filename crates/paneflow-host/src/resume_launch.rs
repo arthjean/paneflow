@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use paneflow_program_resume::AttemptId;
 use paneflow_resume_handoff::{HANDOFF_ENV, Handoff, LAUNCHER_STEM};
 
+use crate::manifest::SessionLaunch;
 use crate::session_data;
 
 pub const FISH_INIT_FLAG: &str = "--init-command";
@@ -46,6 +47,39 @@ pub fn integration_args(shell: &str, args: &[String]) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+pub fn as_a_shell(
+    ran: &SessionLaunch,
+    default_shell: impl FnOnce() -> (String, Vec<String>),
+) -> SessionLaunch {
+    let kept = integration_args(&ran.shell, &ran.args);
+    let (shell, args) = if ran.args.is_empty() || !kept.is_empty() {
+        (ran.shell.clone(), kept)
+    } else {
+        let (shell, args) = default_shell();
+        if shell != ran.shell && crate::transfers::is_a_shell(&ran.shell) {
+            (ran.shell.clone(), Vec::new())
+        } else {
+            (shell, args)
+        }
+    };
+    SessionLaunch {
+        shell,
+        args,
+        ..ran.clone()
+    }
+}
+
+pub fn may_reopen_as_another_shell(shell: &str, args: &[String]) -> bool {
+    if !crate::transfers::is_a_shell(shell) {
+        return true;
+    }
+    let takes_integration = matches!(
+        shell_key(shell).as_str(),
+        "bash" | "zsh" | "fish" | "pwsh" | "powershell"
+    );
+    takes_integration && !args.is_empty() && integration_args(shell, args).is_empty()
 }
 
 pub fn delivery(shell: &str, args: &[String], env: &BTreeMap<String, String>) -> Option<Delivery> {
@@ -275,6 +309,61 @@ mod tests {
                 integration_args(shell, &args).is_empty(),
                 "{shell} {args:?}"
             );
+        }
+    }
+
+    fn ran(shell: &str, args: &[&str]) -> SessionLaunch {
+        serde_json::from_value(
+            serde_json::json!({"shell": shell, "args": args, "cols": 80, "rows": 24}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_command_no_pane_shows_comes_back_as_a_shell() {
+        let default = || ("/bin/own".to_owned(), strings(&["-d", "a b"]));
+        for (command, shell, args) in [
+            (ran("ping", &["-n", "5"]), "/bin/own", &["-d", "a b"][..]),
+            (
+                ran("/bin/own", &["-d", "a b"]),
+                "/bin/own",
+                &["-d", "a b"][..],
+            ),
+            (ran("/bin/own", &["evil"]), "/bin/own", &["-d", "a b"][..]),
+            (ran("/bin/bash", &["-c", "evil"]), "/bin/bash", &[][..]),
+            (
+                ran("/bin/bash", &["--rcfile", "/x"]),
+                "/bin/bash",
+                &["--rcfile", "/x"][..],
+            ),
+            (ran("/bin/custom", &[]), "/bin/custom", &[][..]),
+        ] {
+            let reopened = as_a_shell(&command, default);
+            assert_eq!(reopened.shell, shell, "{command:?}");
+            assert_eq!(reopened.args, strings(args), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_command_leaves_the_choice_of_its_shell_to_the_restart() {
+        for (shell, args, open) in [
+            ("/opt/agent", &[][..], true),
+            ("/opt/agent", &["--flag"][..], true),
+            (
+                "/bin/bash",
+                &["-c", "exec \"$@\"", "paneflow", "agent"][..],
+                true,
+            ),
+            ("/bin/bash", &[][..], false),
+            ("/bin/bash", &["--rcfile", "/x"][..], false),
+            (
+                "/bin/dash",
+                &["-c", "exec \"$@\"", "paneflow", "agent"][..],
+                false,
+            ),
+        ] {
+            let another = may_reopen_as_another_shell(shell, &strings(args));
+            assert_eq!(another, open, "{shell} {args:?}");
         }
     }
 

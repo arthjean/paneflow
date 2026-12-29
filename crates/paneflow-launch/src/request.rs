@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use paneflow_config::schema::{PaneFlowConfig, SessionId, TerminalSurfaceProfile, WorkspaceId};
+use paneflow_host::manifest::SessionLaunch;
 use paneflow_host::{CellSize, CreateSession, SessionAppearance};
 
 use crate::pty_env::{assemble_pty_env, augment_wslenv, is_wsl_shell};
@@ -41,6 +42,58 @@ pub struct Launch {
     pub rows: usize,
 }
 
+struct ShellStart {
+    shell: String,
+    args: Vec<String>,
+    env: HashMap<String, String>,
+    notice: Option<String>,
+}
+
+fn start_shell(
+    config: &PaneFlowConfig,
+    requested: Option<&str>,
+    integration_dir: Option<&Path>,
+) -> ShellStart {
+    let ResolvedShell {
+        program: shell,
+        args,
+        notice,
+    } = resolve_shell(config, requested);
+    let mut env = HashMap::new();
+    let args = if config.shell_integration.unwrap_or(true) {
+        startup_args(integration_dir, &shell, args, &mut env)
+    } else {
+        args
+    };
+    ShellStart {
+        shell,
+        args,
+        env,
+        notice,
+    }
+}
+
+pub fn reopened_as_shell(
+    config: &PaneFlowConfig,
+    requested: Option<&str>,
+    integration_dir: &Path,
+    ran: &SessionLaunch,
+) -> SessionLaunch {
+    let ShellStart {
+        shell, args, env, ..
+    } = start_shell(config, requested, Some(integration_dir));
+    let mut env: HashMap<_, _> = ran.env.clone().into_iter().chain(env).collect();
+    if is_wsl_shell(&shell) {
+        augment_wslenv(&mut env);
+    }
+    SessionLaunch {
+        shell,
+        args,
+        env: env.into_iter().collect(),
+        ..ran.clone()
+    }
+}
+
 pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String>) {
     resolve_with(spec, home, None)
 }
@@ -69,17 +122,23 @@ fn resolve_with(
         space_env,
         user_env,
     } = spec;
-    let ResolvedShell {
-        program: shell,
-        args,
+    let ShellStart {
+        shell,
+        args: extra_args,
+        env,
         notice: shell_notice,
     } = match direct {
-        Some((program, args)) => ResolvedShell {
-            program: program.to_owned(),
+        Some((program, args)) => ShellStart {
+            shell: program.to_owned(),
             args: args.to_vec(),
+            env: HashMap::new(),
             notice: None,
         },
-        None => resolve_shell(config, requested_shell),
+        None => start_shell(
+            config,
+            requested_shell,
+            home.shell_integration_dir.as_deref(),
+        ),
     };
     log::info!(
         target: "paneflow::terminal::backend",
@@ -88,17 +147,6 @@ fn resolve_with(
     );
     let global_env = config.terminal.as_ref().and_then(|t| t.env.clone());
     let merged_env = crate::space::layered_env([global_env, space_env.cloned(), user_env]);
-    let mut env = HashMap::new();
-    let extra_args = if direct.is_none() && config.shell_integration.unwrap_or(true) {
-        startup_args(
-            home.shell_integration_dir.as_deref(),
-            &shell,
-            args,
-            &mut env,
-        )
-    } else {
-        args
-    };
     let mut env = assemble_pty_env(
         env,
         workspace_id,

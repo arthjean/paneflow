@@ -9,7 +9,8 @@ pub mod space;
 
 pub use pty_env::PROTECTED_ENV_KEYS;
 pub use request::{
-    DEFAULT_SIZE, Launch, LaunchHome, LaunchSpec, create_request, resolve, resolve_program,
+    DEFAULT_SIZE, Launch, LaunchHome, LaunchSpec, create_request, reopened_as_shell, resolve,
+    resolve_program,
 };
 
 #[cfg(test)]

@@ -459,19 +459,18 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
     let second = bench.create_cmd();
     let record = bench.lose_with_record(&first, &bench.trusted_argv());
     bench.kill_host();
+    let own_shell = bench.home.join("cmd.exe");
+    std::fs::write(&own_shell, "not a program").unwrap();
     let layout = serde_json::json!({
         "version":3, "active_workspace":0,
         "workspaces":[{"title":"restore","cwd":bench.work,"tabs":[
-            {"layout":{"type":"pane","surfaces":[{"surface_type":"terminal","session":first}]}},
+            {"layout":{"type":"pane","surfaces":[
+                {"surface_type":"terminal","session":first,"shell":own_shell}]}},
             {"layout":{"type":"pane","surfaces":[{"surface_type":"terminal","session":second}]}}
         ]}]
     });
     save_layout(&bench.home, &layout);
     let path = manifest_path(&bench.home, &first);
-    let repaired = read_manifest(&path).unwrap();
-    let mut broken = repaired.clone();
-    broken.launch.shell = bench.work.join("missing-shell.exe").display().to_string();
-    write_manifest(&bench.home, &broken).unwrap();
     paneflow_host::cold_text::write(&bench.home, &first, "prior output").unwrap();
     let mut restore = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
     restore
@@ -503,7 +502,7 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
         Some("prior output")
     );
     assert!(!bench.work.join("argv.pid").exists());
-    write_manifest(&bench.home, &repaired).unwrap();
+    std::fs::copy(std::env::var("ComSpec").unwrap(), &own_shell).unwrap();
     bench.host = Some(restore.spawn().unwrap());
     for session in [&first, &second] {
         bench.summary_until(session, "the repaired pane going live", |summary| {

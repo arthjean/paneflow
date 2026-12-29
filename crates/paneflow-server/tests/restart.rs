@@ -138,6 +138,26 @@ fn configured(config: &Value) -> tempfile::TempDir {
     home
 }
 
+fn sets(home: &Path, settings: &Value) {
+    let path = home.join("paneflow.json");
+    let mut all: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    all.as_object_mut()
+        .unwrap()
+        .extend(settings.as_object().unwrap().clone());
+    std::fs::write(path, all.to_string()).unwrap();
+}
+
+fn shell_that_cannot_start(folder: &Path) -> PathBuf {
+    let shell = folder.join(if cfg!(windows) { "own.exe" } else { "own" });
+    std::fs::write(&shell, "#!/no/such/interpreter\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    shell
+}
+
 fn workspace(link: &Link, cwd: &Path) -> (u64, u64) {
     call(link, "workspace.create", json!({"name": "w", "cwd": cwd}));
     let made = state(link)["workspaces"][0].take();
@@ -294,11 +314,8 @@ fn a_terminal_between_two_tries_reads_as_starting_until_it_is_given_up() {
     server.live(&session);
     link.close();
     server.stop();
-    let id = serde_json::from_value(json!(session)).unwrap();
-    let manifest = manifest_path(home.path(), &id);
-    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    record["launch"]["shell"] = json!(home.path().join("no-such-shell"));
-    std::fs::write(&manifest, record.to_string()).unwrap();
+    let broken = shell_that_cannot_start(home.path());
+    sets(home.path(), &json!({"default_shell": broken}));
 
     let server = Server::start(home.path(), &["--restore"], &[]);
     let link = server.link();
@@ -331,11 +348,8 @@ fn a_terminal_stopped_between_two_tries_is_not_tried_again() {
     server.live(&session);
     link.close();
     server.stop();
-    let id = serde_json::from_value(json!(session)).unwrap();
-    let manifest = manifest_path(home.path(), &id);
-    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    record["launch"]["shell"] = json!(home.path().join("no-such-shell"));
-    std::fs::write(&manifest, record.to_string()).unwrap();
+    let broken = shell_that_cannot_start(home.path());
+    sets(home.path(), &json!({"default_shell": broken}));
 
     let server = Server::start(home.path(), &["--restore"], &[]);
     let link = server.link();
@@ -374,29 +388,30 @@ fn a_terminal_stopped_between_two_tries_is_not_tried_again() {
 fn a_terminal_that_cannot_start_is_tried_twice_then_waits_for_the_user() {
     let home = configured(&json!({}));
     let tools = tempfile::tempdir().unwrap();
-    let own_shell = tools
-        .path()
-        .join(if cfg!(windows) { "own.exe" } else { "own" });
+    let own_shell = shell_that_cannot_start(tools.path());
     let real = if cfg!(windows) {
         PathBuf::from(std::env::var("ComSpec").unwrap())
     } else {
         PathBuf::from("/bin/sh")
     };
+    std::fs::copy(&real, &own_shell).unwrap();
     let server = Server::start(home.path(), &[], &[]);
     let link = server.link();
     let (_, first) = workspace(&link, home.path());
     let first_session = session(&link, first);
-    let (broken, broken_session) = split(&link, first, json!({}));
+    let made = call(
+        &link,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": first, "direction": "vertical",
+            "options": {"shell": own_shell}}),
+    );
+    let broken = made["surface_id"].as_u64().unwrap();
+    let broken_session = session(&link, broken);
     server.live(&broken_session);
     link.close();
     server.stop();
-    let manifest = manifest_path(
-        home.path(),
-        &serde_json::from_value(json!(broken_session)).unwrap(),
-    );
-    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    record["launch"]["shell"] = json!(own_shell);
-    std::fs::write(&manifest, record.to_string()).unwrap();
+    std::fs::remove_file(&own_shell).unwrap();
+    shell_that_cannot_start(tools.path());
 
     let server = Server::start(home.path(), &["--restore"], &[]);
     let link = server.link();
@@ -848,12 +863,8 @@ fn a_conversation_whose_terminal_ends_before_the_typing_opens_at_the_next_start(
         &[("com.anthropic.claude-code", CLAUDE_ID, "claude")],
     );
     let session = &older.sessions[0];
-    let id = serde_json::from_value(json!(session)).unwrap();
-    let manifest = manifest_path(older.home.path(), &id);
-    let sound = std::fs::read(&manifest).unwrap();
-    let mut short: Value = serde_json::from_slice(&sound).unwrap();
-    short["launch"]["shell"] = json!(older.agents.shell_that_ends());
-    std::fs::write(&manifest, short.to_string()).unwrap();
+    let ends = older.agents.shell_that_ends();
+    sets(older.home.path(), &json!({"default_shell": ends}));
     let server = older.start();
     until("the terminal ends", || {
         (!server.row(session).live).then_some(())
@@ -868,7 +879,7 @@ fn a_conversation_whose_terminal_ends_before_the_typing_opens_at_the_next_start(
     server.stop();
     assert_eq!(waiting_conversations(older.home.path()), 1);
 
-    std::fs::write(&manifest, &sound).unwrap();
+    sets(older.home.path(), &json!({"default_shell": shell()}));
     let server = older.start();
     assert_eq!(older.settles_at(&server, 1).len(), 1);
     server.stop();
@@ -1421,5 +1432,300 @@ fn a_server_killed_on_a_slow_disk_leaves_every_terminal_it_accepted_to_the_next(
     );
     server.live(&opened);
     link.close();
+    server.stop();
+}
+
+struct Recorder {
+    folder: tempfile::TempDir,
+}
+
+impl Recorder {
+    fn new() -> Self {
+        let recorder = Self {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        let script = if cfg!(windows) {
+            "@echo off\r\n>>\"%~dp0runs\" echo ran %*\r\nset /p held=\r\n"
+        } else {
+            "#!/bin/sh\n{ printf 'ran'; for arg; do printf ' \"%s\"' \"$arg\"; done; echo; } >> \"$(dirname \"$0\")/runs\"\nread -r held\n"
+        };
+        std::fs::write(recorder.program(), script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(recorder.program(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        recorder
+    }
+
+    fn program(&self) -> PathBuf {
+        self.folder.path().join(if cfg!(windows) {
+            "recorder.cmd"
+        } else {
+            "recorder"
+        })
+    }
+
+    fn runs(&self) -> Vec<String> {
+        std::fs::read_to_string(self.folder.path().join("runs"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .collect()
+    }
+
+    fn until_runs(&self, count: usize) -> Vec<String> {
+        until("the program ran", || {
+            Some(self.runs()).filter(|runs| runs.len() >= count)
+        })
+    }
+}
+
+const RECORDED_ARGUMENTS: [&str; 4] = ["two words", "", "it's", "--flag=a b"];
+
+fn whole_run() -> String {
+    let quoted = RECORDED_ARGUMENTS.map(|argument| {
+        if cfg!(windows) && argument == "it's" {
+            argument.to_string()
+        } else {
+            format!("\"{argument}\"")
+        }
+    });
+    format!("ran {}", quoted.join(" "))
+}
+
+fn pane_that_runs(link: &Link, beside: u64, recorder: &Recorder) -> (u64, String) {
+    let command: Vec<String> = std::iter::once(recorder.program().display().to_string())
+        .chain(RECORDED_ARGUMENTS.map(str::to_string))
+        .collect();
+    let made = call(
+        link,
+        "surface.create",
+        json!({
+            "variant": "terminal.shell",
+            "surface_id": beside,
+            "direction": "vertical",
+            "options": {"shell": "none", "command": command, "exit": {"on_completion": false}},
+        }),
+    );
+    let surface = made["surface_id"].as_u64().unwrap();
+    (surface, session(link, surface))
+}
+
+fn the_pane_is_a_shell_and_the_command_ran_once(
+    server: &Server,
+    session: &str,
+    recorder: &Recorder,
+) {
+    let row = until("the pane starts again", || {
+        Some(server.row(session)).filter(|row| row.live && row.manifest.generation.get() > 1)
+    });
+    let typed = format!(
+        "echo typed>>\"{}\"\r",
+        recorder.folder.path().join("runs").display()
+    );
+    server
+        .host()
+        .input(
+            &row.manifest.session,
+            row.manifest.generation,
+            typed.as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(recorder.until_runs(2), [whole_run(), "typed".to_string()]);
+    let opened = Path::new(&row.manifest.launch.shell).file_name();
+    assert_eq!(opened, Path::new(shell()).file_name());
+}
+
+fn stopped_with_a_command(recorder: &Recorder) -> (tempfile::TempDir, String) {
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let (_, ran) = pane_that_runs(&link, first, recorder);
+    assert_eq!(recorder.until_runs(1), [whole_run()]);
+    server.live(&ran);
+    link.close();
+    server.stop();
+    (home, ran)
+}
+
+#[test]
+fn a_server_restart_opens_a_shell_where_a_command_ran_and_does_not_run_it_again() {
+    let recorder = Recorder::new();
+    let (home, ran) = stopped_with_a_command(&recorder);
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    the_pane_is_a_shell_and_the_command_ran_once(&server, &ran, &recorder);
+    server.stop();
+}
+
+#[test]
+fn a_command_saved_without_its_arguments_is_not_run() {
+    let recorder = Recorder::new();
+    let (home, ran) = stopped_with_a_command(&recorder);
+    let manifest = manifest_of(home.path(), &ran);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    record["launch"].as_object_mut().unwrap().remove("args");
+    record["launch"]["shell"] = json!(recorder.program());
+    std::fs::write(&manifest, record.to_string()).unwrap();
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    the_pane_is_a_shell_and_the_command_ran_once(&server, &ran, &recorder);
+    server.stop();
+}
+
+#[test]
+fn a_restarted_pane_opens_a_shell_where_a_command_ran() {
+    let recorder = Recorder::new();
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let (_, ran) = pane_that_runs(&link, first, &recorder);
+    recorder.until_runs(1);
+    server.live(&ran);
+    call(&link, "session.stop", json!({"session": ran}));
+    call(&link, "session.restart", json!({"session": ran}));
+    the_pane_is_a_shell_and_the_command_ran_once(&server, &ran, &recorder);
+    link.close();
+    server.stop();
+}
+
+#[test]
+fn a_configured_shell_keeps_its_arguments_after_a_server_restart() {
+    let recorder = Recorder::new();
+    let home = configured(&json!({"default_shell": command_line(&recorder)}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let shown = session(&link, first);
+    recorder.until_runs(1);
+    server.live(&shown);
+    link.close();
+    server.stop();
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    assert_eq!(recorder.until_runs(2), [whole_run(), whole_run()]);
+    server.stop();
+}
+
+fn command_line(recorder: &Recorder) -> String {
+    format!(
+        "\"{}\" \"two words\" \"\" \"it's\" \"--flag=a b\"",
+        recorder.program().display()
+    )
+}
+
+#[test]
+fn a_pane_of_the_default_shell_follows_the_setting_and_a_named_one_keeps_its_own() {
+    let (after, named) = (Recorder::new(), Recorder::new());
+    let before = if cfg!(windows) {
+        "cmd.exe /D /K x"
+    } else {
+        "/bin/sh -s x"
+    };
+    let home = configured(&json!({
+        "default_shell": before,
+        "shells": {"mine": {"name": "Mine", "command": command_line(&named)}},
+    }));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let made = call(
+        &link,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": first, "direction": "vertical",
+            "options": {"shell": "mine"}}),
+    );
+    let second = session(&link, made["surface_id"].as_u64().unwrap());
+    assert_eq!(named.until_runs(1), [whole_run()]);
+    server.live(&second);
+    let shown = server.live(&session(&link, first));
+    assert_eq!(shown.manifest.launch.args.last().unwrap(), "x");
+    link.close();
+    server.stop();
+    sets(home.path(), &json!({"default_shell": command_line(&after)}));
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    assert_eq!(named.until_runs(2), [whole_run(), whole_run()]);
+    assert_eq!(after.until_runs(1), [whole_run()]);
+    server.stop();
+}
+
+fn built(stem: &str) -> PathBuf {
+    let name = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+    let built = Path::new(env!("CARGO_BIN_EXE_paneflow-server")).with_file_name(name);
+    assert!(built.is_file(), "{} is missing", built.display());
+    built
+}
+
+#[test]
+fn an_agent_run_as_the_command_of_a_pane_is_resumed_in_the_shell_that_takes_its_place() {
+    const AGENT: &str = "agent-of-the-user";
+    let resumed = ["argv-dump", "two words"];
+    let (tools, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let agent = tools
+        .path()
+        .join(format!("{AGENT}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_paneflow-session-fixture"), &agent).unwrap();
+    let mut command = vec![AGENT];
+    command.extend(resumed);
+    let home = configured(&json!({
+        "default_shell": if cfg!(windows) { "cmd.exe" } else { "/bin/bash" },
+        "shell_integration": true,
+        "terminal": {"program_resume": {"accept_elevated": true,
+            "rules": {"again": {"command": command}}}},
+    }));
+    let helpers = home
+        .path()
+        .join("cache/bin")
+        .join(paneflow_host::helpers::HELPER_VERSION);
+    std::fs::create_dir_all(&helpers).unwrap();
+    for stem in ["paneflow-resume", "paneflow-ai-hook"] {
+        let helper = built(stem);
+        std::fs::copy(&helper, helpers.join(helper.file_name().unwrap())).unwrap();
+    }
+    let known = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(tools.path().to_path_buf()).chain(std::env::split_paths(&known)),
+    )
+    .unwrap();
+    let env = [("PATH", path.into_string().unwrap())];
+    let server = Server::start(home.path(), &[], &env);
+    let link = server.link();
+    let (_, first) = workspace(&link, work.path());
+    let report = format!("report:{}", command.join(","));
+    let made = call(
+        &link,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": first, "direction": "vertical",
+            "options": {"shell": "none", "cwd": work.path(),
+                "command": [agent, "resume-report", report, "await"]}}),
+    );
+    let ran = session(&link, made["surface_id"].as_u64().unwrap());
+    let reported = until("the agent reports", || {
+        Some(server.row(&ran)).filter(|row| !row.manifest.program_resume.records().is_empty())
+    });
+    assert!(reported.manifest.program_resume.records()[0].first_process);
+    link.close();
+    server.kill();
+    let server = Server::start(home.path(), &["--restore"], &env);
+    let deadline = Instant::now() + PATIENCE;
+    let dump = work.path().join("argv.dump");
+    while !dump.is_file() {
+        let row = server.row(&ran);
+        assert!(
+            Instant::now() < deadline && !(row.live && row.resume_attempt.is_none()),
+            "{row:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let received = String::from_utf8(std::fs::read(dump).unwrap()).unwrap();
+    let received: Vec<&str> = received.split_terminator('\0').skip(1).collect();
+    assert_eq!(received, resumed);
+    let opened = server.row(&ran).manifest.launch.shell;
+    let wanted = if cfg!(windows) { "cmd.exe" } else { "bash" };
+    assert_eq!(
+        Path::new(&opened).file_name(),
+        Some(std::ffi::OsStr::new(wanted))
+    );
     server.stop();
 }

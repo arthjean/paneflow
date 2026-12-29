@@ -597,6 +597,14 @@ impl WorkerLane for ControlLane {
         self.worker.upgrade()?.layout.drawing_of(session)
     }
 
+    fn shell_to_reopen(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+        ran: &paneflow_host::manifest::SessionLaunch,
+    ) -> Option<paneflow_host::manifest::SessionLaunch> {
+        self.worker.upgrade()?.layout.shell_to_reopen(session, ran)
+    }
+
     fn surface_types(&self) -> paneflow_api::methods::surface_type::SurfaceTypeList {
         self.worker
             .upgrade()

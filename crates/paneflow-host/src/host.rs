@@ -2689,6 +2689,19 @@ impl SessionHost {
         self.restart_staying_in(session, generation, resume, None, None, None)
     }
 
+    fn launch_to_restart(&self, session: &SessionId, ran: &SessionLaunch) -> SessionLaunch {
+        if ran.drawn || ran.host.is_some() {
+            return SessionLaunch {
+                args: Vec::new(),
+                ..ran.clone()
+            };
+        }
+        self.worker_lane
+            .get()
+            .and_then(|lane| lane.shell_to_reopen(session, ran))
+            .unwrap_or_else(|| crate::resume_launch::as_a_shell(ran, default_shell))
+    }
+
     fn restart_staying_in(
         &self,
         session: &SessionId,
@@ -2745,6 +2758,7 @@ impl SessionHost {
         } else {
             None
         };
+        let launch = self.launch_to_restart(session, &prior.launch);
         let cwd = resume::restart_cwd(&prior);
         let next = prior.generation.next();
         let operation = self.next_operation();
@@ -2770,13 +2784,11 @@ impl SessionHost {
                 session_dir.display()
             ))
         })?;
-        let kept_args =
-            crate::resume_launch::integration_args(&prior.launch.shell, &prior.launch.args);
         let planned = resume.map(|request| {
             let view = resume::ShellView {
-                shell: &prior.launch.shell,
-                args: &kept_args,
-                env: &prior.launch.env,
+                shell: &launch.shell,
+                args: &launch.args,
+                env: &launch.env,
             };
             self.plan_resume(&view, &prior, request, false)
                 .and_then(|plan| {
@@ -2838,7 +2850,9 @@ impl SessionHost {
             self.completed_records.notify_all();
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();
-            guard.launch.args.clone_from(&kept_args);
+            guard.launch.shell.clone_from(&launch.shell);
+            guard.launch.args.clone_from(&launch.args);
+            guard.launch.env.clone_from(&launch.env);
             let prior_attempt = record.resume_attempt.take();
             let mut refused_cwd = None;
             let resumed = match planned {
@@ -2931,7 +2945,7 @@ impl SessionHost {
                     .staying_in(guard.launch.sandbox_folder.clone().or(asked_from))
             });
             let mut env = env;
-            let mut args = kept_args.clone();
+            let mut args = launch.args.clone();
             if let Some((plan, files)) = &resumed {
                 crate::resume_launch::deliver(
                     plan.delivery,

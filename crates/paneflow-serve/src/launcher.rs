@@ -5,6 +5,7 @@ use std::sync::Arc;
 use paneflow_config::schema::{SessionId, SurfaceDefinition, WorkspaceId};
 use paneflow_host::drawn::DrawnProgram;
 use paneflow_host::host::CreatedSession;
+use paneflow_host::manifest::SessionLaunch;
 use paneflow_host::protocol::{ClientHello, ERR_SESSION_NOT_FOUND};
 use paneflow_host::{CellSize, CreateSession, HostClient, HostError, SessionAppearance};
 use paneflow_launch::cwd::{CONFINE_TIMEOUT, SpawnCwd};
@@ -303,6 +304,38 @@ pub fn prepare(
     Ok(Some(PreparedLaunch { request, notices }))
 }
 
+pub(crate) fn shell_to_reopen(
+    home: &Path,
+    definition: &SurfaceDefinition,
+    ran: &SessionLaunch,
+) -> Option<SessionLaunch> {
+    if !definition.is_terminal() || definition.host.is_some() {
+        return None;
+    }
+    let config =
+        paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(home));
+    let mut reopened = paneflow_launch::reopened_as_shell(
+        &config,
+        definition.shell.as_deref().filter(|shell| *shell != "none"),
+        &paneflow_launch::LaunchHome::shell_integration_dir_in(home),
+        ran,
+    );
+    let options = definition.options.as_ref();
+    if options.is_some_and(|options| is_enabled(options, "login"))
+        && let Err(error) = add_startup_flags(&reopened.shell, &mut reopened.args, true, false)
+    {
+        log::warn!(
+            "paneflow-serve: a terminal opens again without its login shell: {}",
+            error.message()
+        );
+    }
+    Some(reopened)
+}
+
+fn is_enabled(options: &serde_json::Map<String, serde_json::Value>, name: &str) -> bool {
+    options.get(name).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 fn shell_name(shell: &str) -> String {
     Path::new(shell)
         .file_stem()
@@ -344,51 +377,62 @@ fn run_in_shell(
     Ok(())
 }
 
-fn configure_terminal_launch(
-    launch: &mut paneflow_launch::Launch,
-    options: &serde_json::Map<String, serde_json::Value>,
+fn add_startup_flags(
+    shell: &str,
+    args: &mut Vec<String>,
+    login: bool,
+    interactive: bool,
 ) -> Result<(), LaunchError> {
-    let enabled = |name| options.get(name).and_then(serde_json::Value::as_bool) == Some(true);
-    if enabled("login") || enabled("interactive") {
-        let name = shell_name(&launch.shell);
+    if login || interactive {
+        let name = shell_name(shell);
         let posix_options = matches!(
             name.as_str(),
             "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh"
         );
         let flags_at = if name == "bash"
-            && launch
-                .extra_args
+            && args
                 .first()
                 .is_some_and(|arg| matches!(arg.as_str(), "--rcfile" | "--init-file"))
         {
-            2.min(launch.extra_args.len())
+            2.min(args.len())
         } else {
             0
         };
-        if enabled("login") {
+        if login {
             let flag = match name.as_str() {
                 _ if posix_options => "-l",
                 "pwsh" if cfg!(unix) => "-Login",
                 _ => {
                     return Err(LaunchError::Refused(format!(
-                        "{} does not support starting as a login shell",
-                        launch.shell
+                        "{shell} does not support starting as a login shell"
                     )));
                 }
             };
-            launch.extra_args.insert(flags_at, flag.into());
+            args.insert(flags_at, flag.into());
         }
-        if enabled("interactive") {
+        if interactive {
             if posix_options {
-                launch.extra_args.insert(flags_at, "-i".into());
+                args.insert(flags_at, "-i".into());
             } else if !matches!(name.as_str(), "pwsh" | "powershell") {
                 return Err(LaunchError::Refused(format!(
-                    "{} does not support interactive shell startup for a command",
-                    launch.shell
+                    "{shell} does not support interactive shell startup for a command"
                 )));
             }
         }
     }
+    Ok(())
+}
+
+fn configure_terminal_launch(
+    launch: &mut paneflow_launch::Launch,
+    options: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), LaunchError> {
+    add_startup_flags(
+        &launch.shell,
+        &mut launch.extra_args,
+        is_enabled(options, "login"),
+        is_enabled(options, "interactive"),
+    )?;
     if let Some(prefix) = options
         .get("path_prepend")
         .and_then(serde_json::Value::as_array)
@@ -426,4 +470,76 @@ fn configure_terminal_launch(
             .insert("PATH".into(), joined.to_string_lossy().into_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests assert the paths they set up")]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn installed(folder: &Path, name: &str) -> String {
+        let program = folder.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        });
+        std::fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        program.display().to_string()
+    }
+
+    fn reopened(home: &Path, definition: serde_json::Value, ran: (&str, &[&str])) -> SessionLaunch {
+        let ran = json!({
+            "shell": ran.0, "args": ran.1, "env": {"KEPT": "1"}, "cols": 90, "rows": 30,
+        });
+        shell_to_reopen(
+            home,
+            &serde_json::from_value(definition).unwrap(),
+            &serde_json::from_value(ran).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_command_run_through_a_shell_reopens_that_shell_without_the_command() {
+        let home = tempfile::tempdir().unwrap();
+        let bash = installed(home.path(), "bash");
+        let command = json!(["rm", "-r", "a b"]);
+        let through = reopened(
+            home.path(),
+            json!({"shell": bash, "options": {"argv": command, "login": true, "interactive": true}}),
+            (&bash, &["-c", "exec \"$@\"", "paneflow", "rm", "-r", "a b"]),
+        );
+        assert_eq!(through.shell, bash);
+        let [rcfile, _, login] = through.args.as_slice() else {
+            panic!("{:?}", through.args);
+        };
+        assert_eq!((rcfile.as_str(), login.as_str()), ("--rcfile", "-l"));
+        assert_eq!((through.cols, through.rows), (90, 30));
+        assert_eq!(through.env["KEPT"], "1");
+    }
+
+    #[test]
+    fn a_command_run_without_a_shell_reopens_the_default_shell_with_its_integration() {
+        let home = tempfile::tempdir().unwrap();
+        let zsh = installed(home.path(), "zsh");
+        std::fs::write(
+            paneflow_home::config_path_in(home.path()),
+            json!({"default_shell": zsh}).to_string(),
+        )
+        .unwrap();
+        for ran in [("ping", &["-n", "5"][..]), ("ping", &[])] {
+            let definition = json!({"shell": "none", "options": {"argv": ["ping", "-n", "5"]}});
+            let opened = reopened(home.path(), definition, ran);
+            assert_eq!(opened.shell, zsh);
+            assert_eq!(opened.args, [""; 0]);
+            assert!(opened.env.contains_key("ZDOTDIR"));
+        }
+    }
 }
