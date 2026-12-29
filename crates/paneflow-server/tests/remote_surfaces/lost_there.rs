@@ -55,6 +55,10 @@ impl Local {
         let near = Machine::start(&[]);
         let offline = Arc::new(AtomicBool::new(false));
         let (address, _, open) = relayed_while(far_address.to_owned(), None, Arc::clone(&offline));
+        Self::through(&address, near, offline, open)
+    }
+
+    fn through(address: &str, near: Machine, offline: Arc<AtomicBool>, open: Cut) -> Self {
         let mut client = Client::of(&near);
         let host = client.save_host("lab", &format!("ws://{address}"));
         let (workspace, _) = client.open_workspace(near.home.path());
@@ -393,6 +397,114 @@ fn a_cut_while_a_shell_is_created_again_leaves_one_shell_there() {
     wait_for("nothing of the pane to be left there", || {
         (extra(&far).is_empty() && far_workspaces(&far) == 2).then_some(())
     });
+}
+
+fn cut_at_a_message(address: String) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let (named, left) = (shown.clone(), Arc::new(AtomicUsize::new(0)));
+    let counted = Arc::clone(&left);
+    std::thread::spawn(move || {
+        for mut near in listener.incoming().flatten() {
+            let mut far = TcpStream::connect(&address).unwrap();
+            let (back, to_near) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+            std::thread::spawn(move || copy(back, to_near, None));
+            let (named, address, left) = (named.clone(), address.clone(), Arc::clone(&counted));
+            std::thread::spawn(move || {
+                name_the_far_address(&mut near, &mut far, (&named, &address));
+                let mut buffer = [0_u8; 16 * 1024];
+                while let Ok(read @ 1..) = near.read(&mut buffer) {
+                    let one_less = |left: usize| left.checked_sub(1);
+                    let is_cut = left.try_update(Ordering::AcqRel, Ordering::Acquire, one_less);
+                    if is_cut == Ok(1) || far.write_all(&buffer[..read]).is_err() {
+                        break;
+                    }
+                }
+                let _ = near.shutdown(Shutdown::Both);
+                let _ = far.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (shown, left)
+}
+
+fn refusal_of(one: &mut Local, variant: &str) -> String {
+    let asked = json!({"variant": variant, "host": one.host});
+    let answer = one.client.try_call("surface.create", asked);
+    let error = &answer["error"];
+    assert_eq!(error["data"]["reason"], "host_unreachable", "{answer}");
+    error["message"].as_str().unwrap().to_owned()
+}
+
+fn wait_until(one: &mut Local, shell: &Value, reason: Option<&str>) {
+    wait_for("the pane to know how its link is", || {
+        let asked = json!({"surface_id": shell["surface_id"]});
+        let shown = one.client.call("surface.describe", asked);
+        (shown["surface"]["availability"]["reason"].as_str() == reason).then_some(())
+    });
+}
+
+fn create_once_the_link_is_back(one: &mut Local, variant: &str) -> Value {
+    wait_for("the link to be back", || {
+        let asked = json!({"variant": variant, "host": one.host});
+        let answer = one.client.try_call("surface.create", asked);
+        if answer["error"]["message"] == LINK_IS_DOWN {
+            return None;
+        }
+        assert!(answer.get("error").is_none(), "{answer}");
+        Some(answer["payload"].clone())
+    })
+}
+
+const LINK_IS_DOWN: &str = "the connection to the host is down";
+
+#[test]
+fn a_creation_cut_in_flight_is_refused_at_once_and_leaves_nothing_there() {
+    let far = start_counter_server();
+    let (address, left) = cut_at_a_message(far.address());
+    let near = Machine::start(&[]);
+    let mut one = Local::through(&address, near, Arc::default(), Cut::default());
+    let counter = one.create("opaque.counter");
+    let there = running_there(&far);
+    for variant in ["opaque.counter", "terminal.shell"] {
+        for message in 1..=3 {
+            left.store(message, Ordering::Release);
+            let refusal = refusal_of(&mut one, variant);
+            assert_eq!(refusal, LINK_IS_DOWN, "{variant} cut at {message}");
+            assert_eq!(left.load(Ordering::Acquire), 0, "nothing was cut");
+            let created = create_once_the_link_is_back(&mut one, variant);
+            let now = running_there(&far);
+            assert_eq!(now.len(), 2, "{variant} cut at {message}: {now:?}");
+            one.close(&created);
+            wait_for("the new one to close there", || {
+                (running_there(&far) == there).then_some(())
+            });
+        }
+    }
+    assert_eq!(one.increment(&counter)["payload"], 1);
+}
+
+#[test]
+fn a_creation_on_a_lost_link_is_refused_while_a_pane_waits_for_it_and_dials_otherwise() {
+    let far = start_counter_server();
+    let mut one = Local::beside(&far.address());
+    one.offline.store(true, Ordering::Release);
+    assert_ne!(refusal_of(&mut one, "terminal.shell"), LINK_IS_DOWN);
+    one.connect_again();
+    let created = one.create("terminal.shell");
+    one.cut();
+    wait_until(&mut one, &created, Some("remote_connection_lost"));
+    assert_eq!(refusal_of(&mut one, "opaque.counter"), LINK_IS_DOWN);
+
+    one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    wait_until(&mut one, &created, Some("restore_failed"));
+    assert_eq!(refusal_of(&mut one, "opaque.counter"), LINK_IS_DOWN);
+
+    one.close(&created);
+    assert_ne!(refusal_of(&mut one, "opaque.counter"), LINK_IS_DOWN);
+    one.connect_again();
+    let counter = one.create("opaque.counter");
+    assert_eq!(one.increment(&counter)["payload"], 1);
 }
 
 #[test]
@@ -778,8 +890,11 @@ fn leaves_what_runs_there(back: Return) {
     wait_for("only the new ones to close there", || {
         (running_there(&far) == there && one.records("remote-surfaces") == 0).then_some(())
     });
+    let shell = one.create("terminal.shell");
     one.cut();
+    wait_until(&mut one, &shell, Some("remote_connection_lost"));
     one.connect_again();
+    wait_until(&mut one, &shell, None);
     one.create("opaque.counter");
     let left: Vec<_> = running_there(&far);
     assert!(

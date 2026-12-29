@@ -314,6 +314,14 @@ struct Request<'a> {
     key: Option<String>,
     required: u32,
     forwarded_for: Option<&'a str>,
+    waits_for_a_connection: bool,
+}
+
+#[derive(Clone, Copy)]
+enum SendBy {
+    Deadline,
+    Instant(Instant),
+    NextCut,
 }
 
 impl Request<'_> {
@@ -1106,7 +1114,8 @@ impl Link {
                 }
             }
             let now = Instant::now();
-            if now >= deadline {
+            let is_too_late = state.connection.is_none() && !request.waits_for_a_connection;
+            if now >= deadline || is_too_late {
                 break Err(match &state.connection {
                     Some(connection) => LinkError::transport(
                         TIMED_OUT,
@@ -1139,13 +1148,32 @@ impl Link {
         payload: Value,
         timeout: Duration,
     ) -> Result<Value, LinkError> {
+        self.call_until(SendBy::Deadline, method, payload, timeout)
+    }
+
+    fn call_until(
+        &self,
+        send_by: SendBy,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
         let required = self.required_revision(method, &payload);
-        self.send_request(method, payload, timeout, None, required, None)
+        self.send_request(method, payload, timeout, send_by, required, None)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
                     self.emit(LinkEvent::RevisionTooLow { required });
                 }
             })
+    }
+
+    pub fn call_while_connected(
+        &self,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        self.call_until(SendBy::NextCut, method, payload, timeout)
     }
 
     pub fn call_once_placed(
@@ -1169,7 +1197,14 @@ impl Link {
         let required = self
             .required_revision(method, &payload)
             .max(REMOTE_SURFACES_REVISION);
-        self.send_request(method, payload, timeout, None, required, Some(client))
+        self.send_request(
+            method,
+            payload,
+            timeout,
+            SendBy::Deadline,
+            required,
+            Some(client),
+        )
     }
 
     pub fn call_sent_by(
@@ -1179,13 +1214,7 @@ impl Link {
         send_by: Instant,
         timeout: Duration,
     ) -> Result<Value, LinkError> {
-        let required = self.required_revision(method, &payload);
-        self.send_request(method, payload, timeout, Some(send_by), required, None)
-            .inspect_err(|error| {
-                if error.code == "revision_too_low" {
-                    self.emit(LinkEvent::RevisionTooLow { required });
-                }
-            })
+        self.call_until(SendBy::Instant(send_by), method, payload, timeout)
     }
 
     pub fn call_if_supported(
@@ -1205,6 +1234,7 @@ impl Link {
         timeout: Duration,
     ) -> Result<Option<Value>, LinkError> {
         let required = self.required_revision(method, &payload);
+        let send_by = send_by.map_or(SendBy::Deadline, SendBy::Instant);
         match self.send_request(method, payload, timeout, send_by, required, None) {
             Err(error)
                 if matches!(error.code.as_str(), "revision_too_low" | "method_not_found") =>
@@ -1232,20 +1262,26 @@ impl Link {
         method: &str,
         payload: Value,
         timeout: Duration,
-        send_by: Option<Instant>,
+        send_by: SendBy,
         required: u32,
         forwarded_for: Option<&str>,
     ) -> Reply {
         let deadline = Instant::now() + timeout;
-        let send_by = send_by.map_or(deadline, |send_by| send_by.min(deadline));
+        let survives_a_cut = !matches!(send_by, SendBy::NextCut);
+        let send_by = match send_by {
+            SendBy::Instant(send_by) => send_by.min(deadline),
+            SendBy::Deadline | SendBy::NextCut => deadline,
+        };
         let resend_by = send_by.min(deadline - RESEND_ANSWER_MARGIN.min(timeout / 2));
         let mut request = Request {
             method,
             encoded: payload.to_string(),
-            key: retry::creates(method, &payload).then(|| uuid::Uuid::new_v4().to_string()),
+            key: (survives_a_cut && retry::creates(method, &payload))
+                .then(|| uuid::Uuid::new_v4().to_string()),
             payload,
             required,
             forwarded_for,
+            waits_for_a_connection: survives_a_cut,
         };
         resend_while_refused(
             send_by,
@@ -1878,6 +1914,7 @@ mod tests {
             key: None,
             required: 0,
             forwarded_for: None,
+            waits_for_a_connection: true,
         };
         let first = {
             let link = link.clone();

@@ -76,6 +76,12 @@ fn may_answer_later(error: &LinkError) -> bool {
         )
 }
 
+#[derive(Clone, Copy)]
+enum Sending {
+    Once,
+    Within(Duration),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FarError {
     pub code: i64,
@@ -102,6 +108,10 @@ impl FarError {
 
     fn unreachable(message: impl Into<String>) -> Self {
         Self::new(ERR_HOST_UNREACHABLE, message)
+    }
+
+    fn down() -> Self {
+        Self::unreachable("the connection to the host is down")
     }
 
     fn names_a_replaced_program(&self) -> bool {
@@ -409,6 +419,24 @@ impl Machines {
             .is_some_and(|machine| machine.is_connected())
     }
 
+    fn reach_now(
+        &self,
+        record: &Host,
+        home: &std::path::Path,
+        panes_wait_for_it: bool,
+    ) -> Result<Arc<Machine>, FarError> {
+        let slot = lock(&self.known).get(&record.id).cloned();
+        let machine = slot
+            .and_then(|slot| slot.try_lock().ok().and_then(|held| held.machine.upgrade()))
+            .filter(|machine| !machine.link.is_closed());
+        match machine {
+            Some(machine) if machine.is_connected() => Ok(machine),
+            Some(_) => Err(FarError::down()),
+            None if panes_wait_for_it => Err(FarError::down()),
+            None => self.reach(record, home),
+        }
+    }
+
     fn reach(&self, record: &Host, home: &std::path::Path) -> Result<Arc<Machine>, FarError> {
         let asked_at = Instant::now();
         let slot = Arc::clone(lock(&self.known).entry(record.id.clone()).or_default());
@@ -594,6 +622,27 @@ impl Machine {
             .map_err(|error| FarError::answered(&self.label, error))
     }
 
+    fn send(&self, sending: Sending, method: &str, payload: Value) -> Result<Value, LinkError> {
+        match sending {
+            Sending::Within(patience) => self.link.call(method, payload, patience),
+            Sending::Once => self
+                .link
+                .call_while_connected(method, payload, CALL_TIMEOUT),
+        }
+    }
+
+    fn ask(&self, sending: Sending, method: &str, payload: Value) -> Result<Value, FarError> {
+        self.send(sending, method, payload)
+            .map_err(|error| self.refused(sending, error))
+    }
+
+    fn refused(&self, sending: Sending, error: LinkError) -> FarError {
+        match sending {
+            Sending::Once if error.is_disconnection() => FarError::down(),
+            _ => FarError::answered(&self.label, error),
+        }
+    }
+
     fn surface_request(
         &self,
         surface_id: u64,
@@ -675,7 +724,7 @@ impl Machine {
                 Err(missing())
             };
         }
-        let types = self.call("surface_type.list", json!({}))?;
+        let types = self.ask(Sending::Once, "surface_type.list", json!({}))?;
         let known = types["types"]
             .as_array()
             .into_iter()
@@ -699,16 +748,17 @@ impl Machine {
     }
 
     fn create(&self, asked: &FarRequest) -> Result<Placement, FarError> {
-        self.create_in(&mut lock(&self.workspace), asked)
+        self.create_in(&mut lock(&self.workspace), asked, Sending::Once)
     }
 
     fn create_in(
         &self,
         held: &mut Option<OwnWorkspace>,
         asked: &FarRequest,
+        sending: Sending,
     ) -> Result<Placement, FarError> {
         if self.revision >= DETACHED_SURFACES_REVISION {
-            return self.create_surface(held, asked);
+            return self.create_surface(held, asked, sending);
         }
         let mut params = Map::new();
         for (name, value) in &asked.options {
@@ -728,7 +778,7 @@ impl Machine {
         if let Some(label) = &asked.label {
             params.insert("title".into(), json!(label));
         }
-        let created = self.call("session.create", Value::Object(params))?;
+        let created = self.ask(sending, "session.create", Value::Object(params))?;
         let session = created["session"]
             .as_str()
             .or_else(|| created["manifest"]["session"].as_str())
@@ -744,11 +794,20 @@ impl Machine {
         &self,
         held: &mut Option<OwnWorkspace>,
         asked: &FarRequest,
+        sending: Sending,
     ) -> Result<Placement, FarError> {
-        let into = match &*held {
-            Some(known) if self.still_has(known)? => known.clone(),
-            _ => held.insert(self.open_workspace()?).clone(),
+        let is_there = match &*held {
+            Some(known) => self
+                .shows_workspace(known, sending)
+                .map_err(|error| self.refused(sending, error))?,
+            None => false,
         };
+        if !is_there {
+            self.open_workspace(held, sending)?;
+        }
+        let into = held
+            .clone()
+            .ok_or_else(|| self.unexpected("layout.apply"))?;
         let mut params = json!({
             "variant": asked.variant,
             "options": asked.options,
@@ -758,11 +817,13 @@ impl Machine {
         if let Some(label) = &asked.label {
             params["label"] = json!(label);
         }
-        let created = self.call("surface.create", params).inspect_err(|error| {
-            if error.code == ERR_HOST_UNREACHABLE {
-                self.unsettle();
-            }
-        })?;
+        let created = self
+            .ask(sending, "surface.create", params)
+            .inspect_err(|error| {
+                if error.code == ERR_HOST_UNREACHABLE {
+                    self.unsettle();
+                }
+            })?;
         let surface = created["surface_id"].as_u64();
         {
             let mut openings = lock(&self.openings);
@@ -792,7 +853,11 @@ impl Machine {
         ))
     }
 
-    fn open_workspace(&self) -> Result<OwnWorkspace, FarError> {
+    fn open_workspace(
+        &self,
+        held: &mut Option<OwnWorkspace>,
+        sending: Sending,
+    ) -> Result<(), FarError> {
         let identity = WorkspaceId::new();
         let op = json!({"op": "create_workspace", "select": false, "workspace": {
             "id": NEW_WORKSPACE,
@@ -804,21 +869,22 @@ impl Machine {
             "active_tab": 0,
             "tabs": [{"id": NEW_WORKSPACE + 1}],
         }});
-        let applied = self.call("layout.apply", json!({"ops": [op]}))?;
+        let applied = self.ask(sending, "layout.apply", json!({"ops": [op]}))?;
         let id = applied["ids"][NEW_WORKSPACE.to_string()]
             .as_u64()
             .ok_or_else(|| self.unexpected("layout.apply"))?;
-        self.call("workspace.attach", json!({"workspace_id": id}))?;
-        Ok(OwnWorkspace {
+        *held = Some(OwnWorkspace {
             id,
             identity: Some(identity),
-        })
+        });
+        self.ask(sending, "workspace.attach", json!({"workspace_id": id}))?;
+        Ok(())
     }
 
     fn close_workspace(&self, held: &mut Option<OwnWorkspace>) {
         if let Some(own) = held.take() {
             let id = own.id;
-            match self.shows_workspace(&own, CLOSE_TIMEOUT) {
+            match self.shows_workspace(&own, Sending::Within(CLOSE_TIMEOUT)) {
                 Ok(true) => {}
                 Ok(false) => return,
                 Err(error) => {
@@ -942,7 +1008,7 @@ impl Machine {
         let params = json!({"surface_id": surface});
         loop {
             let closed = self
-                .shows_workspace(workspace, CLOSE_TIMEOUT)
+                .shows_workspace(workspace, Sending::Within(CLOSE_TIMEOUT))
                 .and_then(|ours| {
                     if ours {
                         self.link
@@ -1003,7 +1069,8 @@ impl Machine {
             }
             if let Some(surface) = remote.surface {
                 if !knows_the_session {
-                    match self.shows_session(surface, &remote.session, CLOSE_TIMEOUT) {
+                    let sending = Sending::Within(CLOSE_TIMEOUT);
+                    match self.shows_session(surface, &remote.session, sending) {
                         Ok(true) => {}
                         Ok(false) => break true,
                         Err(error) if should_retry(&error) => continue,
@@ -1198,8 +1265,9 @@ impl Far {
         record: &Host,
         home: &std::path::Path,
         asked: &FarRequest,
+        panes_wait_for_it: bool,
     ) -> Result<FarOpening, FarError> {
-        let machine = machines.reach(record, home)?;
+        let machine = machines.reach_now(record, home, panes_wait_for_it)?;
         let variant = machine.variant(asked.variant.trim())?;
         if variant.as_ref().is_some_and(|variant| {
             machine.revision < DETACHED_SURFACES_REVISION
@@ -1235,7 +1303,13 @@ impl Far {
             }
         });
         drop(opening);
-        made.inspect_err(|_| machine.close_if_unused())
+        made.inspect_err(|_| {
+            if machine.is_connected() {
+                machine.close_if_unused();
+            } else {
+                machine.unsettle();
+            }
+        })
     }
 
     fn attach(

@@ -1957,9 +1957,17 @@ impl SessionHost {
         asked: &crate::far::FarRequest,
         session: SessionId,
         workspace: Option<WorkspaceId>,
+        panes_wait_for_it: bool,
     ) -> Result<crate::far::FarSession, crate::far::FarError> {
         let record = self.known_server(host)?;
-        let opened = match crate::far::Far::open(&self.machines, &record, self.home(), asked)? {
+        let opening = crate::far::Far::open(
+            &self.machines,
+            &record,
+            self.home(),
+            asked,
+            panes_wait_for_it,
+        )?;
+        let opened = match opening {
             crate::far::FarOpening::Terminal(terminal) => terminal,
             crate::far::FarOpening::Block(block, variant) => {
                 return Ok(crate::far::FarSession {

@@ -62,6 +62,10 @@ impl Availability {
         self.state == AvailabilityState::Starting
     }
 
+    pub fn comes_back(&self) -> bool {
+        self.is_starting() || self.retry_at.is_some()
+    }
+
     pub fn explanation(&self) -> &str {
         self.message.as_deref().unwrap_or(&self.reason)
     }

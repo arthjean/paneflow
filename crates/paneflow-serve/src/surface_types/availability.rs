@@ -204,6 +204,23 @@ impl Surfaces {
         true
     }
 
+    pub(super) fn waits_for_blocks_of(&self, server: &str) -> bool {
+        let waiting: Vec<u64> = self
+            .remote_outages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, outage)| outage.comes_back())
+            .map(|(surface, _)| *surface)
+            .collect();
+        let blocks = self.remote_blocks();
+        waiting.iter().any(|surface| {
+            blocks
+                .get(surface)
+                .is_some_and(|held| held.block.is_none() && held.host == server)
+        })
+    }
+
     pub(crate) fn ready(&self, surface: u64, type_name: &str) -> Result<Running, ServeError> {
         let patience = self
             .get(type_name)

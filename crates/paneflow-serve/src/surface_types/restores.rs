@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -95,6 +95,20 @@ impl Surfaces {
 }
 
 impl Worker {
+    pub(super) fn panes_wait_for(&self, server: &str) -> bool {
+        let waiting: HashSet<u64> = self
+            .surfaces
+            .unfinished_restores()
+            .iter()
+            .filter(|(_, unfinished)| unfinished.availability.comes_back())
+            .map(|(surface, _)| *surface)
+            .collect();
+        self.surfaces.waits_for_blocks_of(server)
+            || self.layout.terminals().iter().any(|(surface, session)| {
+                waiting.contains(surface) && self.core.host().awaits_restore_on(server, session)
+            })
+    }
+
     pub fn restore_sessions(
         self: &Arc<Self>,
         restored: Restored,

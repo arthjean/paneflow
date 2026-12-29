@@ -268,10 +268,11 @@ fn create_there(
         order.release();
     }
     paneflow_wire::step_aside();
+    let panes_wait_for_it = worker.panes_wait_for(host);
     let started = worker
         .core
         .host()
-        .create_far(host, &asked, session.clone(), workspace)
+        .create_far(host, &asked, session.clone(), workspace, panes_wait_for_it)
         .map_err(|error| {
             worker.layout.give_up_place(&session);
             remote_error(error)

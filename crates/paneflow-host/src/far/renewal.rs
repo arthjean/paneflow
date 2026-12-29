@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     CALL_TIMEOUT, ERR_HOST_UNREACHABLE, Far, FarBlock, FarError, FarRequest, Machine, Opening,
-    Placement, Remote, Task, Typed, heard, lock,
+    Placement, Remote, Sending, Task, Typed, heard, lock,
 };
 use crate::protocol::{
     ERR_BUSY, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN,
@@ -138,7 +138,7 @@ impl Machine {
 
     fn still_holds(&self, remote: &Remote) -> Result<bool, FarError> {
         remote.surface.map_or(Ok(true), |surface| {
-            self.shows_session(surface, &remote.session, CALL_TIMEOUT)
+            self.shows_session(surface, &remote.session, Sending::Within(CALL_TIMEOUT))
                 .map_err(|error| FarError::answered(&self.label, error))
         })
     }
@@ -215,9 +215,9 @@ impl Machine {
         &self,
         method: &str,
         asked: Value,
-        patience: Duration,
+        sending: Sending,
     ) -> Result<Option<Value>, LinkError> {
-        match self.link.call(method, asked, patience) {
+        match self.send(sending, method, asked) {
             Ok(answer) => Ok(Some(answer)),
             Err(error)
                 if matches!(
@@ -234,13 +234,13 @@ impl Machine {
     pub(super) fn shows_workspace(
         &self,
         own: &OwnWorkspace,
-        patience: Duration,
+        sending: Sending,
     ) -> Result<bool, LinkError> {
         let Some(identity) = &own.identity else {
             return Ok(false);
         };
         let asked = json!({"workspace_id": own.id});
-        let view = self.answer_about("workspace.view", asked, patience)?;
+        let view = self.answer_about("workspace.view", asked, sending)?;
         Ok(view.is_some_and(|view| view["layout"]["extras"]["durable_id"] == identity.as_str()))
     }
 
@@ -248,15 +248,15 @@ impl Machine {
         &self,
         surface: u64,
         session: &str,
-        patience: Duration,
+        sending: Sending,
     ) -> Result<bool, LinkError> {
         let asked = json!({"surface_id": surface});
-        let described = self.answer_about("surface.describe", asked, patience)?;
+        let described = self.answer_about("surface.describe", asked, sending)?;
         Ok(described.is_some_and(|described| described["surface"]["session"] == session))
     }
 
     pub(super) fn still_has(&self, own: &OwnWorkspace) -> Result<bool, FarError> {
-        self.shows_workspace(own, CALL_TIMEOUT)
+        self.shows_workspace(own, Sending::Within(CALL_TIMEOUT))
             .map_err(|error| FarError::answered(&self.label, error))
     }
 
@@ -311,7 +311,7 @@ impl Machine {
         saved: Option<OwnWorkspace>,
     ) -> Result<Placement, FarError> {
         self.find_a_workspace(held, saved)
-            .and_then(|()| self.create_in(held, request))
+            .and_then(|()| self.create_in(held, request, Sending::Within(CALL_TIMEOUT)))
             .map_err(|error| match error.code {
                 ERR_HOST_UNREACHABLE => error,
                 ERR_BUSY | ERR_LAUNCH_PENDING | ERR_SHUTTING_DOWN => {

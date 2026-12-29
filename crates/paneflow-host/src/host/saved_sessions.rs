@@ -213,6 +213,18 @@ impl SessionHost {
         })
     }
 
+    pub fn awaits_restore_on(&self, server: &str, session: &SessionId) -> bool {
+        self.lock_sessions().get(session).is_some_and(|record| {
+            let is_there =
+                |manifest: &SessionManifest| manifest.launch.host.as_deref() == Some(server);
+            record.awaits_restore.is_some()
+                && record
+                    .manifest
+                    .lock()
+                    .is_ok_and(|manifest| is_there(&manifest))
+        })
+    }
+
     pub fn end_restore(&self, ticket: &RestoreTicket) {
         if let Some(record) = self
             .lock_sessions()
