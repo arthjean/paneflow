@@ -1,7 +1,7 @@
 use gpui::{
     Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
 };
-use paneflow_config::schema::InterfaceStyle;
+use paneflow_config::schema::{BackgroundStyle, InterfaceStyle};
 
 use crate::settings::components::{
     deferred_select_menu, select_chevron, select_menu, select_option, select_trigger,
@@ -43,23 +43,78 @@ impl PaneFlowApp {
                 current: self.cached_config.activity_tab_style,
             },
         ];
-        let mut card = SearchCard::new();
+        let mut card = SearchCard::in_section("Style");
         for field in fields {
             card = card.row(
                 field.copy,
                 self.render_interface_style_select(field, ink, ui, cx),
             );
         }
-        let (matched, rows) = card.into_rows();
-        Block::new("Style")
-            .found(matched)
-            .child(kit::section(
-                ink,
-                "Style",
-                None,
-                kit::search_group(ink, rows),
+        let (style_matched, style_rows) = card.into_rows();
+        let (background_matched, background_rows) = SearchCard::in_section("Background")
+            .row(
+                &search::GLASS_PANES,
+                self.appearance_toggle_row(
+                    "glass-panes-toggle",
+                    &search::GLASS_PANES,
+                    self.cached_config.glass_panes_enabled(),
+                    "glass_panes",
+                    ink,
+                    cx,
+                ),
+            )
+            .row(
+                &search::BACKGROUND_STYLE,
+                self.render_background_style_select(ink, ui, cx),
+            )
+            .into_rows();
+
+        let reduce_motion = self.cached_config.reduce_motion_enabled();
+        let comfortable_density = self.cached_config.comfortable_density_enabled();
+        let (preferences_matched, preferences_rows) = SearchCard::in_section("Preferences")
+            .row(
+                &search::REDUCE_MOTION,
+                self.appearance_toggle_row(
+                    "reduce-motion-toggle",
+                    &search::REDUCE_MOTION,
+                    reduce_motion,
+                    "reduce_motion",
+                    ink,
+                    cx,
+                ),
+            )
+            .row(
+                &search::COMFORTABLE_DENSITY,
+                self.appearance_toggle_row(
+                    "comfortable-density-toggle",
+                    &search::COMFORTABLE_DENSITY,
+                    comfortable_density,
+                    "comfortable_density",
+                    ink,
+                    cx,
+                ),
+            )
+            .into_rows();
+
+        let mut first = true;
+        let mut section = |title: &'static str, matched, rows| {
+            Block::new(title)
+                .top_gap(kit::section_gap(&mut first))
+                .found(matched)
+                .child(kit::section(ink, title, None, kit::search_group(ink, rows)))
+                .finish()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(section("Style", style_matched, style_rows))
+            .child(section("Background", background_matched, background_rows))
+            .child(section(
+                "Preferences",
+                preferences_matched,
+                preferences_rows,
             ))
-            .finish()
+            .into_any_element()
     }
 
     fn render_interface_style_select(
@@ -136,5 +191,85 @@ impl PaneFlowApp {
             Some(trigger.into_any_element()),
         )
         .into_any_element()
+    }
+
+    fn render_background_style_select(
+        &self,
+        ink: Ink,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let is_open = self.general_dropdown == Some(GeneralDropdown::BackgroundStyle);
+        let current = self.cached_config.resolved_background_style();
+
+        let mut trigger =
+            select_trigger("background-style-select", "Background style", is_open, ui)
+                .on_press(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.general_dropdown = if is_open {
+                        None
+                    } else {
+                        Some(GeneralDropdown::BackgroundStyle)
+                    };
+                    this.settings_focus.focus(window, cx);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(crate::ui_primitives::BODY)
+                        .text_color(ui.text_color)
+                        .truncate()
+                        .child(current.label()),
+                )
+                .child(select_chevron(ui));
+
+        if is_open {
+            let mut menu = select_menu("background-style-list", ui).on_mouse_down_out(cx.listener(
+                |this, _, _w, cx| {
+                    if this.general_dropdown == Some(GeneralDropdown::BackgroundStyle) {
+                        this.general_dropdown = None;
+                        cx.notify();
+                    }
+                },
+            ));
+            for (idx, &style) in BackgroundStyle::ALL.iter().enumerate() {
+                let is_current = current == style;
+                menu = menu.option(
+                    select_option(("background-style", idx), style.label(), is_current, ui)
+                        .cursor(CursorStyle::Arrow)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(ui.text_color)
+                                .child(style.label()),
+                        ),
+                    cx.listener(move |this, _: &(), _window, cx| {
+                        this.general_dropdown = None;
+                        this.apply_background_style(style, cx);
+                    }),
+                );
+            }
+            trigger = trigger.child(deferred_select_menu(menu));
+        }
+
+        kit::row(
+            ink,
+            None,
+            Text::new(search::BACKGROUND_STYLE.title),
+            Some(trigger.into_any_element()),
+        )
+        .into_any_element()
+    }
+
+    pub(crate) fn apply_background_style(
+        &mut self,
+        style: BackgroundStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.persist_background_style(style, cx);
     }
 }

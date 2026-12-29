@@ -584,7 +584,7 @@ same way, and one that appears mid-turn joins the others instead of starting
 from the top. The sidebar thinking matrix keeps its stepped `SpinnerClock`,
 which already shares one clock across the sidebar.
 
-`reduce_motion` (Settings, Themes) sets both
+`reduce_motion` (Settings, Interface) sets both
 `ui_primitives::reduce_motion()` and GPUI's `cx.reduce_motion()`
 (`ui_primitives::set_reduce_motion`), and every animation that reads either
 one rests: among them `animated_hover` settles instantly, the primary sidebar
@@ -620,6 +620,11 @@ menus, and motion are shared by every style.
 | --- | --- | --- |
 | Classic (default) | Circular corners on a 6, 8, 12, 14 scale, in the edge-to-edge shell described below | A `text_color` edge at 0.07; toasts carry a deeper two-layer shadow (0 4 16 at 0.16, 0 1 4 at 0.12), and menus and select popups the panel shadow of the shadow inventory below |
 | Rounded | The continuous corners and radii of 4.4 on the chrome; circular corners on a 6, 8, 12, 14 scale on menus, select popups, the usage bubble and settings cards | A `text_color` edge at 0.12 on menus and select popups, which carry the panel shadow of the shadow inventory below; toasts carry a two-layer shadow (0 6 20 at 0.10, 0 1 3 at 0.10); a `divider_color` edge at 0.6 and no shadow elsewhere |
+
+Settings, Interface groups **Glass** and **Background style** under
+**Background**, and **Reduce motion** and **Comfortable density** under
+**Preferences**. Settings, Themes holds the appearance mode, adaptive color
+palette, and light and dark palettes.
 
 The **Glass** switch uses `glass_panes` to light the edges of comfortable pane
 cards, selected sidebar tabs, and toasts in either interface style. Both interface styles support Themed and

@@ -302,9 +302,11 @@ const GENERAL_COPIES: &[&SettingCopy] = &[
     &FLOATING_TASKBAR_CORNER,
     &APP_ICON,
 ];
-const APPEARANCE_COPIES: &[&SettingCopy] = &[
-    &THEME_APPEARANCE,
-    &ADAPTIVE_COLOR_PALETTE,
+const APPEARANCE_COPIES: &[&SettingCopy] = &[&THEME_APPEARANCE, &ADAPTIVE_COLOR_PALETTE];
+const INTERFACE_COPIES: &[&SettingCopy] = &[
+    &INTERFACE_STYLE,
+    &SIDEBAR_TABS,
+    &ACTIVITY_TABS,
     &GLASS_PANES,
     &BACKGROUND_STYLE,
     &REDUCE_MOTION,
@@ -352,14 +354,7 @@ const USAGE_COPIES: &[&SettingCopy] = &[
 const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS];
 
 const GENERAL_HEADERS: &[&str] = &["Installation", "Updates", "App", "Defaults"];
-const APPEARANCE_HEADERS: &[&str] = &[
-    "Theme",
-    "Background",
-    "Preferences",
-    "System",
-    "Light",
-    "Dark",
-];
+const APPEARANCE_HEADERS: &[&str] = &["Theme", "Palettes", "System", "Light", "Dark"];
 const TERMINAL_HEADERS: &[&str] = &["Typography", "Cursor", "Rendering"];
 const AGENTS_HEADERS: &[&str] = &[
     "Agents",
@@ -391,7 +386,7 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
     match section {
         SettingsSection::General => GENERAL_COPIES,
         SettingsSection::Notifications => NOTIFICATIONS_COPIES,
-        SettingsSection::Interface => &[&INTERFACE_STYLE, &SIDEBAR_TABS, &ACTIVITY_TABS],
+        SettingsSection::Interface => INTERFACE_COPIES,
         SettingsSection::Appearance => APPEARANCE_COPIES,
         SettingsSection::Terminal => TERMINAL_COPIES,
         SettingsSection::Shells => &[&DEFAULT_SHELL],
@@ -408,7 +403,7 @@ fn section_headers(section: SettingsSection) -> &'static [&'static str] {
     match section {
         SettingsSection::General => GENERAL_HEADERS,
         SettingsSection::Notifications => NOTIFICATIONS_HEADERS,
-        SettingsSection::Interface => &["Style"],
+        SettingsSection::Interface => &["Style", "Background", "Preferences"],
         SettingsSection::Appearance => APPEARANCE_HEADERS,
         SettingsSection::Terminal => TERMINAL_HEADERS,
         SettingsSection::Shells => &["Startup Command", "Shells"],
@@ -584,6 +579,7 @@ fn collapse(key: &str, amount: f32, content: AnyElement) -> AnyElement {
 pub(crate) struct SearchCard {
     rows: Vec<(f32, AnyElement)>,
     any_match: bool,
+    section_match: bool,
 }
 
 impl SearchCard {
@@ -591,8 +587,15 @@ impl SearchCard {
         Self::default()
     }
 
+    pub(crate) fn in_section(title: &str) -> Self {
+        Self {
+            section_match: text_matches(title, &active_query()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn row(mut self, copy: &SettingCopy, element: impl IntoElement) -> Self {
-        let matched = copy_matches(copy, &active_query());
+        let matched = self.section_match || copy_matches(copy, &active_query());
         let amount = amount_for(copy.title, matched);
         self.any_match |= matched;
         self.rows.push((
@@ -685,6 +688,36 @@ mod tests {
     }
 
     #[test]
+    fn interface_and_theme_controls_are_searchable_on_their_own_pages() {
+        for copy in [
+            GLASS_PANES,
+            BACKGROUND_STYLE,
+            REDUCE_MOTION,
+            COMFORTABLE_DENSITY,
+        ] {
+            let query = normalize(copy.title);
+            assert!(
+                section_matches(SettingsSection::Interface, &query),
+                "{query}"
+            );
+            assert!(
+                !section_matches(SettingsSection::Appearance, &query),
+                "{query}"
+            );
+        }
+        for query in ["appearance", "adaptive color palette", "palettes"] {
+            assert!(
+                section_matches(SettingsSection::Appearance, query),
+                "{query}"
+            );
+            assert!(
+                !section_matches(SettingsSection::Interface, query),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn material_transparency_and_blur_find_only_the_background_style_row() {
         let sections = [
             SettingsSection::General,
@@ -707,12 +740,17 @@ mod tests {
                 .map(|copy| copy.title)
                 .collect();
             assert_eq!(rows, [BACKGROUND_STYLE.title], "{query}");
-            assert!(section_matches(SettingsSection::Appearance, &query));
+            assert!(section_matches(SettingsSection::Interface, &query));
+            assert!(!section_matches(SettingsSection::Appearance, &query));
             assert!(!section_matches(SettingsSection::Terminal, &query));
         }
         for removed in ["Windows", "macOS", "Linux", "Window"] {
             let removed = normalize(removed);
-            for section in [SettingsSection::Appearance, SettingsSection::Terminal] {
+            for section in [
+                SettingsSection::Interface,
+                SettingsSection::Appearance,
+                SettingsSection::Terminal,
+            ] {
                 assert!(
                     !section_headers(section)
                         .iter()

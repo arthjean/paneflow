@@ -3,7 +3,7 @@ use gpui::{
     Styled, div, img, prelude::*, px,
 };
 
-use paneflow_config::schema::{AppIcon, BackgroundStyle};
+use paneflow_config::schema::AppIcon;
 
 use crate::GeneralDropdown;
 use crate::PaneFlowApp;
@@ -60,7 +60,7 @@ const THEME_STRIP_TITLE_LINE: f32 = 20.;
 const THEME_STRIP_TITLE_GAP: f32 = 20. - THEME_TILE_RING_OUTSET;
 const THEME_STRIP_BAR_GAP: f32 = 15.;
 const THEME_STRIP_BAR: f32 = 6.;
-const THEME_STRIP_TERMS: &[&str] = &["Light Mode", "Dark Mode", "Palette", "Color palette"];
+const THEME_STRIP_TERMS: &[&str] = &["Light Mode", "Dark Mode", "Palettes", "Color palette"];
 
 const APP_ICON_CARD_WIDTH: f32 = 88.;
 const APP_ICON_CARD_HEIGHT: f32 = 64.;
@@ -85,7 +85,7 @@ impl PaneFlowApp {
         .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
             this.reset_theme_selection(cx);
         }));
-        let (theme_matched, theme_rows) = SearchCard::new()
+        let (theme_matched, theme_rows) = SearchCard::in_section("Theme")
             .row(
                 &search::THEME_APPEARANCE,
                 self.render_appearance_select(window, ink, ui, cx),
@@ -108,51 +108,6 @@ impl PaneFlowApp {
             .copied()
             .chain(crate::theme::palettes().iter().map(|palette| palette.name))
             .collect();
-        let (background_matched, background_rows) = SearchCard::new()
-            .row(
-                &search::GLASS_PANES,
-                self.appearance_toggle_row(
-                    "glass-panes-toggle",
-                    &search::GLASS_PANES,
-                    self.cached_config.glass_panes_enabled(),
-                    "glass_panes",
-                    ink,
-                    cx,
-                ),
-            )
-            .row(
-                &search::BACKGROUND_STYLE,
-                self.render_background_style_select(ink, ui, cx),
-            )
-            .into_rows();
-
-        let reduce_motion = self.cached_config.reduce_motion_enabled();
-        let comfortable_density = self.cached_config.comfortable_density_enabled();
-        let (preferences_matched, preferences_rows) = SearchCard::new()
-            .row(
-                &search::REDUCE_MOTION,
-                self.appearance_toggle_row(
-                    "reduce-motion-toggle",
-                    &search::REDUCE_MOTION,
-                    reduce_motion,
-                    "reduce_motion",
-                    ink,
-                    cx,
-                ),
-            )
-            .row(
-                &search::COMFORTABLE_DENSITY,
-                self.appearance_toggle_row(
-                    "comfortable-density-toggle",
-                    &search::COMFORTABLE_DENSITY,
-                    comfortable_density,
-                    "comfortable_density",
-                    ink,
-                    cx,
-                ),
-            )
-            .into_rows();
-
         let mut first = true;
         let theme_block = Block::new("Theme")
             .top_gap(kit::section_gap(&mut first))
@@ -160,13 +115,6 @@ impl PaneFlowApp {
             .child(kit::section_head_with(ink, "Theme", None, reset))
             .child(div().h(px(kit::SECTION_HEAD_GAP)).flex_none())
             .child(kit::search_group(ink, theme_rows))
-            .finish();
-        let background_block = Block::new("Background")
-            .top_gap(kit::section_gap(&mut first))
-            .found(background_matched)
-            .gap(kit::SECTION_HEAD_GAP)
-            .child(kit::section_head(ink, "Background", None))
-            .child(kit::search_group(ink, background_rows))
             .finish();
         let palettes_block = Block::new("Palettes")
             .top_gap(kit::section_gap(&mut first))
@@ -181,26 +129,14 @@ impl PaneFlowApp {
                     .child(self.render_theme_strip(PaletteAppearance::Dark, active, ui, ink, cx)),
             )
             .finish();
-        let preferences_block = Block::new("Preferences")
-            .top_gap(kit::section_gap(&mut first))
-            .found(preferences_matched)
-            .child(kit::section(
-                ink,
-                "Preferences",
-                None,
-                kit::search_group(ink, preferences_rows),
-            ))
-            .finish();
         div()
             .flex()
             .flex_col()
             .child(theme_block)
-            .child(background_block)
             .child(palettes_block)
-            .child(preferences_block)
     }
 
-    fn appearance_toggle_row(
+    pub(super) fn appearance_toggle_row(
         &self,
         id: &'static str,
         copy: &'static search::SettingCopy,
@@ -438,86 +374,6 @@ impl PaneFlowApp {
             serde_json::Value::String(icon.wire_str().to_string()),
             cx,
         );
-    }
-
-    fn render_background_style_select(
-        &self,
-        ink: Ink,
-        ui: crate::theme::ColorPalette,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let is_open = self.general_dropdown == Some(GeneralDropdown::BackgroundStyle);
-        let current = self.cached_config.resolved_background_style();
-
-        let mut trigger =
-            select_trigger("background-style-select", "Background style", is_open, ui)
-                .on_press(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.general_dropdown = if is_open {
-                        None
-                    } else {
-                        Some(GeneralDropdown::BackgroundStyle)
-                    };
-                    this.settings_focus.focus(window, cx);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(crate::ui_primitives::BODY)
-                        .text_color(ui.text_color)
-                        .truncate()
-                        .child(current.label()),
-                )
-                .child(select_chevron(ui));
-
-        if is_open {
-            let mut menu = select_menu("background-style-list", ui).on_mouse_down_out(cx.listener(
-                |this, _, _w, cx| {
-                    if this.general_dropdown == Some(GeneralDropdown::BackgroundStyle) {
-                        this.general_dropdown = None;
-                        cx.notify();
-                    }
-                },
-            ));
-            for (idx, &style) in BackgroundStyle::ALL.iter().enumerate() {
-                let is_current = current == style;
-                menu = menu.option(
-                    select_option(("background-style", idx), style.label(), is_current, ui)
-                        .cursor(CursorStyle::Arrow)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(ui.text_color)
-                                .child(style.label()),
-                        ),
-                    cx.listener(move |this, _: &(), _window, cx| {
-                        this.general_dropdown = None;
-                        this.apply_background_style(style, cx);
-                    }),
-                );
-            }
-            trigger = trigger.child(deferred_select_menu(menu));
-        }
-
-        kit::row(
-            ink,
-            None,
-            Text::new(search::BACKGROUND_STYLE.title),
-            Some(trigger.into_any_element()),
-        )
-        .into_any_element()
-    }
-
-    pub(crate) fn apply_background_style(
-        &mut self,
-        style: BackgroundStyle,
-        cx: &mut Context<Self>,
-    ) {
-        self.persist_background_style(style, cx);
     }
 }
 
