@@ -384,7 +384,8 @@ fn ssh_out_of_reach_of_every_pane_connects_as_before() {
     let mut wrong = Vec::new();
     for way in &WAYS {
         let Connected { ran, said } = connected_through(way, "kept");
-        let is_hidden_by_git = cfg!(windows) && way.name == "ssh in the PATH";
+        let is_hidden_by_git = cfg!(windows)
+            && ["ssh in the PATH", "ssh through a link of the PATH"].contains(&way.name);
         if ran.is_empty() && !is_hidden_by_git || said.contains("Paneflow") {
             wrong.push(format!("{}: {ran:?}, {said}", way.name));
         }
