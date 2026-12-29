@@ -481,13 +481,26 @@ fn autostarts() -> bool {
         return *value;
     }
     match std::env::var(AUTOSTART_ENV).as_deref() {
-        Err(std::env::VarError::NotPresent) | Ok("" | "true") => true,
-        Ok("false") => false,
+        Err(std::env::VarError::NotPresent)
+        | Ok("" | "1" | "t" | "T" | "true" | "TRUE" | "True") => true,
+        Ok("0" | "f" | "F" | "false" | "FALSE" | "False") => false,
         _ => {
             eprintln!("paneflow: {AUTOSTART_ENV} is not true or false, so no server is started.");
             false
         }
     }
+}
+
+fn left_stopped(endpoint: &Path) -> String {
+    let disabled_by = if AUTOSTART.get() == Some(&false) {
+        "--autostart=false"
+    } else {
+        AUTOSTART_ENV
+    };
+    format!(
+        "no server is running at {}, and {disabled_by} disables autostart",
+        endpoint.display()
+    )
 }
 
 fn start_local(endpoint: &Path) -> Result<Server, CliError> {
@@ -507,15 +520,7 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
     if !autostarts() {
-        let disabled_by = if AUTOSTART.get() == Some(&false) {
-            "--autostart=false"
-        } else {
-            AUTOSTART_ENV
-        };
-        return Err(CliError::runtime(format!(
-            "no server is running at {}, and {disabled_by} disables autostart",
-            endpoint.display()
-        )));
+        return Err(CliError::runtime(left_stopped(endpoint)));
     }
     announcing_a_wait(&home, || {
         paneflow_bootstrap::host::ensure(&home, &controller, CLIENT_NAME)
@@ -527,11 +532,16 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
 pub(super) fn dial_stdio() -> io::Result<()> {
     let home = paneflow_home::state_home().map_err(io::Error::other)?;
     let endpoint = paneflow_home::host_endpoint_path(&home);
-    let connect = move || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
     let reach = move || {
+        let connect = || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
         connect().or_else(|error| {
             if !autostarts() {
-                return Err(error);
+                return Err(match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                        io::Error::new(error.kind(), left_stopped(&endpoint))
+                    }
+                    _ => error,
+                });
             }
             paneflow_bootstrap::host::ensure(&home, &std::env::current_exe()?, CLIENT_NAME)
                 .map_err(|error| io::Error::other(error.to_string()))?;

@@ -75,6 +75,87 @@ fn a_terminal_reached_over_ssh_opens_beside_a_local_one() {
 }
 
 #[test]
+fn a_server_stopped_where_autostart_is_off_stays_stopped_until_started_there() {
+    let (near, far, bin) = (
+        configured_home(json!({})),
+        configured_home(json!({})),
+        tempfile::tempdir().unwrap(),
+    );
+    let path = ssh_fixture(bin.path());
+    let _far_server = ServerProcess::adopt(far.path());
+    let _near_server = ServerProcess::adopt(near.path());
+    let ask = |home: &std::path::Path, args: &[&str]| {
+        command(home, args)
+            .env("PATH", &path)
+            .env("PANEFLOW_TEST_SSH_CONTROLLER", crate::paneflow_executable())
+            .env("PANEFLOW_TEST_SSH_REMOTE", far.path())
+            .env("PANEFLOW_AUTOSTART", "false")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let run = |home, args: &[&str]| {
+        let output = ask(home, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap_or_default()
+    };
+    run(far.path(), &["server", "status", "--autostart"]);
+    run(near.path(), &["server", "status", "--autostart"]);
+    run(
+        near.path(),
+        &["hosts", "add", "lab", "ssh://probe@lab:2222"],
+    );
+    run(near.path(), &["new", "--name", "both"]);
+    let created = run(
+        near.path(),
+        &[
+            "surface",
+            "create",
+            "terminal.shell",
+            "--host",
+            "lab",
+            "--split",
+            "v",
+        ],
+    );
+    let id = created["surface_id"].to_string();
+    let outage =
+        || run(near.path(), &["surface", "describe", &id])["surface"]["availability"].clone();
+    let runs_there = || {
+        paneflow_host::HostClient::connect(
+            &paneflow_home::host_endpoint_path(far.path()),
+            &paneflow_host::protocol::ClientHello::local("remote-surface-test"),
+        )
+        .is_ok()
+    };
+
+    run(far.path(), &["server", "stop", "--yes"]);
+    let mut attempts = std::collections::BTreeSet::new();
+    await_fact("the pane tried to reconnect several times", || {
+        assert!(!runs_there(), "a reconnection started the stopped server");
+        if let Some(at) = outage()["retry_at"].as_str() {
+            attempts.insert(at.to_string());
+        }
+        attempts.len() >= 4
+    });
+    let refused = ask(near.path(), &["-S", "lab", "ls"]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(
+        said.contains("no server is running at") && said.contains("PANEFLOW_AUTOSTART"),
+        "{said}"
+    );
+    assert!(!runs_there(), "a request started the stopped server");
+
+    run(far.path(), &["server", "status", "--autostart"]);
+    await_fact("the pane is back", || outage().is_null());
+}
+
+#[test]
 fn the_window_reconnects_a_remote_terminal_with_one_private_ssh_question() {
     check_private_reconnect(false);
 }

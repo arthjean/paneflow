@@ -544,7 +544,12 @@ fn an_idle_program_sleeps_in_a_file_and_answers_when_asked() {
 fn a_command_starts_no_server_when_autostart_is_off() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
-    for (value, warned) in [("false", false), ("off", true)] {
+    for (value, warned) in [
+        ("false", false),
+        ("0", false),
+        ("False", false),
+        ("off", true),
+    ] {
         let refused = command(home, &["ls"])
             .env("PANEFLOW_AUTOSTART", value)
             .output()
@@ -556,12 +561,15 @@ fn a_command_starts_no_server_when_autostart_is_off() {
         assert!(!runs(home));
     }
     let _stopped = Stopped(home);
-    let started = command(home, &["ls"])
-        .env("PANEFLOW_AUTOSTART", "true")
-        .output()
-        .unwrap();
-    assert!(started.status.success(), "{}", said(&started));
-    assert!(runs(home));
+    for value in ["true", "1"] {
+        let started = command(home, &["ls"])
+            .env("PANEFLOW_AUTOSTART", value)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{value}: {}", said(&started));
+        assert!(runs(home), "{value}");
+        succeeded(home, &["server", "stop", "--yes"]);
+    }
 }
 
 #[test]
