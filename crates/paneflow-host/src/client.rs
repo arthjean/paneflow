@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::server::SERVER_STOP;
+use paneflow_api::methods::terminal::{Blob, FormattedScreen, MAX_CHUNK_BYTES};
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use serde_json::{Value, json};
 
@@ -206,6 +207,45 @@ pub struct HostClient {
     identity: HostIdentity,
     stopping: Option<String>,
     until: Option<Instant>,
+}
+
+pub(crate) fn last_screen_through<E>(
+    session: &str,
+    mut call: impl FnMut(&str, Value) -> Result<Value, E>,
+) -> Result<Option<String>, E> {
+    let whole = json!({"session": session, "replay": true, "max_bytes": MAX_CHUNK_BYTES});
+    let first = call("terminal.format", whole)?;
+    let Ok(FormattedScreen {
+        content: mut screen,
+        id,
+        eof: mut done,
+        ..
+    }) = serde_json::from_value(first)
+    else {
+        return Ok(None);
+    };
+    loop {
+        if screen.len() > crate::runtime::LAST_SCREEN_MAX_BYTES {
+            return Ok(None);
+        }
+        if done {
+            return Ok(Some(screen));
+        }
+        let next = json!({
+            "session": session,
+            "id": id,
+            "offset": screen.len(),
+            "max_bytes": MAX_CHUNK_BYTES,
+        });
+        let Ok(part) = serde_json::from_value::<Blob>(call("terminal.blob_read", next)?) else {
+            return Ok(None);
+        };
+        if part.data.is_empty() {
+            return Ok(None);
+        }
+        screen.push_str(&part.data);
+        done = part.eof;
+    }
 }
 
 impl HostClient {
@@ -616,6 +656,10 @@ impl HostClient {
         }
     }
 
+    pub fn last_screen(&mut self, session: &SessionId) -> Result<Option<String>, HostClientError> {
+        last_screen_through(session.as_str(), |method, asked| self.call(method, asked))
+    }
+
     pub fn create(&mut self, request: &CreateSession) -> Result<SessionSummary, HostClientError> {
         self.call_summary("session.create", to_value(request)?)
     }
@@ -996,6 +1040,43 @@ fn result_or_error(value: Value) -> Result<Value, HostClientError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_last_screen_is_read_whole_and_an_endless_one_is_left() {
+        let read = |total: usize| {
+            let whole: String = "0123456789".chars().cycle().take(total).collect();
+            let mut asked = 0;
+            let screen = last_screen_through("session", |method, params| {
+                asked += 1;
+                let from = params["offset"].as_u64().unwrap_or(0) as usize;
+                let to = whole.len().min(from + MAX_CHUNK_BYTES);
+                let eof = to == whole.len();
+                Ok::<_, ()>(match method {
+                    "terminal.format" => {
+                        json!({"content": whole[..to], "id": 7, "total": total, "eof": eof})
+                    }
+                    _ => {
+                        assert_eq!(params["id"], 7);
+                        json!({"data": whole[from..to], "id": 7, "total": total, "eof": eof})
+                    }
+                })
+            });
+            (screen.unwrap().is_some_and(|screen| screen == whole), asked)
+        };
+        assert_eq!(read(MAX_CHUNK_BYTES * 2 + 1), (true, 3));
+        assert_eq!(read(MAX_CHUNK_BYTES * 9), (false, 3));
+        let at_once = |total: usize| {
+            let whole =
+                json!({"content": "x".repeat(total), "id": null, "total": total, "eof": true});
+            let screen = last_screen_through("session", |_, _| Ok::<_, ()>(whole.clone()));
+            screen.unwrap().map(|screen| screen.len())
+        };
+        let limit = crate::runtime::LAST_SCREEN_MAX_BYTES;
+        assert_eq!(at_once(limit), Some(limit));
+        assert_eq!(at_once(limit + 1), None);
+        let refused = last_screen_through("session", |_, _| Err::<Value, _>("refused"));
+        assert_eq!(refused, Err("refused"));
+    }
 
     #[cfg(windows)]
     #[test]

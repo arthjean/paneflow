@@ -85,7 +85,8 @@ pub(super) enum Fate {
 pub(super) struct End {
     pub(super) program: u64,
     pub(super) code: u32,
-    pub(super) text: Vec<u8>,
+    pub(super) title: String,
+    pub(super) screen: Vec<u8>,
 }
 
 impl FarRequest {
@@ -204,11 +205,23 @@ impl Machine {
                 _ => break,
             }
         }
+        let drawn = self.last_screen(&remote.session)?;
         Ok(Some(End {
             program: known["generation"].as_u64().unwrap_or_default(),
             code: code as u32,
-            text: heard::screen(&text),
+            title: known["title"].as_str().unwrap_or_default().to_owned(),
+            screen: drawn.unwrap_or_else(|| heard::screen(&text)),
         }))
+    }
+
+    fn last_screen(&self, session: &str) -> Result<Option<Vec<u8>>, FarError> {
+        let drawn = crate::client::last_screen_through(session, |method, asked| {
+            self.call_while_it_starts(method, asked)
+        });
+        match drawn {
+            Err(error) if error.code == crate::protocol::ERR_HOST_UNREACHABLE => Err(error),
+            drawn => Ok(drawn.ok().flatten().map(String::into_bytes)),
+        }
     }
 
     fn answer_about(

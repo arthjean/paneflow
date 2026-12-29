@@ -13,6 +13,7 @@ use crate::pane::PaneSurface;
 use crate::pane_group::PaneEvent;
 use crate::terminal::TerminalView;
 use crate::terminal::host_link::{HELD_ATTACH_FOR_TEST, HostLinkState};
+use crate::terminal::types::TerminalWindowSize;
 use crate::terminal::view::DisplayOnlyTerminals;
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -353,6 +354,59 @@ fn a_new_terminal_keeps_the_folder_of_a_pane_opened_beside_another_host(cx: &mut
     }
     assert_eq!(bench.folder_of(&view), folder);
     bench.stop();
+}
+
+#[gpui::test]
+fn a_pane_opened_on_an_ended_program_shows_its_last_screen_in_color(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_pane_opened_on_an_ended_program_shows_its_last_screen_in_color)
+    {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    std::fs::write(
+        bench.folder.path().join("painted"),
+        "\x1b[31mred\x1b[0m plain\r\n",
+    )
+    .expect("the colored text");
+    let session = SessionId::new();
+    bench
+        .host
+        .create(paneflow_host::CreateSession {
+            session: Some(session.clone()),
+            cwd: Some(bench.folder.path().display().to_string()),
+            shell: Some("cmd.exe".into()),
+            args: ["/D", "/C", "type painted"].map(String::from).into(),
+            ..Default::default()
+        })
+        .expect("a program");
+    let deadline = Instant::now() + PATIENCE;
+    while bench.host.text(&session).is_ok_and(|text| text.live) {
+        assert!(Instant::now() < deadline, "the program never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    bench.show(SurfaceDefinition {
+        session: Some(session),
+        ..SurfaceDefinition::default()
+    });
+    bench.ended();
+    let view = bench.view();
+    let colors = loop {
+        let backend = bench
+            .rig
+            .cx
+            .read(|cx| view.read(cx).terminal.session_backend());
+        let (content, _) =
+            backend.render_content(TerminalWindowSize::new(80, 24, 8, 16), 0, 0, false);
+        let shown = content.cells.iter().filter(|cell| cell.point.line.0 == 0);
+        let shown: Vec<_> = shown.map(|cell| (cell.c, cell.fg)).take(9).collect();
+        if shown.iter().map(|(c, _)| c).collect::<String>() == "red plain" {
+            break [shown[0].1, shown[4].1];
+        }
+        assert!(Instant::now() < deadline, "not shown: {shown:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_ne!(colors[0], colors[1], "{colors:?}");
+    bench.close();
 }
 
 #[gpui::test]

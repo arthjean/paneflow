@@ -146,6 +146,7 @@ pub(crate) const KEY_CONTRACTS: &[KeyContract] = keys![
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND => "GhosttyColorRgb": sys::GhosttyColorRgb,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT => "GhosttyColorRgb": sys::GhosttyColorRgb,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE => "array": [sys::GhosttyColorRgb; 256],
+    GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT => "array": [sys::GhosttyColorRgb; 256],
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLS => "u16": u16,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP => "bool": bool,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT => "bool": bool,

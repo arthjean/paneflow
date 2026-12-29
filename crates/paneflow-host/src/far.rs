@@ -382,6 +382,7 @@ pub struct Machines {
     block_records: Mutex<()>,
     known: Mutex<HashMap<String, Arc<Mutex<Known>>>>,
     host_ids: Mutex<HashMap<String, String>>,
+    led_elsewhere: Mutex<HashMap<String, records::LedElsewhere>>,
     relays: Arc<Relays>,
     saved_closures: OnceLock<Option<std::thread::Thread>>,
 }
@@ -938,15 +939,17 @@ impl Machine {
             })
     }
 
-    fn running_program(&self, session: &str) -> Result<u64, FarError> {
+    fn running_program(&self, session: &str) -> Result<(u64, String), FarError> {
         const METHOD: &str = "session.inspect";
         let known = self.call_while_it_starts(METHOD, json!({"session": session}))?;
-        known["generation"].as_u64().ok_or_else(|| {
+        let program = known["generation"].as_u64().ok_or_else(|| {
             FarError::unreachable(format!(
                 "{} did not say which program its terminal runs",
                 self.label
             ))
-        })
+        })?;
+        let title = heard::line(known["title"].as_str().unwrap_or_default());
+        Ok((program, title))
     }
 
     fn ticket(&self, session: &str) -> Result<Ticket, FarError> {
@@ -975,17 +978,20 @@ impl Machine {
     }
 
     fn open_screen(&self, session: &str) -> Result<(Opened, Screen), FarError> {
-        let program = self.running_program(session)?;
+        let (program, _) = self.running_program(session)?;
         let mut stream = self.follow(session)?;
-        let (snapshot, pending) =
+        let (snapshot, waiting) =
             read_snapshot(&mut stream, CALL_TIMEOUT, &|| !self.is_connected())
                 .map_err(|error| FarError::unreachable(format!("{}: {error}", self.label)))?;
-        if self.running_program(session)? != program {
+        let (now, title) = self.running_program(session)?;
+        if now != program {
             return Err(FarError::unreachable(format!(
                 "{} started another program while its screen was read",
                 self.label
             )));
         }
+        let mut pending = terminal::set_title(&title);
+        pending.extend(waiting);
         Ok((Opened { stream, pending }, Screen { program, snapshot }))
     }
 
@@ -1231,7 +1237,7 @@ pub struct Far {
     program: AtomicU64,
     lost_inputs: AtomicU64,
     opened: Mutex<Option<Opened>>,
-    last_text: Mutex<Option<Vec<u8>>>,
+    last_screen: Mutex<Option<Vec<u8>>>,
     closes_here: AtomicBool,
     outbox: Mutex<Outbox>,
     changed: Condvar,
@@ -1358,7 +1364,7 @@ impl Far {
             program: AtomicU64::new(screen.program),
             lost_inputs: AtomicU64::new(0),
             opened: Mutex::default(),
-            last_text: Mutex::default(),
+            last_screen: Mutex::default(),
             closes_here: AtomicBool::new(false),
             outbox: Mutex::default(),
             changed: Condvar::new(),
@@ -1393,7 +1399,7 @@ impl Far {
             snapshot: Vec::new(),
         };
         let terminal = Self::shown_at(machine, remote, request, screen)?;
-        *lock(&terminal.last_text) = Some(end.text);
+        *lock(&terminal.last_screen) = Some(end.screen);
         {
             let mut outbox = lock(&terminal.outbox);
             outbox.exit = Some(end.code);

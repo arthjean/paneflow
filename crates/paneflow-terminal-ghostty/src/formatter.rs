@@ -113,6 +113,16 @@ impl FormatterOptions {
             extra: TerminalExtra::default(),
         }
     }
+
+    #[must_use]
+    pub fn replay() -> Self {
+        Self {
+            emit: FormatterFormat::Vt,
+            unwrap: true,
+            trim: false,
+            extra: TerminalExtra::all(),
+        }
+    }
 }
 
 pub(crate) struct Formatter<'terminal> {

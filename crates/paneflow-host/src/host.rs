@@ -188,6 +188,7 @@ struct EndedStream {
 struct QueuedFinalText {
     generation: SessionGeneration,
     text: Arc<str>,
+    screen: Option<Arc<str>>,
 }
 
 type QueuedFinalTextSlot = Arc<Mutex<Option<QueuedFinalText>>>;
@@ -5205,7 +5206,7 @@ impl SessionHost {
                 class,
                 |guard| match notice {
                     RuntimeNotice::Title(title, owner) => {
-                        guard.title = Some(title);
+                        guard.title = Some(title).filter(|title| !title.is_empty());
                         guard.facts.title_owner = owner;
                     }
                     RuntimeNotice::WorkingDirectory(cwd, _) => guard.current_cwd = Some(cwd),
@@ -5278,14 +5279,24 @@ impl SessionHost {
             let withdrawn = Arc::clone(&text_withdrawn);
             let generation = record.generation;
             let text: Arc<str> = Arc::from(record.text);
+            let screen: Option<Arc<str>> = record.screen.map(Arc::from);
             *queued_slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(QueuedFinalText {
                 generation,
                 text: Arc::clone(&text),
+                screen: screen.clone(),
             });
             self.persistence.spawn_for(session, durability, move || {
                 let written = crate::cold_text::write(&home, &text_session, &text);
+                if let Some(screen) = screen
+                    && let Err(error) =
+                        crate::cold_text::write_screen(&home, &text_session, generation, &screen)
+                {
+                    log::warn!(
+                        "paneflow-host: the last screen of session {text_session} keeps only its text: {error}"
+                    );
+                }
                 let mut queued = queued_slot
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);

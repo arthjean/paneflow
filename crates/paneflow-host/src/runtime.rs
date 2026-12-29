@@ -53,6 +53,7 @@ const FORCE_SIGNAL_AGAIN_AFTER: Duration = Duration::from_millis(250);
 #[cfg(windows)]
 const TREE_TERMINATE_WAIT: Duration = Duration::from_millis(250);
 pub const FINAL_TEXT_MAX_BYTES: usize = 512 * 1024;
+pub const LAST_SCREEN_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
 pub const STOP_BUDGET: Duration = Duration::from_secs(5);
 pub(crate) const DEFAULT_CELL: CellSize = CellSize {
@@ -109,6 +110,7 @@ pub struct CompletedRecord {
     pub final_offset: u64,
     pub complete: bool,
     pub text: String,
+    pub screen: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -3281,6 +3283,14 @@ impl Session {
             .and_then(|terminal| text(terminal).ok())
             .map(|text| bounded_final_text(text, FINAL_TEXT_MAX_BYTES))
             .unwrap_or_default();
+        let screen = self.terminal.as_mut().and_then(|terminal| {
+            terminal
+                .latest_replay_within(LAST_SCREEN_MAX_BYTES)
+                .inspect_err(|error| {
+                    log::warn!("paneflow-host: a last screen keeps only its text: {error}");
+                })
+                .ok()
+        });
         self.shared.stream.finish();
         let final_offset = self.shared.stream.end_offset();
         self.retire_terminal();
@@ -3291,6 +3301,7 @@ impl Session {
             final_offset,
             complete: complete && self.reader_eof,
             text,
+            screen,
         }));
     }
 

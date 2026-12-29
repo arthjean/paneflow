@@ -24,8 +24,8 @@ impl FarPty {
         &self,
         restore_screen: Option<RestoreScreen>,
     ) -> anyhow::Result<Box<dyn Read + Send>> {
-        if let Some(text) = lock(&self.0.last_text).take() {
-            return Ok(Box::new(io::Cursor::new(text)));
+        if let Some(screen) = lock(&self.0.last_screen).take() {
+            return Ok(Box::new(io::Cursor::new(screen)));
         }
         let opened = lock(&self.0.opened)
             .take()
@@ -136,6 +136,11 @@ impl Far {
 const RESUME_AGAIN_FIRST: Duration = Duration::from_millis(250);
 const RESUME_AGAIN_CEILING: Duration = Duration::from_secs(4);
 
+pub(super) fn set_title(title: &str) -> Vec<u8> {
+    let title: String = title.chars().filter(|c| !c.is_control()).collect();
+    format!("\x1b]2;{title}\x1b\\").into_bytes()
+}
+
 struct FarReader {
     opened: Opened,
     connection: u64,
@@ -159,15 +164,18 @@ impl FarReader {
                         self.end(code as u32);
                     }
                     StreamMessage::Facts(facts) => {
-                        if let Some(title) = facts.title.filter(|title| !title.is_empty()) {
-                            let title: String = title.chars().filter(|c| !c.is_control()).collect();
-                            self.ready.extend(format!("\x1b]2;{title}\x1b\\").bytes());
-                        }
+                        self.take_title(&facts.title.unwrap_or_default());
                     }
                     StreamMessage::InputLost { .. } => self.far.tell_lost_input(),
                     _ => {}
                 },
             }
+        }
+    }
+
+    fn take_title(&mut self, title: &str) {
+        if !title.is_empty() {
+            self.ready.extend(set_title(title));
         }
     }
 
@@ -199,8 +207,9 @@ impl FarReader {
             .end_shown_there(&far.remote(), far.exit_policy())?
         {
             Some(end) => {
-                self.ready.extend(b"\x1b[0m\x1b[H\x1b[2J\x1b[3J");
-                self.ready.extend(end.text);
+                self.ready.extend(b"\x1bc\x1b[3J");
+                self.take_title(&end.title);
+                self.ready.extend(end.screen);
                 self.end(end.code);
             }
             None => self.closes_here(),

@@ -117,13 +117,26 @@ impl Worker {
         let over = Arc::new(WhenOver(Some(over)));
         if self.surfaces.restored.set(restored).is_ok() {
             self.restore_remote_surfaces(restored);
-            self.core.host().resume_remote_closures();
+            self.close_what_was_asked_before();
         }
         for (surface, session) in self.layout.terminals() {
             self.start_restoring(restored, surface, session, &over);
         }
         if restored != Restored::Nothing {
             self.start_the_drawings_without_a_record(&over);
+        }
+    }
+
+    fn close_what_was_asked_before(self: &Arc<Self>) {
+        let worker = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-remote-close-first".into())
+            .spawn(move || {
+                worker.config.wait_for_the_first_load();
+                worker.core.host().resume_remote_closures();
+            });
+        if let Err(error) = spawned {
+            log::warn!("paneflow-serve: saved remote closings wait for the next one: {error}");
         }
     }
 
@@ -232,6 +245,9 @@ impl Worker {
         let started = std::thread::Builder::new()
             .name("paneflow-remote-surface-restore".into())
             .spawn(move || {
+                if let Some(worker) = owner.upgrade() {
+                    worker.config.wait_for_the_first_load();
+                }
                 let mut delay = REMOTE_RETRY_FIRST;
                 while let Some(worker) = owner.upgrade() {
                     if worker.core.host().is_shutting_down()
@@ -442,6 +458,9 @@ impl Worker {
     }
 
     fn restore(self: &Arc<Self>, waiting: &mut Waiting) {
+        if self.is_a_remote_terminal(&waiting.session) {
+            self.config.wait_for_the_first_load();
+        }
         while let Some(at) = self.restore_one(waiting) {
             let pause = at.duration_since(SystemTime::now()).unwrap_or_default();
             if !self.core.host().still_awaited_after(&waiting.ticket, pause) {

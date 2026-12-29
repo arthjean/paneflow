@@ -13,6 +13,7 @@ use crate::{
 };
 
 pub const MAX_SCREEN_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+const LINE_END: &str = "\r\n";
 
 const INSERT: Neutral = Neutral {
     packed: ANSI_MODE | 4,
@@ -151,13 +152,107 @@ impl DisplayTerminal {
         options: FormatterOptions,
         area: Option<&FormatArea>,
     ) -> Outcome<String> {
-        self.format_screen_within(options, area, MAX_SCREEN_OUTPUT_BYTES)
+        self.format_screen_within(options, area, "", MAX_SCREEN_OUTPUT_BYTES)
+    }
+
+    pub fn latest_replay_within(&mut self, limit: usize) -> Outcome<String> {
+        let colors = self.changed_palette()? + &self.changed_colors()?;
+        let limit = limit.saturating_sub(colors.len());
+        let history = self.scrollback_rows()?;
+        let replay = match self.replay_from(0, "", limit) {
+            Err(ScreenFormatError::TooLarge { bytes, .. }) if history > 0 => {
+                self.replay_with_plain_beginning(history, bytes, limit)
+            }
+            whole => whole,
+        };
+        Ok(colors + &replay?)
+    }
+
+    fn replay_with_plain_beginning(
+        &mut self,
+        history: usize,
+        mut bytes: usize,
+        limit: usize,
+    ) -> Outcome<String> {
+        let styled_limit = limit - limit / 4;
+        let enough = styled_limit - styled_limit / 8;
+        let (mut fits, mut too_long, mut styled) = (0, history, None);
+        while too_long - fits > 1 + fits / 16 && styled.is_none_or(|styled| styled < enough) {
+            let tried = if fits == 0 {
+                let within = too_long.saturating_mul(styled_limit) / bytes.max(styled_limit);
+                (within - within / 16).clamp(1, too_long - 1)
+            } else {
+                (fits + too_long) / 2
+            };
+            match self.replay_from(history - tried, "", styled_limit) {
+                Ok(replay) => (fits, styled) = (tried, Some(replay.len())),
+                Err(ScreenFormatError::TooLarge { bytes: over, .. }) => {
+                    (too_long, bytes) = (tried, over);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let first = history - fits;
+        let styled = match styled {
+            Some(styled) => styled,
+            None => self.replay_from(first, "", limit)?.len(),
+        };
+        let beginning = self.plain_lines_before(first, limit - styled)?;
+        self.replay_from(first, &beginning, limit)
+    }
+
+    fn plain_lines_before(&self, row: usize, limit: usize) -> Outcome<String> {
+        let span = Span {
+            from: Cell { row: 0, column: 0 },
+            to: Cell {
+                row: row - 1,
+                column: self.columns()?.saturating_sub(1),
+            },
+            rectangle: false,
+        };
+        let options = FormatterOptions::plain_text();
+        let text = readable(self.formatted(options, Some(span), MAX_SCREEN_OUTPUT_BYTES)?);
+        let mut room = limit;
+        let mut latest = Vec::new();
+        for line in text.rsplit('\n') {
+            let Some(left) = room.checked_sub(line.len() + LINE_END.len()) else {
+                let cut = line.len() - room.saturating_sub(LINE_END.len()).min(line.len());
+                let cut = line.ceil_char_boundary(cut);
+                if cut < line.len() {
+                    latest.push(&line[cut..]);
+                }
+                break;
+            };
+            latest.push(line);
+            room = left;
+        }
+        Ok(latest
+            .iter()
+            .rev()
+            .flat_map(|line| [*line, LINE_END])
+            .collect())
+    }
+
+    fn replay_from(&mut self, row: usize, before: &str, limit: usize) -> Outcome<String> {
+        let mut options = FormatterOptions::replay();
+        options.extra.palette = false;
+        let from = AreaPosition::Cell {
+            space: GridSpace::Screen,
+            x: 0,
+            y: u32::try_from(row).unwrap_or(u32::MAX),
+        };
+        let area = FormatArea {
+            from: Some(from),
+            ..FormatArea::default()
+        };
+        self.format_screen_within(options, Some(&area), before, limit)
     }
 
     fn format_screen_within(
         &mut self,
         options: FormatterOptions,
         area: Option<&FormatArea>,
+        before: &str,
         limit: usize,
     ) -> Outcome<String> {
         let cursor = (options.emit == FormatterFormat::Vt && options.extra.screen.cursor)
@@ -183,6 +278,7 @@ impl DisplayTerminal {
             }
             FormatterFormat::Vt if options.extra == TerminalExtra::default() => readable(content),
             FormatterFormat::Vt => {
+                let content = [before.as_bytes(), &content].concat();
                 let mut output = self.with_state(options, content, limit)?;
                 if let Some(cursor) = cursor {
                     output.extend_from_slice(cursor_style(cursor.shape, cursor.blinking));
@@ -449,6 +545,22 @@ impl DisplayTerminal {
         Ok(output)
     }
 
+    fn changed_palette(&self) -> Result<String> {
+        let current = self.palette(sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE)?;
+        let default =
+            self.palette(sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT)?;
+        Ok((0..)
+            .zip(current.into_iter().zip(default))
+            .filter(|(_, (color, default))| color != default)
+            .map(|(index, (color, _)): (usize, _)| {
+                format!(
+                    "\x1b]4;{index};rgb:{:02x}/{:02x}/{:02x}\x1b\\",
+                    color.r, color.g, color.b
+                )
+            })
+            .collect())
+    }
+
     fn changed_colors(&self) -> Result<String> {
         use sys::*;
         let mut sequences = String::new();
@@ -514,16 +626,17 @@ impl DisplayTerminal {
         Ok(PageColors {
             foreground: self.color(sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND)?,
             background: self.color(sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND)?,
-            palette: self.palette()?,
+            palette: self
+                .palette(sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE)?,
         })
     }
 
-    fn palette(&self) -> Result<[Rgb; PALETTE_LEN]> {
+    fn palette(&self, which: sys::GhosttyTerminalData) -> Result<[Rgb; PALETTE_LEN]> {
         let mut palette = [sys::GhosttyColorRgb { r: 0, g: 0, b: 0 }; PALETTE_LEN];
         check("terminal_get_palette", unsafe {
             sys::ghostty_terminal_get(
                 self.terminal.raw(),
-                sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE,
+                which,
                 (&raw mut palette).cast(),
             )
         })?;

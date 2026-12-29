@@ -279,12 +279,7 @@ fn screen_request(asked: &FormatParams) -> Result<ScreenRequest, ApiError> {
             ));
         }
         return Ok(ScreenRequest {
-            options: ghostty::FormatterOptions {
-                emit: ghostty::FormatterFormat::Vt,
-                unwrap: true,
-                trim: false,
-                extra: ghostty::TerminalExtra::all(),
-            },
+            options: ghostty::FormatterOptions::replay(),
             area: None,
         });
     }

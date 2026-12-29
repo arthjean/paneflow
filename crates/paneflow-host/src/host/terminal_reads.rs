@@ -48,9 +48,47 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         request: ScreenRequest,
     ) -> Result<String, HostError> {
-        self.with_live_runtime(session, generation, |runtime| {
+        let replays = request.options == paneflow_terminal_ghostty::FormatterOptions::replay()
+            && request.area.is_none();
+        match self.with_live_runtime(session, generation, |runtime| {
             runtime.format_screen(request)
-        })
+        }) {
+            Err(
+                ended @ (HostError::SessionNotLive(_)
+                | HostError::Runtime(RuntimeError::NotLive | RuntimeError::Gone)),
+            ) if replays => self.last_screen(session, generation).ok_or(ended),
+            formatted => formatted,
+        }
+    }
+
+    fn last_screen(&self, session: &SessionId, asked: Option<SessionGeneration>) -> Option<String> {
+        let (ended, queued) = {
+            let sessions = self.lock_sessions();
+            let record = sessions
+                .get(session)
+                .filter(|record| !record.is_starting())?;
+            let manifest = record
+                .manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            manifest.final_output.as_ref()?;
+            let ended = manifest.generation;
+            let queued = record
+                .queued_final_text
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .filter(|queued| queued.generation == ended)
+                .map(|queued| queued.screen.clone());
+            (ended, queued)
+        };
+        if asked.is_some_and(|asked| asked != ended) {
+            return None;
+        }
+        match queued {
+            Some(screen) => screen.map(|screen| screen.to_string()),
+            None => crate::cold_text::read_screen(&self.home, session, ended),
+        }
     }
 
     pub(crate) fn screen_modes(

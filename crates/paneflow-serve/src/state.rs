@@ -138,10 +138,7 @@ impl TerminalFacts {
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| held.and_then(|facts| facts.cwd.clone())),
-            title: raw["title"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| held.and_then(|facts| facts.title.clone())),
+            title: raw["title"].as_str().map(str::to_owned),
             bell_at_ms: raw["bell_at_ms"].as_u64(),
             bell_known: true,
             running: lifecycle.as_ref().map_or_else(
@@ -197,11 +194,9 @@ fn terminal_events(
             owner: after.signals.cwd_owner.clone(),
         }));
     }
-    if after.title != before.title
-        && let Some(title) = after.title.clone()
-    {
+    if after.title != before.title {
         events.push(EventData::TerminalTitleChanged(TerminalTitle {
-            title,
+            title: after.title.clone().unwrap_or_default(),
             owner: after.title_owner.clone(),
         }));
     }
@@ -2971,6 +2966,15 @@ mod tests {
         let events = state.drain_events();
         assert_eq!(kinds(&events), [TERMINAL_TITLE_CHANGED]);
         assert_eq!(events[0].data.fields()["title"], "vim");
+
+        let mut untitled = shell_row(&session, "/b", "vim", None);
+        untitled.as_object_mut().unwrap().remove("title");
+        state.apply_core_session(&untitled);
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [TERMINAL_TITLE_CHANGED]);
+        assert_eq!(events[0].data.fields()["title"], "");
+        state.apply_core_session(&shell_row(&session, "/b", "vim", None));
+        assert_eq!(kinds(&state.drain_events()), [TERMINAL_TITLE_CHANGED]);
 
         state.apply_core_session(&shell_row(&session, "/b", "vim", Some(42)));
         let events = state.drain_events();

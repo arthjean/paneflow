@@ -32,15 +32,6 @@ fn terminal(cols: usize, rows: usize) -> DisplayTerminal {
         .expect("terminal must initialize")
 }
 
-fn replayable() -> FormatterOptions {
-    FormatterOptions {
-        emit: FormatterFormat::Vt,
-        unwrap: true,
-        trim: false,
-        extra: TerminalExtra::all(),
-    }
-}
-
 #[derive(Clone, Eq)]
 struct CellState {
     text: Vec<u32>,
@@ -227,7 +218,7 @@ fn state(terminal: &mut DisplayTerminal) -> ScreenState {
         alternate: terminal.shows_alternate_screen().expect("screen"),
         program_state: readable(
             terminal
-                .with_state(replayable(), Vec::new(), MAX_SCREEN_OUTPUT_BYTES)
+                .with_state(FormatterOptions::replay(), Vec::new(), MAX_SCREEN_OUTPUT_BYTES)
                 .expect("program state"),
         ),
     }
@@ -321,7 +312,7 @@ fn replay_difference(cols: usize, rows: usize, steps: &[Step]) -> Option<String>
     }
     source.scroll(Scroll::Bottom).expect("scroll");
     let output = source
-        .format_screen(replayable(), None)
+        .format_screen(FormatterOptions::replay(), None)
         .expect("the screen must format");
     let mut fresh = terminal(cols, rows);
     fresh.feed(output.as_bytes()).expect("replay must parse");
@@ -470,7 +461,7 @@ fn a_position_outside_the_terminal_is_refused() {
     let mut terminal = terminal(6, 2);
     terminal.feed(b"a\r\nb\r\nc").expect("output must parse");
     let mut refused = |area: FormatArea| {
-        let refusal = match terminal.format_screen(replayable(), Some(&area)) {
+        let refusal = match terminal.format_screen(FormatterOptions::replay(), Some(&area)) {
             Err(ScreenFormatError::Area(error)) => Some(error),
             _ => None,
         };
@@ -617,19 +608,83 @@ fn an_output_above_the_limit_is_refused_with_its_size() {
         trim: true,
         extra: TerminalExtra::default(),
     };
-    let refused = terminal.format_screen_within(options, None, 9);
+    let refused = terminal.format_screen_within(options, None, "", 9);
     assert!(
         matches!(refused, Err(ScreenFormatError::TooLarge { bytes: 10, limit: 9 })),
         "{refused:?}"
     );
-    assert_eq!(terminal.format_screen_within(options, None, 10).expect("it fits"), "0123456789");
+    assert_eq!(terminal.format_screen_within(options, None, "", 10).expect("it fits"), "0123456789");
+}
+
+#[test]
+fn a_replay_above_the_limit_keeps_the_screen_and_the_latest_lines() {
+    let mut source = terminal(20, 3);
+    for line in 0..400 {
+        let line = format!("\x1b[1;32mline {line}\x1b[0m\r\n");
+        source.feed(line.as_bytes()).expect("output must parse");
+    }
+    source.feed(b"\x1b[44mthe end").expect("output must parse");
+    let whole = source.latest_replay_within(MAX_SCREEN_OUTPUT_BYTES).expect("it fits");
+    assert!(whole.contains("line 1\x1b") && !whole.contains("\x1b]4;"), "{whole:?}");
+    let limit = whole.len() / 3;
+    let latest = source.latest_replay_within(limit).expect("a part fits");
+    assert!((limit * 7 / 8..=limit).contains(&latest.len()), "{} of {limit}", latest.len());
+    let mut fresh = terminal(20, 3);
+    fresh.feed(latest.as_bytes()).expect("replay must parse");
+    let shown = |terminal: &mut DisplayTerminal| terminal.snapshot().expect("a snapshot").cells;
+    assert_eq!(shown(&mut fresh), shown(&mut source));
+    let lines = formatted(&mut fresh, FormatterFormat::Plain, None);
+    assert!(lines.contains("line 399") && !lines.contains("line 1\n"), "{lines}");
+    source.feed(b"\x1b]4;3;rgb:12/34/56\x1b\\").expect("output must parse");
+    let changed = source.latest_replay_within(limit).expect("a part fits");
+    assert_eq!(changed.matches("\x1b]4;").count(), 1);
+    assert!(changed.starts_with("\x1b]4;3;rgb:12/34/56\x1b\\"), "{changed:?}");
+    let refused = source.latest_replay_within(4);
+    assert!(matches!(refused, Err(ScreenFormatError::TooLarge { .. })), "{refused:?}");
+}
+
+#[test]
+fn a_very_colored_history_keeps_its_older_lines_without_their_colors() {
+    let mut source = terminal(80, 5);
+    for line in 0..1_500_usize {
+        let mut painted = String::new();
+        for (column, letter) in format!("line {line} {}", "x".repeat(60)).chars().enumerate() {
+            let (red, green) = (line % 256, column);
+            painted += &format!("\x1b[38;2;{red};{green};200;48;2;{green};{red};100m{letter}");
+        }
+        source.feed(format!("{painted}\x1b[0m\r\n").as_bytes()).expect("output must parse");
+    }
+    source.feed(b"\x1b[44mthe end").expect("output must parse");
+    let limit = 128 * 1024;
+    let latest = source.latest_replay_within(limit).expect("a part fits");
+    assert!((limit * 7 / 8..=limit).contains(&latest.len()), "{} of {limit}", latest.len());
+    let mut fresh = terminal(80, 5);
+    fresh.feed(latest.as_bytes()).expect("replay must parse");
+    let shown = |terminal: &mut DisplayTerminal| terminal.snapshot().expect("a snapshot").cells;
+    assert_eq!(shown(&mut fresh), shown(&mut source));
+    let [kept, whole] = [&mut fresh, &mut source].map(|terminal| formatted(terminal, FormatterFormat::Plain, None));
+    assert!(kept.len() >= limit / 4, "{} of {limit}", kept.len());
+    assert!(whole.ends_with(&kept), "{}", &kept[..200]);
+}
+
+#[test]
+fn one_endless_line_keeps_its_end_when_its_colors_do_not_fit() {
+    let mut source = terminal(80, 5);
+    source.feed(&b"\xc3\xa9".repeat(40_000)).expect("output must parse");
+    for _ in 0..2_000 {
+        source.feed(b"\x1b[31ma\x1b[32mb").expect("output must parse");
+    }
+    let limit = 20 * 1024;
+    let latest = source.latest_replay_within(limit).expect("a part fits");
+    assert!((limit * 7 / 8..=limit).contains(&latest.len()), "{} of {limit}", latest.len());
+    assert!(latest.contains(&"\u{e9}".repeat(1_000)));
 }
 
 #[test]
 fn no_byte_of_a_title_a_link_or_a_folder_makes_a_terminal_unreadable() {
     let mut linked = terminal(20, 3);
     linked.feed(b"\x1b]8;;https://e.com/\x9b\x1b\\in\x1b]8;;\x1b\\ out").expect("output must parse");
-    let replayed = linked.format_screen(replayable(), None).expect("a hostile link must not block a read");
+    let replayed = linked.format_screen(FormatterOptions::replay(), None).expect("a hostile link must not block a read");
     assert!(replayed.contains("https://e.com/%9B"), "{replayed:?}");
     let page = formatted(&mut linked, FormatterFormat::Html, None);
     assert!(page.contains("in") && page.contains("out"), "{page}");
@@ -646,11 +701,11 @@ fn no_byte_of_a_title_a_link_or_a_folder_makes_a_terminal_unreadable() {
         source.feed(&fed).expect("output must parse");
         source.feed(b"\x1b\\\x1b[0m\r\nmarker").expect("output must parse");
         for emit in [FormatterFormat::Plain, FormatterFormat::Html, FormatterFormat::Vt] {
-            let read = source.format_screen(FormatterOptions { emit, ..replayable() }, None);
+            let read = source.format_screen(FormatterOptions { emit, ..FormatterOptions::replay() }, None);
             let read = read.unwrap_or_else(|error| unreadable(seed, emit, &error));
             assert!(read.contains("marker"), "seed {seed} {emit:?} {read:?}");
         }
-        let replay = source.format_screen(replayable(), None).expect("read above");
+        let replay = source.format_screen(FormatterOptions::replay(), None).expect("read above");
         let mut fresh = terminal(20, 4);
         fresh.feed(replay.as_bytes()).expect("replay must parse");
         assert_eq!(formatted(&mut fresh, FormatterFormat::Plain, None), formatted(&mut source, FormatterFormat::Plain, None), "seed {seed}");

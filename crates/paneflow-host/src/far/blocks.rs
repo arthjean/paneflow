@@ -4,7 +4,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use paneflow_api::history::CLOSE_EMPTY_WORKSPACE_REVISION;
-use paneflow_api::methods::hosts::Host;
 use paneflow_api::methods::surface_type::Described;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -326,16 +325,6 @@ impl SessionHost {
         left
     }
 
-    fn machine_for_block(&self, host: &Host, saved: &Record) -> Result<Arc<Machine>, FarError> {
-        let machine = self.machines().reach(host, self.home())?;
-        if machine.host_id().as_deref() != Some(saved.machine.as_str()) {
-            return Err(FarError::invalid(
-                "the saved name now points to a different machine",
-            ));
-        }
-        Ok(machine)
-    }
-
     pub fn restore_remote_surface(
         &self,
         local_surface: u64,
@@ -420,17 +409,17 @@ impl SessionHost {
             if self.is_shutting_down() {
                 break;
             }
-            let host = match self.known_server(&saved.host) {
+            let machine = match self.known_server(&saved.host) {
+                Ok(host) => self
+                    .machines()
+                    .reach_owner(&host, self.home(), &saved.machine),
                 Err(error) if error.code == paneflow_wire::ErrorCode::NotFound => {
                     pending |= std::fs::remove_file(path).is_err();
                     continue;
                 }
-                host => host,
+                Err(_) => None,
             };
-            let Some(machine) = host
-                .ok()
-                .and_then(|host| self.machine_for_block(&host, &saved).ok())
-            else {
+            let Some(machine) = machine else {
                 pending = true;
                 continue;
             };

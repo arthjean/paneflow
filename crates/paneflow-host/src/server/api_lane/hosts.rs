@@ -163,11 +163,7 @@ impl Book {
     }
 
     fn open(home: &Path) -> Result<Self, ApiError> {
-        let declares = paneflow_home::init_lua_path_in(home).try_exists();
-        let error = match declares.and_then(|declares| match declares {
-            true => last_declared(home),
-            false => Ok(DeclaredHosts::default()),
-        }) {
+        let error = match last_declared(home) {
             Ok(declared) => return Self::read(home, declared),
             Err(error) => error.to_string(),
         };

@@ -874,6 +874,21 @@ fn final_text_from(
     }
 }
 
+fn in_color(
+    client: &mut HostClient,
+    session: &SessionId,
+    ended: SessionTextReply,
+) -> Result<SessionTextReply, HostClientError> {
+    if ended.live || !ended.available {
+        return Ok(ended);
+    }
+    match client.last_screen(session) {
+        Ok(Some(text)) => Ok(SessionTextReply { text, ..ended }),
+        Err(error) if error.is_server_leaving() => Err(error),
+        Ok(None) | Err(_) => Ok(ended),
+    }
+}
+
 fn ended_with_final_text(
     client: &mut HostClient,
     session: &SessionId,
@@ -883,7 +898,9 @@ fn ended_with_final_text(
     let ended = end.observed_generation;
     let started_again = std::cell::Cell::new(false);
     let mut read = || {
-        let reply = client.text(session);
+        let reply = client
+            .text(session)
+            .and_then(|text| in_color(client, session, text));
         started_again.set(client.inspect(session).is_ok_and(|now| {
             now.pending_launch || ended.is_some_and(|ended| ended != now.manifest.generation)
         }));

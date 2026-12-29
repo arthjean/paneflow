@@ -1,10 +1,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use super::settle::SavedPlace;
-use super::{Far, FarError, FarRequest, FarTerminal, Machine, Machines, Remote};
+use super::{Far, FarError, FarRequest, FarTerminal, Machine, Machines, Remote, lock};
 use paneflow_api::methods::hosts::Host;
 use paneflow_config::schema::SessionId;
 
@@ -131,6 +133,66 @@ pub(super) fn leave<T>(
     }
 }
 
+const LED_ELSEWHERE_CEILING: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug)]
+pub(super) struct LedElsewhere {
+    endpoints: Vec<String>,
+    wait: Duration,
+    until: Instant,
+}
+
+impl LedElsewhere {
+    fn again(previous: Option<&Self>, endpoints: &[String], now: Instant) -> Self {
+        let wait = previous
+            .filter(|previous| previous.endpoints == endpoints)
+            .map_or(super::RECONNECT_FIRST, |previous| {
+                previous.wait.saturating_mul(2).min(LED_ELSEWHERE_CEILING)
+            });
+        Self {
+            endpoints: endpoints.to_vec(),
+            wait,
+            until: now + wait,
+        }
+    }
+
+    fn holds(&self, endpoints: &[String], now: Instant) -> bool {
+        self.endpoints == endpoints && now < self.until
+    }
+}
+
+impl Machines {
+    pub(super) fn reach_owner(
+        &self,
+        server: &Host,
+        home: &Path,
+        owner: &str,
+    ) -> Option<Arc<Machine>> {
+        let connected = self.is_connected_to(&server.id);
+        if !connected
+            && self.host_id_of(&server.id).as_deref() != Some(owner)
+            && lock(&self.led_elsewhere)
+                .get(&server.id)
+                .is_some_and(|led| led.holds(&server.endpoints, Instant::now()))
+        {
+            return None;
+        }
+        let machine = self.reach(server, home).ok()?;
+        let answers = machine.host_id()?;
+        let mut led_elsewhere = lock(&self.led_elsewhere);
+        if answers == owner {
+            led_elsewhere.remove(&server.id);
+            return Some(machine);
+        }
+        if !connected {
+            let previous = led_elsewhere.get(&server.id);
+            let led = LedElsewhere::again(previous, &server.endpoints, Instant::now());
+            led_elsewhere.insert(server.id.clone(), led);
+        }
+        None
+    }
+}
+
 impl crate::host::SessionHost {
     pub fn resume_remote_closures(&self) {
         let thread = self.machines().saved_closures.get_or_init(|| {
@@ -254,17 +316,15 @@ impl crate::host::SessionHost {
             if !saved.closing {
                 continue;
             }
-            let machine = match self.known_server(&saved.host) {
-                Ok(host) => self.machines().reach(&host, self.home()).ok(),
-                Err(error) if error.code == paneflow_wire::ErrorCode::NotFound => {
+            let machine = match (self.known_server(&saved.host), &saved.machine) {
+                (Ok(host), Some(owner)) => self.machines().reach_owner(&host, self.home(), owner),
+                (Err(error), _) if error.code == paneflow_wire::ErrorCode::NotFound => {
                     pending |= std::fs::remove_file(path).is_err();
                     continue;
                 }
-                Err(_) => None,
+                _ => None,
             };
             if let Some(machine) = machine
-                && saved.machine.is_some()
-                && machine.host_id() == saved.machine
                 && machine.stop_terminal(&saved.terminal, false)
                 && saved
                     .terminal
@@ -376,5 +436,34 @@ impl Far {
         }
         machine.retire(&record.terminal);
         Self::attach(&machine, renewed, request, false).map_err(FarError::may_pass)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_leads_elsewhere_is_asked_less_and_less_until_its_address_changes() {
+        let endpoints = ["ws://lab".to_owned()];
+        let start = Instant::now();
+        let mut led = LedElsewhere::again(None, &endpoints, start);
+        let mut asked = Vec::new();
+        for second in 0..3_600 {
+            let now = start + Duration::from_secs(second);
+            if !led.holds(&endpoints, now) {
+                asked.push(second);
+                led = LedElsewhere::again(Some(&led), &endpoints, now);
+            }
+        }
+        assert_eq!(asked[..5], [1, 3, 7, 15, 31]);
+        assert!(asked.len() < 20, "{asked:?}");
+        let last: Vec<_> = asked.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(last.last(), Some(&300));
+        let moved = ["ws://elsewhere".to_owned()];
+        let now = start + Duration::from_secs(3_600);
+        assert!(!led.holds(&moved, now));
+        let led = LedElsewhere::again(Some(&led), &moved, now);
+        assert_eq!(led.wait, super::super::RECONNECT_FIRST);
     }
 }
