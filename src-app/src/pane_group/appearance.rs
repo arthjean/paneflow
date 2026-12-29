@@ -51,9 +51,26 @@ impl PaneAppearance {
         theme: &ColorPalette,
         floating: bool,
     ) -> Self {
+        let style = config.resolved_interface_style();
+        let glass = config.glass_panes_enabled();
+        let shape = if style == InterfaceStyle::Classic && glass && !floating {
+            match shape {
+                CardShape::Squircle(_) => CardShape::Squircle(px(0.)),
+                CardShape::Morph { radii, comfort } => {
+                    let card_radius = crate::app::constants::PANE_RADIUS * comfort;
+                    CardShape::Morph {
+                        radii: radii.map(|radius| (*radius - card_radius).max(px(0.))),
+                        comfort,
+                    }
+                }
+                CardShape::Flush(_) => shape,
+            }
+        } else {
+            shape
+        };
         Self {
-            style: config.resolved_interface_style(),
-            glass: config.glass_panes_enabled(),
+            style,
+            glass,
             shape,
             light: theme.appearance == PaletteAppearance::Light,
             floating,
@@ -353,6 +370,57 @@ mod tests {
                 .child(appearance.background(background, border))
                 .children(appearance.glow(false))
                 .child(appearance.border(background, border, false))
+        }
+    }
+
+    #[gpui::test]
+    fn glass_pane_background_and_glow_follow_the_interface_style(cx: &mut TestAppContext) {
+        let theme = crate::theme::default_dark();
+        let card = |style| {
+            let config = paneflow_config::schema::PaneFlowConfig {
+                interface_style: Some(style),
+                glass_panes: Some(true),
+                ..Default::default()
+            };
+            PaneAppearance::new(
+                &config,
+                crate::layout::CardFrame::Card.into(),
+                &theme,
+                false,
+            )
+        };
+        let fill = theme.background;
+        let (pane, cx) = cx.add_window_view(|_, _| PaneCard(card(InterfaceStyle::Rounded), fill));
+        cx.simulate_resize(size(px(400.), px(200.)));
+        for (style, radius) in [
+            (InterfaceStyle::Rounded, crate::app::constants::PANE_RADIUS),
+            (InterfaceStyle::Classic, px(0.)),
+        ] {
+            pane.update(cx, |pane, _| pane.0 = card(style));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let quads = window.painted_quads();
+                let glow = linear_gradient(
+                    180.,
+                    linear_color_stop(white().opacity(0.045), 0.),
+                    linear_color_stop(white().opacity(0.0279), 0.01),
+                );
+                for background in [fill.into(), glow] {
+                    let layer = quads
+                        .iter()
+                        .find(|q| {
+                            q.background == background
+                                && q.content_mask.bounds.contains(&q.bounds.origin)
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        layer.corner_radii,
+                        Corners::all(radius.scale(window.scale_factor())),
+                        "{style:?}"
+                    );
+                }
+            });
         }
     }
 

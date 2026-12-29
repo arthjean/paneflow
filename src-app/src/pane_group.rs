@@ -2457,9 +2457,13 @@ impl Render for PaneGroup {
         let terminal_selected = matches!(self.surface(), PaneSurface::Terminal(_));
         let body = self.active_pane().render_content(cx);
         let theme = crate::theme::active_palette();
-        let card_shape = self.card_shape();
-        let appearance =
-            PaneAppearance::new(&self.cached_config, card_shape, &theme, self.place.floating);
+        let appearance = PaneAppearance::new(
+            &self.cached_config,
+            self.card_shape(),
+            &theme,
+            self.place.floating,
+        );
+        let card_shape = appearance.shape;
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);
 
         let dim_target = if self.dimmed() {
