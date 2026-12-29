@@ -807,10 +807,11 @@ fn workspace_git_counts_make_room_for_actions_on_hover(cx: &mut TestAppContext) 
         "the counts use the action slot at rest"
     );
     assert_eq!(hovered.size, resting.size);
-    assert!(
-        hovered.right() < chevron.left() && chevron.right() < add_tab.left(),
-        "the counts clear the buttons"
+    assert_eq!(
+        chevron.left() - hovered.right(),
+        px(crate::app::sidebar::SIDEBAR_TITLE_ROW_GAP)
     );
+    assert!(chevron.right() < add_tab.left());
 
     cx.simulate_mouse_move(point(px(0.), px(0.)), None, gpui::Modifiers::none());
     cx.run_until_parked();

@@ -206,7 +206,7 @@ impl PaneFlowApp {
                     .justify_end()
                     .w(px(action_width * action_reveal))
                     .when(has_diffstat, |slot| {
-                        slot.ml(px(SIDEBAR_HEADING_GAP * action_reveal))
+                        slot.ml(px(SIDEBAR_TITLE_ROW_GAP * action_reveal))
                     })
                     .when(action_reveal < 1., |slot| slot.overflow_hidden())
                     .when(action_reveal > 0., |slot| {

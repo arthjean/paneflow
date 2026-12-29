@@ -719,17 +719,16 @@ pub(super) fn render_diffstat_counts(
         .text_size(crate::ui_primitives::LABEL_SM)
         .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
         .font_features(tabular_numerals())
-        .text_color(ui.text_muted_color)
         .children(counts.into_iter().filter(|&(_, count, _)| count > 0).map(
             |(sign, count, color)| {
                 div()
                     .flex()
                     .items_center()
+                    .text_color(color)
                     .child(
                         div()
                             .text_size(crate::ui_primitives::BODY)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
                             .child(sign),
                     )
                     .child(count.to_string())
