@@ -117,7 +117,8 @@ Nerd Font as the default.
    introduced.
 5. Motion explains state: hover, focus dim, sidebar slide, toast lifecycle.
    Nothing animates for decoration except the startup splash shimmer, the
-   update banner shimmer, and status spinners. Any new animation MUST read
+   update banner shimmer, the sidebar star field, and status spinners.
+   Any new animation MUST read
    `reduce_motion`; section 4.8 lists which existing ones do.
 6. Color carries meaning first: added, modified, deleted, conflict, and
    error keep their hues across themes.
@@ -360,7 +361,7 @@ to the surfaces named:
 | `#83c3ff`, light `#0369a1` | Workspace row and Agents section `Done` badge | Light blue completion signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
 | `#408fff` (`STATUS_DONE_RGBA`, 0.25 0.56 1.0) and `#f27a29` (`STATUS_BLOCKED_RGBA`, 0.95 0.48 0.16) | Tab row icon badge of a Done and of a Blocked tab, and the activity view's `Done` and `Blocked` headings | Fixed status hues, identical in every theme and appearance; Error uses `danger_color` |
 | `#1a6ff6` | Title bar update pill when a release is known or staged for restart | Solid update blue with a white glyph and label, no border, identical in every theme; white text holds 4.52:1 at rest, and hover darkens the lightness by 0.05 like `solid_button` (5.3:1) instead of lightening |
-| `#1a6ff6` at 0.30 to 0.07, light 0.16 to 0.04 | Sidebar star banner wash, a left-to-right gradient interpolated in Oklab; glyph `#8fb8ff`, light `#1a6ff6` (`star_banner_wash`, `star_banner_glyph_color`) | The update blue, so the one invitation in the app reads as a positive action and never as a status; the wash fades toward the dismiss button |
+| `#3553e2` at rest, `#1b48d5` on hover | Sidebar star banner | Solid blue in both themes. White dots fade near the white label to keep the letters clear. |
 | `hsl(40 85% 55%)` | Callout warning, plan usage `Warn` level | Severity hue independent of theme |
 | `#D97757` | Claude Code logo in the usage capsule, bubble, and Settings card | Brand mark color, identical in every theme |
 
@@ -554,6 +555,7 @@ changes nothing. It sits in the sidebar capsule at 16 px.
 | Pane header buttons | 120 ms | ease-out quint | Tint of the action buttons and the close glyph; the close slot itself toggles with the header hover |
 | Unfocused pane dim | 130 ms, scaled by distance | ease-out quint | Overlay of the terminal background |
 | Primary sidebar slide | 150 ms | cubic ease-out | Panel inset and gutter follow the width; double-clicking the resize handle glides the width back to the default on the same curve |
+| Sidebar star field | 350 ms fade after 150 ms, 2.9, 2.2 and 1.7 s per direction | ease-in-out | Three layers of six dots drift vertically between -3 and 3 px. Reduce Motion shows a still field immediately. |
 | Resize edge nudge | 220 ms | smoothstep out over the first 32 %, smoothstep home over the rest | `resize_edge`: a drag that reaches the floor or the ceiling of a resizable edge pushes it 5 px past the limit and brings it home, once per visit to the limit however long the pointer is held there; the stored size never leaves its range. Used by the Workspaces sidebar |
 | Resize detent settle | 120 ms | cubic ease-out | `resize_edge`: when a drag catches or leaves a detent, the edge eases over the gap instead of jumping, trailing the pointer by the detent reach at most. Used by the Workspaces sidebar's default width |
 | Workspaces rows | 150 ms | cubic ease-out | `SidebarRowMotion`: folding or unfolding a workspace folder, or filtering the rail, fades each tab row while its measured height grows or shrinks, the group gap below a folder follows the last row, and the folder glyph crossfades between `folder.svg` and `folder-open.svg`; a new toggle retargets from the current state, and a folder seen for the first time rests |
@@ -1186,12 +1188,14 @@ banner when the last manual check could not reach the feed (margin 6, height
 `Retry` button at 12 px Medium on `text_color` at 0.08 to 0.12, and a
 `dismiss_button`, both squircle 7 so they sit concentric in the banner; the
 banner itself is not clickable), the star banner in its place when it does not
-show, from the first launch until it is used or dismissed (the geometry of the
-manual-check banner filled with the star wash of 4.3, a 14 px `star` glyph in
-the star blue and `Star Paneflow on GitHub` at 12 px Medium on `text_color`, a
-tooltip naming the repository, and a `dismiss_button` at squircle 7, the only
-part with a hover state; a click opens the repository, and either action
-retires it for good through `~/.paneflow/star-prompt.json`), then a 36 px footer with a flexible
+show, from the first launch until it is used or dismissed (36 px tall, inset
+8 px on each side, squircle 14). The banner centers `Star on GitHub` in
+13 px Semibold over a field of white dots on solid blue. Below 180 px the
+label shortens to `Star`. The background darkens on hover and returns to
+its original blue on exit. The tooltip names the repository. The link opens it in the
+browser. The 24 px dismiss button has its own hover and click target.
+Either action retires the invitation through `~/.paneflow/star-prompt.json`.
+Below the banners, a 36 px footer has a flexible
 fully rounded capsule filter on the left and a 36 px icon-only Settings button on the right. The
 filter shows an outlined circle with three descending horizontal lines at rest
 and on hover. Only while the input is focused, it shows a solid circle with

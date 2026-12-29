@@ -563,6 +563,23 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
         "the Settings glyph balances the 20 px filter glyph"
     );
 
+    for width in [240., 180., 179., 120.] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.sidebar_resize =
+                    crate::app::sidebar::SidebarResize::restored(Some(width), false);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let link = bounds(cx, "sidebar-star-banner");
+        let dismiss = bounds(cx, "sidebar-star-dismiss");
+        assert_eq!(link.size.height, settings.size.height);
+        assert_eq!(link.center().y, dismiss.center().y);
+        assert!(link.right() <= dismiss.left());
+        assert!(dismiss.right() <= px(width));
+    }
+
     let narrowest = 44.;
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
@@ -573,6 +590,8 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     let narrow_settings = bounds(cx, "sidebar-settings-trigger");
+    assert!(cx.debug_bounds("sidebar-star-banner").is_none());
+    assert!(cx.debug_bounds("sidebar-star-dismiss").is_none());
     assert_eq!(
         (
             narrow_settings.bottom(),

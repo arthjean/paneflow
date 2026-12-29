@@ -2,13 +2,17 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Styled, div, prelude::*, px, svg,
+    Styled, div, prelude::*, px,
 };
 
 use crate::PaneFlowApp;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::squircle::squircle_background_fill;
-use crate::ui_primitives::{ROW_RADIUS, TooltipDelayExt, dismiss_button};
+use crate::ui_primitives::{
+    AnimatedHoverExt, BODY_EMPHASIS, ROW_RADIUS, TooltipDelayExt, dismiss_button,
+};
+
+mod field;
 
 const STAR_PROMPT_LABEL: &str = "Star Paneflow on GitHub";
 const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
@@ -91,38 +95,45 @@ impl PaneFlowApp {
         .detach();
     }
 
-    pub(crate) fn render_sidebar_star_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_sidebar_star_banner(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.star_prompt.is_due() {
             return None;
         }
-        let ui = crate::theme::active_palette();
+        let white = gpui::white();
         let dismiss = dismiss_button(
             "sidebar-star-dismiss",
-            "Dismiss",
-            ui.text_muted_color,
-            ui.text_color,
+            "Dismiss GitHub invitation",
+            white.opacity(0.8),
+            white,
         )
+        .debug_selector(|| "sidebar-star-dismiss".into())
         .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.dismiss_star_prompt(cx);
         }));
-        let banner = div()
+        let label = gpui::StyledText::new(if self.sidebar_width() < 180. {
+            "Star"
+        } else {
+            "Star on GitHub"
+        });
+        let stars = field::stars(label.layout().clone(), window, cx);
+        let link = div()
             .id("sidebar-star-banner")
+            .debug_selector(|| "sidebar-star-banner".into())
             .relative()
-            .mx(px(6.))
-            .mb(px(2.))
-            .h(px(30.))
-            .pl(px(8.))
-            .pr(px(3.))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pl(px(30.))
             .flex()
-            .flex_row()
             .items_center()
-            .gap(px(6.))
+            .justify_center()
             .cursor_pointer()
-            .child(squircle_background_fill(
-                ROW_RADIUS,
-                crate::app::constants::star_banner_wash(),
-            ))
+            .active(|style| style.opacity(0.75))
             .role(gpui::accesskit::Role::Link)
             .aria_label(STAR_PROMPT_LABEL)
             .delayed_tooltip(crate::ui_primitives::text_tooltip(display_url(
@@ -132,24 +143,32 @@ impl PaneFlowApp {
                 this.open_external_url(REPOSITORY_URL.to_string(), cx);
                 this.dismiss_star_prompt(cx);
             }))
-            .child(
-                svg()
-                    .size(px(14.))
-                    .flex_none()
-                    .path("icons/star.svg")
-                    .text_color(crate::app::constants::star_banner_glyph_color()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui.text_color)
-                    .truncate()
-                    .child(STAR_PROMPT_LABEL),
-            )
-            .child(dismiss);
+            .text_size(BODY_EMPHASIS)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(white)
+            .child(label);
+        let banner = div()
+            .id("sidebar-star-field")
+            .relative()
+            .mx(px(8.))
+            .mb(px(4.))
+            .h(px(36.))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .animated_hover_element(move |row, hover| {
+                let fill = crate::ui_primitives::lerp_color(
+                    gpui::rgb(0x3553e2).into(),
+                    gpui::rgb(0x1b48d5).into(),
+                    hover,
+                );
+                row.extend([
+                    squircle_background_fill(ROW_RADIUS, fill.into()),
+                    stars,
+                    link.into_any_element(),
+                    dismiss.into_any_element(),
+                ]);
+            });
         Some(banner.into_any_element())
     }
 }

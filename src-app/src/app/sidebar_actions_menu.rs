@@ -242,7 +242,7 @@ impl PaneFlowApp {
             .into_iter()
             .collect();
         if banners.is_empty() && !compact {
-            banners.extend(self.render_sidebar_star_banner(cx));
+            banners.extend(self.render_sidebar_star_banner(window, cx));
         }
         for banner in banners {
             footer = footer.child(crate::ui_primitives::clip_below_line(
