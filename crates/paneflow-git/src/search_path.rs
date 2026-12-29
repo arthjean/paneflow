@@ -1,4 +1,4 @@
-use std::cell::LazyCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -90,6 +90,16 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn let_time_pass(time: Duration) {
     LATER.set(LATER.get() + time);
+}
+
+#[cfg(test)]
+pub(crate) static FILES_LOOKED_FOR: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn is_a_file(place: &Path) -> bool {
+    #[cfg(test)]
+    FILES_LOOKED_FOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    place.is_file()
 }
 
 fn now() -> Instant {
@@ -389,52 +399,89 @@ pub(crate) fn link_into_a_pane(
     bases: &[PathBuf],
     panes: &[PathBuf],
 ) -> Option<PathBuf> {
-    let name = crate::leads::name_of_a_program(OsStr::new(name));
-    let names = START_THE_NAME_OF_A_PROGRAM_OF_GIT.map(|start| format!("{start}{name}"));
+    let places = LazyCell::new(|| panes.iter().map(|pane| place_of(pane)).collect());
+    let is_in_a_pane = |place: &Path| is_in_a_pane(place, panes, &places);
+    let searched_from = |base: Option<&Path>| {
+        let mut known = HashSet::new();
+        let mut searched: Vec<Searched> = Vec::new();
+        for folder in whole_folders_of(path, base) {
+            if known.insert(folder.clone()) && !is_in_a_pane(&folder) {
+                let links = Links::FollowedOnceUntilTheirFolderChanges;
+                let links = links_into_a_pane(&folder, panes, &is_in_a_pane, links);
+                searched.push(Searched {
+                    folder,
+                    links,
+                    programs: OnceCell::new(),
+                });
+            }
+        }
+        searched
+    };
     let paths = if bases.is_empty() {
-        vec![whole_folders_of(path, None)]
+        vec![searched_from(None)]
     } else {
-        let below = |base: &PathBuf| whole_folders_of(path, Some(base));
+        let below = |base: &PathBuf| searched_from(Some(base));
         bases.iter().map(below).collect()
     };
-    paths.iter().find_map(|folders| {
+    let name = crate::leads::name_of_a_program(OsStr::new(name));
+    let names = START_THE_NAME_OF_A_PROGRAM_OF_GIT.map(|start| format!("{start}{name}"));
+    let may_be_lost = |searched: &&Vec<Searched>| searched.iter().any(Searched::has_links);
+    paths.iter().filter(may_be_lost).find_map(|searched| {
         let mut names = names.iter();
-        names.find_map(|name| link_found_first(name, named_by, folders, panes))
+        names.find_map(|name| link_found_first(name, named_by, searched))
     })
 }
 
-fn link_found_first(
-    name: &str,
-    named_by: NamedBy,
-    folders: &[PathBuf],
-    panes: &[PathBuf],
-) -> Option<PathBuf> {
-    let places = LazyCell::new(|| panes.iter().map(|pane| place_of(pane)).collect());
-    let is_in_a_pane = |place: &Path| is_in_a_pane(place, panes, &places);
-    let has_the_name = |program: &OsStr| crate::leads::name_of_a_program(program) == name;
-    let mut lost = None;
-    let mut is_kept = false;
-    for folder in folders.iter().filter(|folder| !is_in_a_pane(folder)) {
-        let links = Links::FollowedOnceUntilTheirFolderChanges;
-        let links = links_into_a_pane(folder, panes, &is_in_a_pane, links);
-        let named = |link: &&PathBuf| link.file_name().is_some_and(has_the_name);
-        if let Some(link) = links.iter().find(named) {
-            if named_by == NamedBy::Ssh || cfg!(unix) && !is_kept {
-                return Some(link.clone());
-            }
-            lost.get_or_insert_with(|| link.clone());
-            continue;
-        }
-        if cfg!(unix) || links.is_empty() {
-            is_kept |= holds_a_program_named(folder, name);
-        } else if named_by != NamedBy::ASetup {
-            let mut entries = entries_of(folder).into_iter();
-            if entries.any(|(_, program)| has_the_name(&program)) {
-                lost.get_or_insert_with(|| links[0].clone());
-            }
-        }
+struct Searched {
+    folder: PathBuf,
+    links: Vec<PathBuf>,
+    programs: OnceCell<HashSet<String>>,
+}
+
+impl Searched {
+    fn programs(&self) -> &HashSet<String> {
+        self.programs.get_or_init(|| {
+            let entries = entries_of(&self.folder).into_iter();
+            entries
+                .map(|(_, program)| crate::leads::name_of_a_program(&program))
+                .collect()
+        })
     }
-    lost.filter(|_| !is_kept)
+
+    fn has_links(&self) -> bool {
+        !self.links.is_empty()
+    }
+}
+
+fn link_found_first(name: &str, named_by: NamedBy, searched: &[Searched]) -> Option<PathBuf> {
+    let has_the_name = |program: &OsStr| crate::leads::name_of_a_program(program) == name;
+    let named_in = |searched: &Searched| {
+        let named = |link: &&PathBuf| link.file_name().is_some_and(has_the_name);
+        searched.links.iter().find(named).cloned()
+    };
+    let named = searched
+        .iter()
+        .enumerate()
+        .find_map(|(at, searched)| Some((at, named_in(searched)?)));
+    if named_by == NamedBy::Ssh && named.is_some() {
+        return named.map(|(_, link)| link);
+    }
+    if cfg!(unix) {
+        let (at, link) = named?;
+        let mut before = searched[..at].iter();
+        let is_kept = before.any(|before| holds_a_program_named(&before.folder, name));
+        return (!is_kept).then_some(link);
+    }
+    let lost_with_its_folder = || {
+        let mut left_out = searched.iter().filter(|searched| searched.has_links());
+        let left_out = left_out.find(|left_out| left_out.programs().contains(name));
+        let left_out = left_out.filter(|_| named_by != NamedBy::ASetup);
+        left_out.map(|left_out| left_out.links[0].clone())
+    };
+    let lost = named.map(|(_, link)| link).or_else(lost_with_its_folder)?;
+    let mut kept = searched.iter().filter(|searched| !searched.has_links());
+    let is_kept = kept.any(|kept| holds_a_program_named(&kept.folder, name));
+    (!is_kept).then_some(lost)
 }
 
 fn links_into_a_pane(
@@ -667,9 +714,9 @@ fn holds_a_program_named(folder: &Path, name: impl AsRef<Path>) -> bool {
         let _refused = refused_unless_on_a_share(folder);
         let file = folder.join(&name);
         #[cfg(unix)]
-        return file.is_file() && refusing_programs::can_be_started(&file);
+        return is_a_file(&file) && refusing_programs::can_be_started(&file);
         #[cfg(windows)]
-        file.is_file()
+        is_a_file(&file)
     };
     holds_file() || cfg!(windows) && holds_program(folder, name.as_ref())
 }
@@ -680,7 +727,7 @@ fn holds_program(folder: &Path, program: &Path) -> bool {
     if cfg!(windows) && program.extension().is_none() {
         program.set_extension("exe");
     }
-    program.is_file()
+    is_a_file(&program)
 }
 
 fn is_in_a_pane(

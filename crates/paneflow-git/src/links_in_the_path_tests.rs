@@ -408,10 +408,8 @@ fn the_folder_of_a_link_is_back_at_the_launch_after_a_failure_that_passes() {
     let (bench, repo) = bench_with_a_tool_beside_a_link_into_a_pane();
     let hook = repo.join(".git/hooks/post-checkout");
     write_program(&hook, &format!("#!/bin/sh\n{TOOL} </dev/null\nexit 0\n"));
-    let killed = bench.at("own/killed");
-    write_program(&killed, "#!/bin/sh\nkill -9 $$\n");
 
-    write_them_for_the_shell(text_of(&killed).leak());
+    write_them_for_the_shell("/bin/sh\nkill -9 $$");
     asked(&repo, GitProfile::UserAction, &["switch", "-q", "other"]);
     assert_eq!(bench.ran(), [""; 0]);
 
@@ -552,6 +550,33 @@ fn a_hook_that_outlives_paneflow_still_starts_no_program_a_pane_wrote() {
     assert!(!shared.join("planted").exists());
     let said = std::fs::read_to_string(shared.join("said")).unwrap();
     assert!(said.contains("Paneflow does not run"), "{said}");
+}
+
+#[test]
+fn the_programs_a_setting_names_are_looked_for_nowhere_when_no_link_of_the_path_leads_into_a_pane()
+{
+    use std::sync::atomic::Ordering::Relaxed;
+    let looked_for = |settings: &str, profile: GitProfile| {
+        let (bench, _) = bench_with("pane");
+        let repo = repository_with_another_branch(&bench);
+        the_user_has(&bench, settings);
+        link(&bench.at("kept/tool.sh"), &bench.at("bin").join(TOOL));
+        give_the_path_with(&bench, &bench.at("bin"));
+        asked(&repo, profile, &["status", "--porcelain"]);
+        crate::search_path::FILES_LOOKED_FOR.store(0, Relaxed);
+        asked(&repo, profile, &["status", "--porcelain"]);
+        crate::search_path::FILES_LOOKED_FOR.load(Relaxed)
+    };
+    let filter =
+        format!("[filter \"planted\"]\n\tclean = {TOOL} clean -- %f\n\tsmudge = {TOOL} | cat\n");
+    let folders = std::env::split_paths(&path_of_the_tests()).count();
+    for profile in [GitProfile::Probe, GitProfile::UserAction] {
+        let [without, with] = ["", &filter].map(|settings| looked_for(settings, profile));
+        assert!(
+            with < without + folders,
+            "{with} files, {without} without a filter"
+        );
+    }
 }
 
 #[test]
