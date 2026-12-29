@@ -141,6 +141,10 @@ fn main() -> ExitCode {
         notify_session_end(tool, interrupted_exit);
     }
 
+    #[cfg(windows)]
+    if let Some(exit_code) = agent_exit {
+        std::process::exit(exit_code);
+    }
     code
 }
 

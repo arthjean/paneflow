@@ -4536,6 +4536,123 @@ fn every_read_across_a_session_exit_answers_with_its_text() {
     }
 }
 
+struct RestartedProgram {
+    _home: tempfile::TempDir,
+    host: Arc<SessionHost>,
+    session: SessionId,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+fn a_restarted_program_whose_last_output_is_being_recorded() -> RestartedProgram {
+    const PATIENCE: Duration = Duration::from_secs(30);
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("two-runs"), short_scan()).unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let print = |marker: &str| {
+        let line = if cfg!(windows) {
+            format!("echo {marker}_R^UN\r")
+        } else {
+            format!("echo {marker}_R''UN\n")
+        };
+        let shown = format!("{marker}_RUN");
+        host.input(&session, None, line.into_bytes()).unwrap();
+        assert!(wait_until(PATIENCE, || {
+            host.text(&session)
+                .is_ok_and(|read| read.text.contains(&shown))
+        }));
+    };
+    print("FIRST");
+    host.input(&session, None, b"exit\r".to_vec()).unwrap();
+    assert!(wait_until(PATIENCE, || {
+        host.text(&session)
+            .is_ok_and(|read| !read.live && read.text.contains("FIRST_RUN"))
+    }));
+    host.restart(&session, None).unwrap();
+    print("SECOND");
+    let (told, reached) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::FinalOutput {
+            told.send(()).unwrap();
+            let _ = held.lock().unwrap().recv_timeout(PATIENCE);
+        }
+    }));
+    host.input(&session, None, b"exit\r".to_vec()).unwrap();
+    reached.recv_timeout(PATIENCE).unwrap();
+    RestartedProgram {
+        _home: home,
+        host,
+        session,
+        release,
+    }
+}
+
+#[test]
+fn the_last_output_of_a_restarted_program_is_never_the_one_of_its_previous_run() {
+    let ended = a_restarted_program_whose_last_output_is_being_recorded();
+    let read = std::thread::scope(|scope| {
+        let read = scope.spawn(|| ended.host.text(&ended.session));
+        std::thread::sleep(Duration::from_millis(100));
+        ended.release.send(()).unwrap();
+        read.join().unwrap().unwrap()
+    });
+    assert!(
+        read.text.contains("SECOND_RUN") && !read.text.contains("FIRST_RUN"),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn a_read_that_waits_for_the_last_output_stops_when_the_program_starts_again() {
+    const PATIENCE: Duration = Duration::from_secs(30);
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("replaced"), short_scan()).unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let (told, reached) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::FinalOutput {
+            let _ = told.send(());
+            let _ = held.lock().unwrap().recv_timeout(PATIENCE);
+        }
+    }));
+    host.input(&session, None, b"exit\r".to_vec()).unwrap();
+    reached.recv_timeout(PATIENCE).unwrap();
+    let read = std::thread::scope(|scope| {
+        let read = scope.spawn(|| host.text(&session));
+        std::thread::sleep(Duration::from_millis(100));
+        host.restart(&session, None).unwrap();
+        read.join().unwrap()
+    });
+    release.send(()).unwrap();
+    assert!(
+        read.as_ref().is_ok_and(|read| read.live)
+            || matches!(read, Err(HostError::LaunchPending(_))),
+        "the read answers for the program that runs now: {read:?}"
+    );
+    drop(release);
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
+fn a_last_output_that_takes_long_to_record_is_late_and_not_gone() {
+    let ended = a_restarted_program_whose_last_output_is_being_recorded();
+    let read = ended.host.text(&ended.session);
+    ended.release.send(()).unwrap();
+    assert!(
+        matches!(&read, Err(HostError::Runtime(RuntimeError::Deadline(_)))),
+        "{read:?}"
+    );
+    assert!(wait_until(Duration::from_secs(30), || {
+        ended
+            .host
+            .text(&ended.session)
+            .is_ok_and(|read| read.text.contains("SECOND_RUN"))
+    }));
+}
+
 #[cfg(target_os = "linux")]
 fn children_of_this_process() -> Vec<u32> {
     let mut children = Vec::new();

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Window};
+use paneflow_api::methods::facts::exit_code_text;
 use paneflow_config::schema::{NotificationSound, NotificationsConfig};
 use paneflow_host::pane_facts::ProgramRecord;
 use paneflow_sound::Cue;
@@ -530,7 +531,10 @@ impl PaneFlowApp {
             surface_id,
             ToastKind::Terminal,
             format!("{} - Exited unexpectedly", agent.display_name()),
-            format!("{origin}: exited with code {exit_code}"),
+            format!(
+                "{origin}: exited with code {}",
+                exit_code_text(i64::from(exit_code))
+            ),
             cx,
         );
     }

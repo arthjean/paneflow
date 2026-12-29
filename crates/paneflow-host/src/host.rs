@@ -214,6 +214,14 @@ struct SessionRecord {
     remote_close_queued: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AwaitedText {
+    Recorded,
+    Replaced,
+    Late,
+    Never,
+}
+
 enum ReadText {
     BeforeItsEnd(SessionText),
     Settled(SessionText),
@@ -2826,6 +2834,8 @@ impl SessionHost {
             guard.facts.program_records.clear();
             self.reset_program_records(session);
             guard.runtime = None;
+            guard.final_output = None;
+            self.completed_records.notify_all();
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();
             guard.launch.args.clone_from(&kept_args);
@@ -4115,28 +4125,47 @@ impl SessionHost {
     pub fn text(&self, session: &SessionId) -> Result<SessionText, HostError> {
         let deadline = Instant::now() + FINAL_TEXT_SETTLE_DEADLINE;
         loop {
+            let generation = self
+                .lock_sessions()
+                .get(session)
+                .map(SessionRecord::generation);
             match self.text_now(session) {
                 Err(
-                    HostError::SessionNotLive(_)
-                    | HostError::Runtime(RuntimeError::NotLive | RuntimeError::Gone),
-                ) if self.final_text_settled(session, deadline) => {}
-                Ok(ReadText::BeforeItsEnd(_)) if self.final_text_settled(session, deadline) => {}
-                Ok(ReadText::BeforeItsEnd(text) | ReadText::Settled(text)) => return Ok(text),
+                    error @ (HostError::SessionNotLive(_)
+                    | HostError::Runtime(RuntimeError::NotLive | RuntimeError::Gone)),
+                ) => match self.await_final_text(session, generation, deadline) {
+                    AwaitedText::Recorded | AwaitedText::Replaced => {}
+                    AwaitedText::Late => {
+                        return Err(RuntimeError::Deadline(FINAL_TEXT_SETTLE_DEADLINE).into());
+                    }
+                    AwaitedText::Never => return Err(error),
+                },
+                Ok(ReadText::BeforeItsEnd(text)) => {
+                    match self.await_final_text(session, generation, deadline) {
+                        AwaitedText::Recorded | AwaitedText::Replaced => {}
+                        AwaitedText::Late | AwaitedText::Never => return Ok(text),
+                    }
+                }
+                Ok(ReadText::Settled(text)) => return Ok(text),
                 Err(error) => return Err(error),
             }
         }
     }
 
-    fn final_text_settled(&self, session: &SessionId, deadline: Instant) -> bool {
+    fn await_final_text(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        deadline: Instant,
+    ) -> AwaitedText {
         let mut sessions = self.lock_sessions();
         let mut waited = false;
-        while sessions
-            .get(session)
-            .is_some_and(SessionRecord::awaits_final_text)
-        {
+        while sessions.get(session).is_some_and(|record| {
+            Some(record.generation()) == generation && record.awaits_final_text()
+        }) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return false;
+                return AwaitedText::Late;
             }
             waited = true;
             sessions = self
@@ -4145,7 +4174,10 @@ impl SessionHost {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
-        waited
+        if sessions.get(session).map(SessionRecord::generation) != generation {
+            return AwaitedText::Replaced;
+        }
+        let recorded = waited
             || sessions.get(session).is_some_and(|record| {
                 record
                     .manifest
@@ -4153,7 +4185,12 @@ impl SessionHost {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .final_output
                     .is_some()
-            })
+            });
+        if recorded {
+            AwaitedText::Recorded
+        } else {
+            AwaitedText::Never
+        }
     }
 
     fn text_now(&self, session: &SessionId) -> Result<ReadText, HostError> {

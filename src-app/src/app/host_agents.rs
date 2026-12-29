@@ -6,6 +6,7 @@ use gpui::Context;
 use paneflow_agents::host_row::{
     HostAgentRow, host_observed_agent, row_from_event, row_from_snapshot, seed_projected_session,
 };
+use paneflow_api::methods::facts::signed_exit_code;
 use paneflow_config::schema::SessionId;
 use paneflow_ipc_client::agent::AgentState;
 use serde_json::{Value, json};
@@ -655,7 +656,7 @@ impl PaneFlowApp {
             && let Some(exit_code) = frame
                 .get("exit_code")
                 .and_then(Value::as_i64)
-                .and_then(|code| i32::try_from(code).ok())
+                .and_then(signed_exit_code)
             && let Some(row) = row.as_ref()
             && let Some(tool) = row.tool
         {

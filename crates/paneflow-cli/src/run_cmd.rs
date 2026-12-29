@@ -1,13 +1,15 @@
 use std::time::{Duration, Instant};
 
 use clap::{ArgAction, Args};
-use paneflow_api::methods::facts::SessionLifecycle;
+use paneflow_api::methods::facts::{SessionLifecycle, exit_code_text, signed_exit_code};
 use paneflow_api::methods::surface_type::{Created, Described};
 use paneflow_api::methods::target::{ResolveParams, TargetCandidate, TargetKind, TargetScope};
 use serde_json::{Map, Value, json};
 
 use super::server::Server;
-use super::{CliError, EXIT_OK, EXIT_TIMEOUT, EXIT_UNREACHABLE, print_json, selector};
+use super::{
+    CliError, EXIT_OK, EXIT_RUNTIME, EXIT_TIMEOUT, EXIT_UNREACHABLE, print_json, selector,
+};
 
 const FIRST_PLACEHOLDER: u64 = 1 << 52;
 
@@ -299,18 +301,24 @@ fn place(
     Ok(())
 }
 
-fn wait(client: &Server, session: &str, timeout: Option<Duration>) -> Result<i32, CliError> {
+pub(super) fn status_that_repeats(code: i64) -> i32 {
+    let status = signed_exit_code(code).unwrap_or(EXIT_RUNTIME);
+    let kept_by_the_system = if cfg!(windows) { status } else { status & 0xFF };
+    if status != 0 && kept_by_the_system == 0 {
+        EXIT_RUNTIME
+    } else {
+        status
+    }
+}
+
+fn wait(client: &Server, session: &str, timeout: Option<Duration>) -> Result<i64, CliError> {
     let started = Instant::now();
     loop {
         let reply = call(client, "session.inspect", json!({"session":session}))?;
         let lifecycle: SessionLifecycle = serde_json::from_value(reply["lifecycle"].clone())
             .map_err(|error| CliError::runtime(format!("invalid session status: {error}")))?;
         match lifecycle {
-            SessionLifecycle::Exited { code, .. } => {
-                return i32::try_from(code).map_err(|_| {
-                    CliError::runtime(format!("program exit code out of range: {code}"))
-                });
-            }
+            SessionLifecycle::Exited { code, .. } => return Ok(code),
             SessionLifecycle::Failed { reason } | SessionLifecycle::Unverified { reason } => {
                 return Err(CliError::runtime(reason));
             }
@@ -427,9 +435,34 @@ fn launch(client: &Server, args: LaunchArgs, command: &[String]) -> Result<i32, 
     if args.json {
         print_json(&json!({"surface_id":surface,"session":created.session,"exit_code":exit_code}))?;
     } else if let Some(code) = exit_code {
-        println!("Program exited with code {code}.");
+        println!("Program exited with code {}.", exit_code_text(code));
     } else {
         println!("Started surface {surface}.");
     }
-    Ok(exit_code.unwrap_or(EXIT_OK))
+    Ok(exit_code.map_or(EXIT_OK, status_that_repeats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_program_never_makes_the_command_succeed() {
+        assert_eq!(status_that_repeats(0), 0);
+        assert_eq!(status_that_repeats(3), 3);
+        assert_eq!(
+            status_that_repeats(0xC000_0005),
+            0xC000_0005_u32.cast_signed()
+        );
+        assert_eq!(
+            status_that_repeats(0x1_0000_0000),
+            EXIT_RUNTIME,
+            "a code no process can leave"
+        );
+        let low_byte_is_zero = status_that_repeats(256);
+        assert_eq!(
+            low_byte_is_zero,
+            if cfg!(windows) { 256 } else { EXIT_RUNTIME }
+        );
+    }
 }

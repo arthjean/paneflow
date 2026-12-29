@@ -1786,6 +1786,12 @@ fn a_restarted_program_that_ends_at_once_leaves_its_own_end_in_every_window(
                 && bench.text_in(window).contains("brief-program")
         })
     });
+    if cfg!(windows) {
+        for window in &windows {
+            assert!(matches!(bench.shown_in(window).1, HostLinkState::Ended(end)
+                    if end.detail == "Session ended (exit 0xC000013A)"));
+        }
+    }
     assert_eq!(bench.generation(&session), 2);
     assert!(bench.running().is_empty());
     bench.close(windows);

@@ -1,13 +1,13 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use paneflow_api::methods::facts::SessionLifecycle;
+use paneflow_api::methods::facts::{SessionLifecycle, exit_code_text};
 use paneflow_api::methods::target::{ResolveParams, TargetCandidate, TargetKind, TargetStatus};
 use serde_json::{Value, json};
 
-use super::run_cmd::Scope;
+use super::run_cmd::{Scope, status_that_repeats};
 use super::server::Server;
-use super::{CliError, EXIT_OK, EXIT_TIMEOUT, selector};
+use super::{CliError, EXIT_TIMEOUT, selector};
 
 struct Target {
     kind: TargetKind,
@@ -40,12 +40,12 @@ impl Target {
         Ok(Self { kind, id, session })
     }
 
-    fn report(&self, status: &str, code: i32) -> Value {
+    fn report(&self, status: &str, code: i64) -> Value {
         json!({"kind": self.kind, "id": self.id, "session": self.session,
             "status": status, "exit_code": code})
     }
 
-    fn ended(&self, client: &Server) -> Result<Option<(i32, Value)>, CliError> {
+    fn ended(&self, client: &Server) -> Result<Option<(i64, Value)>, CliError> {
         if let Some(session) = &self.session {
             match client.raw("session.inspect", json!({"session": session})) {
                 Ok(reply) => {
@@ -56,9 +56,6 @@ impl Target {
                             })?;
                     return match state {
                         SessionLifecycle::Exited { code, signal } => {
-                            let code = i32::try_from(code).map_err(|_| {
-                                CliError::runtime(format!("program exit code out of range: {code}"))
-                            })?;
                             let mut report = self.report("exited", code);
                             if let Some(signal) = signal {
                                 report["signal"] = json!(signal);
@@ -85,7 +82,7 @@ impl Target {
             },
         )?;
         match result.first().map(|row| row.status) {
-            Some(TargetStatus::NotFound) => Ok(Some((EXIT_OK, self.report("closed", EXIT_OK)))),
+            Some(TargetStatus::NotFound) => Ok(Some((0, self.report("closed", 0)))),
             Some(TargetStatus::Resolved) => Ok(None),
             _ => Err(CliError::runtime(
                 "the server did not return the state of the selected target",
@@ -107,10 +104,10 @@ pub(super) fn run(
         if let Some((code, report)) = target.ended(client)? {
             if json {
                 super::print_json(&report)?;
-            } else if code != EXIT_OK {
-                eprintln!("Program exited with code {code}.");
+            } else if code != 0 {
+                eprintln!("Program exited with code {}.", exit_code_text(code));
             }
-            return Ok(code);
+            return Ok(status_that_repeats(code));
         }
         let poll = Duration::from_millis(100);
         let pause = limit.map_or(poll, |limit| {

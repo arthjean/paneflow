@@ -5,6 +5,7 @@ use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, KeyContext, MouseButton, Render, Styled, Window, div, prelude::*,
 };
+use paneflow_api::methods::facts::is_windows_status;
 use paneflow_config::schema::{CursorShader, TerminalConfig, TerminalSurfaceProfile};
 use paneflow_layout::WorkspaceId;
 
@@ -1639,7 +1640,6 @@ impl TerminalView {
     }
 }
 
-const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013Au32 as i32;
 const UNKNOWN_EXIT_CODE: i32 = -1;
 
 pub(crate) fn exit_closes_pane(
@@ -1648,7 +1648,8 @@ pub(crate) fn exit_closes_pane(
     signal: Option<&str>,
     policy: paneflow_config::schema::TerminalExitPolicy,
 ) -> bool {
-    let stopped = signal.is_some() || code == STATUS_CONTROL_C_EXIT || code == UNKNOWN_EXIT_CODE;
+    let stopped =
+        signal.is_some() || code == UNKNOWN_EXIT_CODE || is_windows_status(i64::from(code));
     policy.on_completion
         && !stopped
         && (code == 0 || runtime > std::time::Duration::from_millis(policy.quick_exit_threshold_ms))
@@ -2516,8 +2517,12 @@ mod tests {
         );
         assert!(!check(long, 0, Some("SIGHUP")), "a signal is a stop");
         assert!(
-            !check(long, STATUS_CONTROL_C_EXIT, None),
+            !check(long, 0xC000_013Au32.cast_signed(), None),
             "a forced host stop on Windows is a stop"
+        );
+        assert!(
+            !check(long, 0xC000_0005_u32.cast_signed(), None),
+            "a crash on Windows stays, as a signal does elsewhere"
         );
         assert!(
             !check(long, UNKNOWN_EXIT_CODE, None),

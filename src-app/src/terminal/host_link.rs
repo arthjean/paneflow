@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use paneflow_api::methods::facts::{exit_code_text, signed_exit_code};
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use paneflow_host::data_stream::StreamOpenError;
 use paneflow_host::protocol::{
-    ClientHello, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING, ERR_OWNERSHIP_UNRESOLVED,
-    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE,
+    ClientHello, ERR_DEADLINE, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING,
+    ERR_OWNERSHIP_UNRESOLVED, ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE,
 };
 use paneflow_host::{
     BootstrapError, CellSize, CreateSession, HostClient, HostClientError, SessionAppearance,
-    SessionReconnection, SessionRow, SessionSummary,
+    SessionReconnection, SessionRow, SessionSummary, SessionTextReply,
 };
 
 use super::pty_session::SpawnParams;
@@ -260,7 +261,7 @@ pub(crate) struct HostLinkEnd {
     sandbox: Option<Box<SandboxRequest>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FinalText {
     pub(crate) text: String,
     pub(crate) available: bool,
@@ -331,7 +332,9 @@ impl HostLinkEnd {
     pub(crate) fn exited(code: i32, signal: Option<String>) -> Self {
         let detail = match &signal {
             Some(signal) => format!("Session ended ({signal})"),
-            None if code != 0 => format!("Session ended (exit {code})"),
+            None if code != 0 => {
+                format!("Session ended (exit {})", exit_code_text(i64::from(code)))
+            }
             None => "Session ended".to_string(),
         };
         Self {
@@ -433,7 +436,7 @@ impl HostLinkEnd {
             SessionReconnection::Starting => Self::starting(),
             SessionReconnection::Unverified { reason } => Self::unverified(reason),
             SessionReconnection::Exited { code, signal } => {
-                Self::exited(i32::try_from(code).unwrap_or(-1), signal)
+                Self::exited(signed_exit_code(code).unwrap_or(-1), signal)
             }
             SessionReconnection::Failed { reason } => Self {
                 kind: HostLinkEndKind::Failed,
@@ -782,23 +785,64 @@ pub(crate) enum ResolveOutcome {
     ShowsAnother(SessionId),
 }
 
-fn final_text_of(client: &mut HostClient, session: &SessionId) -> Option<FinalText> {
-    let reply = client.text(session).ok()?;
-    Some(FinalText {
-        text: reply.text,
-        available: reply.available,
-        complete: reply.complete,
-    })
+const FINAL_TEXT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+const FINAL_TEXT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn final_text_from(
+    mut read: impl FnMut() -> Result<SessionTextReply, HostClientError>,
+    patience: std::time::Duration,
+    abandoned: &dyn Fn() -> bool,
+) -> Option<FinalText> {
+    let deadline = std::time::Instant::now() + patience;
+    let mut so_far = None;
+    loop {
+        match read() {
+            Ok(reply) => {
+                let still_recorded = reply.live;
+                so_far = Some(FinalText {
+                    text: reply.text,
+                    available: reply.available,
+                    complete: reply.complete,
+                });
+                if !still_recorded {
+                    return so_far;
+                }
+            }
+            Err(error) if error.code() == Some(ERR_DEADLINE) => {}
+            Err(_) => return so_far,
+        }
+        if abandoned() || std::time::Instant::now() >= deadline {
+            return so_far;
+        }
+        std::thread::sleep(FINAL_TEXT_RETRY);
+    }
 }
 
 fn ended_with_final_text(
     client: &mut HostClient,
     session: &SessionId,
     mut end: HostLinkEnd,
+    abandoned: &dyn Fn() -> bool,
 ) -> ResolveOutcome {
+    let ended = end.observed_generation;
+    let started_again = std::cell::Cell::new(false);
+    let mut read = || {
+        let reply = client.text(session);
+        started_again.set(client.inspect(session).is_ok_and(|now| {
+            now.pending_launch || ended.is_some_and(|ended| ended != now.manifest.generation)
+        }));
+        reply
+    };
     let final_text = matches!(end.kind, HostLinkEndKind::Exited { .. })
-        .then(|| final_text_of(client, session))
-        .flatten();
+        .then(|| {
+            final_text_from(&mut read, FINAL_TEXT_PATIENCE, &|| {
+                started_again.get() || abandoned()
+            })
+        })
+        .map(|text| text.unwrap_or_default());
+    if started_again.get() {
+        return ResolveOutcome::Starting;
+    }
     end.note_final_output(final_text.as_ref());
     ResolveOutcome::Ended(end, final_text)
 }
@@ -938,14 +982,24 @@ fn resolve_unless(
         },
         (SessionIntent::Create, Some(summary)) => {
             let end = end_of(&client, &summary);
-            return Ok(ended_with_final_text(&mut client, &request.session, end));
+            return Ok(ended_with_final_text(
+                &mut client,
+                &request.session,
+                end,
+                abandoned,
+            ));
         }
         (SessionIntent::Reattach, None) => {
             return Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None));
         }
         (SessionIntent::Reattach, Some(summary)) => {
             let end = end_of(&client, &summary);
-            return Ok(ended_with_final_text(&mut client, &request.session, end));
+            return Ok(ended_with_final_text(
+                &mut client,
+                &request.session,
+                end,
+                abandoned,
+            ));
         }
         (SessionIntent::Restart { .. }, None) => {
             return Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None));
@@ -953,7 +1007,12 @@ fn resolve_unless(
         (SessionIntent::Restart { expected }, Some(summary)) => {
             let end = end_of(&client, &summary);
             if !end.restartable() || expected.is_none() {
-                return Ok(ended_with_final_text(&mut client, &request.session, end));
+                return Ok(ended_with_final_text(
+                    &mut client,
+                    &request.session,
+                    end,
+                    abandoned,
+                ));
             }
             let restarted = client.restart_in_surface(
                 &request.session,
@@ -971,7 +1030,12 @@ fn resolve_unless(
                         }
                         Some(current) => {
                             let end = end_of(&client, &current);
-                            return Ok(ended_with_final_text(&mut client, &request.session, end));
+                            return Ok(ended_with_final_text(
+                                &mut client,
+                                &request.session,
+                                end,
+                                abandoned,
+                            ));
                         }
                         None => return Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None)),
                     }
@@ -1051,7 +1115,7 @@ fn resolve_on(
         }
         Ok(Some(summary)) => {
             let end = end_of(&client, &summary);
-            Ok(ended_with_final_text(&mut client, &session, end))
+            Ok(ended_with_final_text(&mut client, &session, end, abandoned))
         }
         Ok(None) => Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None)),
         Err(error) if error.code() == Some(paneflow_host::worker_lane::ERR_NOT_FOUND) => {
@@ -1085,7 +1149,7 @@ fn attach_live(
                     return Ok(ResolveOutcome::Starting);
                 }
                 let end = end_of(client, &current);
-                return Ok(ended_with_final_text(client, &session, end));
+                return Ok(ended_with_final_text(client, &session, end, abandoned));
             }
             let end = HostLinkEnd::missing().of_a_pane_launched_as(&live.manifest);
             return Ok(ResolveOutcome::Ended(end, None));
@@ -1766,6 +1830,103 @@ mod tests {
         assert_eq!(workspace_to_assign(None, Some(&layout)), Some(&layout));
         assert_eq!(workspace_to_assign(Some(&layout), Some(&layout)), None);
         assert_eq!(workspace_to_assign(Some(&stale), None), None);
+    }
+
+    #[test]
+    fn a_program_that_crashed_on_windows_ends_with_the_code_windows_gave_it() {
+        let end = |code| {
+            HostLinkEnd::from_reconnection(
+                SessionReconnection::Exited { code, signal: None },
+                SessionGeneration::FIRST,
+            )
+            .detail
+        };
+        assert_eq!(end(0xC000_0005), "Session ended (exit 0xC0000005)");
+        assert_eq!(end(0xC000_013A), "Session ended (exit 0xC000013A)");
+        assert_eq!(end(0xFFFF_FFFF), "Session ended (exit -1)");
+        assert_eq!(end(3), "Session ended (exit 3)");
+    }
+
+    fn read_of(text: &str, live: bool) -> Result<SessionTextReply, HostClientError> {
+        Ok(SessionTextReply {
+            text: text.to_owned(),
+            live,
+            available: true,
+            complete: !live,
+        })
+    }
+
+    #[test]
+    fn a_window_waits_for_the_last_lines_the_server_still_records() {
+        let late = Err(HostClientError::Rpc {
+            code: ERR_DEADLINE,
+            message: "still recording".to_owned(),
+            data: None,
+        });
+        let mut answers = vec![late, read_of("cut", true), read_of("whole", false)].into_iter();
+        let shown = final_text_from(
+            || answers.next().expect("no read after the recorded text"),
+            std::time::Duration::from_secs(30),
+            &|| false,
+        );
+        assert_eq!(shown.map(|shown| shown.text).as_deref(), Some("whole"));
+        assert_eq!(answers.count(), 0);
+    }
+
+    #[test]
+    fn a_window_closed_while_it_waits_for_the_last_lines_asks_no_more() {
+        let mut asked = 0;
+        let shown = final_text_from(
+            || {
+                asked += 1;
+                read_of("cut", true)
+            },
+            std::time::Duration::from_secs(30),
+            &|| true,
+        );
+        assert_eq!(shown.map(|shown| shown.text).as_deref(), Some("cut"));
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_program_restarted_before_its_last_lines_are_read_is_looked_at_again() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
+        let session = host
+            .create(CreateSession {
+                shell: Some(TEST_SHELL.into()),
+                cwd: Some(home.path().display().to_string()),
+                ..CreateSession::default()
+            })
+            .unwrap()
+            .manifest
+            .session;
+        let server =
+            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                .unwrap();
+        let mut client = connect_to_home(&HostEndpoint {
+            home: home.path().to_path_buf(),
+            endpoint,
+        })
+        .map_err(|error| error.to_string())
+        .unwrap();
+        host.stop(&session, None).unwrap();
+        let summary = inspect_optional(&mut client, &session).unwrap().unwrap();
+        let end = end_of(&client, &summary);
+        assert!(matches!(end.kind, HostLinkEndKind::Exited { .. }));
+        host.restart(&session, None).unwrap();
+        let while_it_runs = ended_with_final_text(&mut client, &session, end.clone(), &|| false);
+        host.stop(&session, None).unwrap();
+        let once_it_ended = ended_with_final_text(&mut client, &session, end, &|| false);
+        server.stop().unwrap();
+        assert!(matches!(while_it_runs, ResolveOutcome::Starting));
+        assert!(matches!(once_it_ended, ResolveOutcome::Starting));
     }
 
     #[test]

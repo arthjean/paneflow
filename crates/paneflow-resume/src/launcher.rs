@@ -261,7 +261,7 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
     };
     report_started(&handoff.attempt, child.id());
     match child.wait() {
-        Ok(status) => exit_code_from_status(&status),
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => {
             eprintln!("{LAUNCHER_STEM}: {}: {error}", handoff.argv[0]);
             ExitCode::from(1)
@@ -274,14 +274,6 @@ fn windows_command(program: &Path, argv: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command.args(argv.iter().skip(1));
     command
-}
-
-#[cfg(windows)]
-fn exit_code_from_status(status: &std::process::ExitStatus) -> ExitCode {
-    status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .map_or(ExitCode::from(1), ExitCode::from)
 }
 
 fn report_started(attempt: &str, pid: u32) {

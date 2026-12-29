@@ -518,8 +518,11 @@ mod tests {
 
     impl Announcer {
         fn start() -> Self {
+            Self::start_with(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" })
+        }
+
+        fn start_with(shell: &str) -> Self {
             let home = tempfile::tempdir().unwrap();
-            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
             std::fs::write(
                 home.path().join("paneflow.json"),
                 json!({"default_shell": shell, "shell_integration": false}).to_string(),
@@ -1233,7 +1236,11 @@ mod tests {
         use crate::terminal::host_link::{HostLinkEndKind, HostLinkState};
 
         cx.executor().allow_parking();
-        let announcer = Announcer::start();
+        let announcer = Announcer::start_with(if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "/bin/sh"
+        });
         let (view, _, cx) = announcer.window(cx);
         let shown = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| match &view.terminal.host_link {
@@ -1248,7 +1255,7 @@ mod tests {
                 "@echo off\r\n:next\r\nif exist go exit\r\nping -n 1 127.0.0.1 >nul\r\ngoto next\r\n",
             )
             .unwrap();
-            "start /b cmd /c .\\waits.cmd & exit 3\r"
+            "Start-Process -WindowStyle Hidden cmd '/c .\\waits.cmd'; exit 3\r"
         } else {
             "(trap '' HUP; while [ ! -e go ]; do sleep 0.05; done) & exit 3\r"
         };

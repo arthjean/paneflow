@@ -381,6 +381,38 @@ fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut T
 }
 
 #[gpui::test]
+fn pin_a_crashed_agent_is_notified_with_the_code_windows_gave_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_crashed_agent_is_notified_with_the_code_windows_gave_it) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.cx.deactivate_window();
+    let session = rig.session_of("a").to_string();
+    crate::agents::notifications::forget_active_windows();
+    for told in [-1_073_741_819_i64, 0xC000_0005] {
+        crate::agents::notifications::take_offered_toasts();
+        rig.act(|app, _, cx| {
+            let crashed = json!({
+                "type": "event",
+                "session": session,
+                "kind": "ai.exit",
+                "tool": "claude",
+                "exit_code": told,
+                "agent": {"tool": "claude", "state": "errored"},
+            });
+            app.apply_host_agent_event(&crashed, cx);
+        });
+        let offered = crate::agents::notifications::take_offered_toasts();
+        assert_eq!(offered.len(), 1, "{told}: {offered:?}");
+        assert!(
+            offered[0].body.ends_with("exited with code 0xC0000005"),
+            "{told}: {offered:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
         pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once,

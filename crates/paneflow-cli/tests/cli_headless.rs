@@ -266,6 +266,25 @@ fn run_wait_returns_the_program_status_and_capture_reads_its_output() {
     assert_eq!(html["format"], "html");
     assert!(html["content"].as_str().unwrap().contains("capture-marker"));
 
+    #[cfg(windows)]
+    {
+        const CRASHED: u32 = 0xC000_0005;
+        let mut launch = vec!["run", "--wait", "--timeout", "30s", "--keep-open", "--json"];
+        launch.push("--");
+        launch.extend(shell_args("exit -1073741819"));
+        let (status, out, err) = paneflow(home.path(), &launch);
+        assert_eq!(status.cast_unsigned(), CRASHED, "{out}{err}");
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["exit_code"], CRASHED);
+        let target = format!("surface:{}", report["surface_id"]);
+        let (status, out, err) = paneflow(home.path(), &["wait", &target, "--for", "10s"]);
+        assert_eq!(status.cast_unsigned(), CRASHED, "{out}{err}");
+        assert!(err.contains("exited with code 0xC0000005."), "{err}");
+        let (_, out, err) = paneflow(home.path(), &["wait", &target, "--for", "10s", "--json"]);
+        let report: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+        assert_eq!(report["exit_code"], CRASHED);
+    }
+
     let mut launch = vec!["run", "--wait", "--timeout", "30s", "--"];
     launch.extend(shell_args("exit 0"));
     assert!(ok_text(home.path(), &launch).contains("exited with code 0"));

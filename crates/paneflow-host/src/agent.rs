@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
+use paneflow_api::methods::facts::signed_exit_code;
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_ipc_client::ai_hook::LifecycleEventSource;
 use serde::{Deserialize, Serialize};
@@ -113,7 +114,7 @@ impl AgentEvent {
             .get("exit_code")
             .or_else(|| payload.and_then(|payload| payload.get("exit_code")))
             .and_then(Value::as_i64)
-            .and_then(|code| i32::try_from(code).ok());
+            .and_then(signed_exit_code);
         if kind == AgentEventKind::Exit && exit_code.is_none() {
             return Err("an exit event needs an exit_code".to_string());
         }
@@ -413,6 +414,21 @@ mod tests {
         }))
         .expect("valid exit");
         assert_eq!(exited.exit_code, Some(130));
+        for told in [-1_073_741_819_i64, 0xC000_0005] {
+            let crashed = AgentEvent::from_params(&json!({
+                "session": SessionId::new(),
+                "kind": "ai.exit",
+                "tool": "codex",
+                "exit_code": told,
+            }))
+            .unwrap();
+            assert_eq!(crashed.exit_code, Some(-1_073_741_819));
+            assert_eq!(
+                crashed.to_frame(SessionGeneration::FIRST)["exit_code"],
+                -1_073_741_819,
+                "older servers and windows read the signed form only"
+            );
+        }
 
         assert!(AgentEvent::from_params(&json!({"kind": "ai.stop", "tool": "c"})).is_err());
         assert!(

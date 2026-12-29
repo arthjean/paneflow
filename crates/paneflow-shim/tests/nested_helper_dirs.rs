@@ -109,6 +109,41 @@ fn a_real_binary_behind_two_helper_dirs_is_the_one_that_runs() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn a_shell_reads_the_exit_code_of_an_agent_that_crashed_behind_the_shim() {
+    let shim_root = tempfile::TempDir::new().unwrap();
+    let real = tempfile::TempDir::new().unwrap();
+    let shims = install_shim(shim_root.path(), false);
+    std::fs::copy(
+        std::env::var_os("ComSpec").unwrap(),
+        real.path().join("claude.exe"),
+    )
+    .unwrap();
+    for (typed, left) in [
+        ("exit -1073741819", 0xC000_0005_u32),
+        ("exit 259", 259),
+        ("exit 3", 3),
+        ("exit 0", 0),
+    ] {
+        let output = Command::new(shim_in(&shims))
+            .args(["/d", "/c", typed])
+            .env(
+                "PATH",
+                std::env::join_paths([shims.as_path(), real.path()]).unwrap(),
+            )
+            .env_remove("PANEFLOW_SHIM_TARGET")
+            .env_remove("PANEFLOW_SESSION_ID")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code().map(i32::cast_unsigned),
+            Some(left),
+            "{typed}: {output:?}"
+        );
+    }
+}
+
 #[test]
 fn a_vibe_shim_without_a_real_vibe_on_path_fails_with_127_and_starts_nothing() {
     let root = tempfile::TempDir::new().unwrap();

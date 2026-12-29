@@ -4,6 +4,7 @@ use gpui::{
     App, BorderStyle, Bounds, Font, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill,
     outline, px,
 };
+use paneflow_api::methods::facts::exit_code_text;
 
 use super::super::LayoutState;
 use super::super::TerminalElement;
@@ -213,7 +214,10 @@ pub fn paint_exit_overlay(
 
     let msg = match &layout.exit_signal {
         Some(sig) => format!("[Process terminated by signal: {sig}]"),
-        None => format!("[Process exited with code {code}]"),
+        None => format!(
+            "[Process exited with code {}]",
+            exit_code_text(i64::from(code))
+        ),
     };
     let run = TextRun {
         len: msg.len(),
