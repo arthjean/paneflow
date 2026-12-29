@@ -488,7 +488,7 @@ const COMMIT: &str = "git commit -q --allow-empty -m a";
 
 const SETTINGS_OF_A_SETUP: [Set; 11] = [
     set_by_the_user("alias.x", "!sh '<folder>/planted'", "git x"),
-    set_by_the_user("alias.x", "!nice -n 5 connect", "git x"),
+    set_by_the_user("alias.x", "!nice -n 5 program-of-these-tests", "git x"),
     set_by_the_user(
         "sequence.editor",
         "sh '<folder>/planted'",
@@ -642,6 +642,40 @@ fn hundreds_of_settings_files_are_all_read() {
 }
 
 #[test]
+fn a_command_in_the_repository_of_a_pane_never_follows_a_link_into_it() {
+    let mut wrong = Vec::new();
+    for folder in ["pane", "kept"] {
+        let (bench, writable) = bench_with(folder);
+        let repo = writable.join("repo");
+        fixture::committed_repo(&repo, &[("a.txt", "a\n")]);
+        link(&writable, &bench.at("linked"));
+        let program = planted(&bench.at("linked"));
+        for (settings, variables) in [
+            (format!("ProxyCommand sh '{program}'"), Vec::new()),
+            (format!("Match exec \"sh '{program}'\""), Vec::new()),
+            (String::new(), vec![("GIT_SSH", program.clone())]),
+            (
+                String::new(),
+                vec![("GIT_SSH_COMMAND", format!("sh '{program}'"))],
+            ),
+        ] {
+            let _ = std::fs::remove_file(bench.at("ran"));
+            the_user_connects_with(&bench, &settings);
+            let case = format!("{folder}, {settings} {variables:?}");
+            publish(&bench, variables);
+            let mut ask = git(GitProfile::UserAction, ["ls-remote", NOWHERE]);
+            ask.current_dir(&repo);
+            crate::command::run(ask, Duration::from_secs(60), 1 << 20).unwrap();
+            let ran = bench.ran();
+            if ran.is_empty() != (folder == "pane") {
+                wrong.push(format!("{case}: {ran:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn gh_is_refused_only_for_a_remote_reached_over_ssh() {
     for (at, remote, is_refused) in [
         ("repo", "https://none.invalid/a/b", false),
@@ -664,6 +698,9 @@ fn gh_is_refused_only_for_a_remote_reached_over_ssh() {
 
 #[test]
 fn a_shell_that_starts_by_reading_a_file_of_a_pane_is_not_the_one_ssh_uses() {
+    for folder_of_settings in ["XDG_CONFIG_HOME", "ZDOTDIR"] {
+        unsafe { std::env::remove_var(folder_of_settings) };
+    }
     let mut wrong = Vec::new();
     for (shell, startup, variable) in [
         ("zsh", ".zshenv", None),

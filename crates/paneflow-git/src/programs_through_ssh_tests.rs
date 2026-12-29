@@ -8,6 +8,8 @@ pub(super) const NOWHERE: &str = "ssh://none.invalid/repository";
 
 const SAID: &str = "planted";
 
+pub(super) const OF_THE_PATH: &str = "program-of-these-tests";
+
 pub(super) type Variables = Vec<(&'static str, String)>;
 
 struct Way {
@@ -46,7 +48,7 @@ pub(super) fn including(settings: &Path) -> String {
     format!("Include {settings}\nHost *\n  ProxyCommand false\n")
 }
 
-const WAYS: [Way; 16] = [
+const WAYS: [Way; 19] = [
     Way {
         name: "GIT_SSH",
         outside: |_, folder| vec![("GIT_SSH", planted(folder))],
@@ -126,9 +128,27 @@ const WAYS: [Way; 16] = [
         name: "a name the PATH finds",
         outside: |bench, folder| {
             put_in_the_path(bench, folder);
-            the_user_connects_with(bench, "ProxyCommand connect %h %p");
+            the_user_connects_with(bench, &format!("ProxyCommand {OF_THE_PATH} %h %p"));
             let path = path_whose_ssh_reads_the_settings_of(bench);
             vec![("PATH", before(&path, &bench.at("bin")))]
+        },
+    },
+    Way {
+        name: "a name the PATH finds behind a program that does not start",
+        outside: |bench, folder| {
+            let name = put_behind_a_program_that_does_not_start(bench, folder);
+            the_user_connects_with(bench, &format!("ProxyCommand {name} %h %p"));
+            let path = path_whose_ssh_reads_the_settings_of(bench);
+            let path = before(&path, &bench.at("bin"));
+            vec![("PATH", before(&path, &bench.at("first")))]
+        },
+    },
+    Way {
+        name: "GIT_SSH with a name the PATH finds",
+        outside: |bench, folder| {
+            put_in_the_path(bench, folder);
+            let path = before(&std::env::var("PATH").unwrap(), &bench.at("bin"));
+            vec![("PATH", path), ("GIT_SSH", OF_THE_PATH.to_string())]
         },
     },
     Way {
@@ -175,6 +195,10 @@ const WAYS: [Way; 16] = [
         },
     },
     Way {
+        name: "ssh through a link of the PATH",
+        outside: |bench, folder| vec![("PATH", path_that_links_ssh_into(bench, folder))],
+    },
+    Way {
         name: "ssh in the PATH",
         outside: |bench, folder| {
             let ssh = folder.join("ssh");
@@ -185,15 +209,44 @@ const WAYS: [Way; 16] = [
     },
 ];
 
+fn path_that_links_ssh_into(bench: &Bench, folder: &Path) -> String {
+    let program = folder.join("ssh.sh");
+    std::fs::copy(folder.join(SAID), &program).unwrap();
+    link(&program, &bench.at("bin/ssh"));
+    before(&std::env::var("PATH").unwrap(), &bench.at("bin"))
+}
+
 struct Connected {
     ran: Vec<String>,
     said: String,
 }
 
 pub(super) fn put_in_the_path(bench: &Bench, folder: &Path) {
-    let program = folder.join("connect.sh");
+    let program = folder.join(format!("{OF_THE_PATH}.sh"));
     std::fs::copy(folder.join(SAID), &program).unwrap();
-    link(&program, &bench.at("bin/connect"));
+    link(&program, &bench.at("bin").join(OF_THE_PATH));
+}
+
+#[cfg(windows)]
+fn put_behind_a_program_that_does_not_start(bench: &Bench, folder: &Path) -> String {
+    let first = bench.at("first");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join(format!("{OF_THE_PATH}.exe")), "").unwrap();
+    let name = format!("{OF_THE_PATH}.cmd");
+    let program = folder.join(&name);
+    let script = format!("@echo {SAID}>>\"{}\"\r\n", bench.at("ran").display());
+    std::fs::write(&program, script).unwrap();
+    link(&program, &bench.at("bin").join(&name));
+    name
+}
+
+#[cfg(unix)]
+fn put_behind_a_program_that_does_not_start(bench: &Bench, folder: &Path) -> String {
+    let first = bench.at("first");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join(OF_THE_PATH), "").unwrap();
+    put_in_the_path(bench, folder);
+    OF_THE_PATH.to_string()
 }
 
 pub(super) fn before(path: &str, folder: &Path) -> String {
@@ -294,10 +347,12 @@ fn connected_through(way: &Way, folder: &str) -> Connected {
     let shown = read_what_is_lacking(&repo);
     assert!(!shown.status.success(), "{}", way.name);
     let said = String::from_utf8_lossy(&shown.stderr).into_owned();
-    let pane = bench.at("pane").display().to_string();
+    let pane = bench.at("pane");
+    let real = crate::work_tree::Way::to(&pane).real.display().to_string();
+    let said = said.replace(&real, "<pane>");
     Connected {
         ran: bench.ran(),
-        said: said.replace(&pane, "<pane>"),
+        said: said.replace(&pane.display().to_string(), "<pane>"),
     }
 }
 
@@ -335,6 +390,17 @@ fn ssh_out_of_reach_of_every_pane_connects_as_before() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_program_git_starts_instead_of_ssh_runs_while_ssh_is_led_into_a_pane() {
+    let (bench, pane) = bench_with("pane");
+    let repo = repository_that_fetches_what_it_lacks(&bench);
+    let path = path_that_links_ssh_into(&bench, &pane);
+    let program = planted(&bench.at("tools"));
+    publish(&bench, vec![("PATH", path), ("GIT_SSH", program)]);
+    read_what_is_lacking(&repo);
+    assert_eq!(bench.ran(), [SAID]);
 }
 
 #[test]
@@ -485,9 +551,22 @@ fn ordinary_settings_of_ssh_change_nothing_beside_a_pane() {
     }
 }
 
-fn asked_for_a_password(variable: &'static str, folder: &str) -> Vec<String> {
+fn asked_for_a_password(setting: &'static str, folder: &str, is_named_alone: bool) -> Vec<String> {
     let (bench, folder) = bench_with(folder);
-    publish(&bench, vec![(variable, planted(&folder))]);
+    let mut program = planted(&folder);
+    let mut variables = Vec::new();
+    if is_named_alone {
+        put_in_the_path(&bench, &folder);
+        program = OF_THE_PATH.to_string();
+        let path = std::env::var("PATH").unwrap();
+        variables.push(("PATH", before(&path, &bench.at("bin"))));
+    }
+    if setting == "core.askPass" {
+        the_user_has(&bench, &format!("[core]\n\taskPass = {program}\n"));
+    } else {
+        variables.push((setting, program));
+    }
+    publish(&bench, variables);
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/repository", server.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -509,14 +588,51 @@ fn asked_for_a_password(variable: &'static str, folder: &str) -> Vec<String> {
 
 #[test]
 fn a_password_is_never_asked_by_a_program_a_pane_wrote() {
-    for variable in ["GIT_ASKPASS", "SSH_ASKPASS"] {
-        assert_eq!(asked_for_a_password(variable, "kept"), [SAID], "{variable}");
-        assert_eq!(
-            asked_for_a_password(variable, "pane"),
-            [""; 0],
-            "{variable}"
-        );
+    let mut wrong = Vec::new();
+    for setting in ["GIT_ASKPASS", "SSH_ASKPASS", "core.askPass"] {
+        for is_named_alone in [false, true] {
+            let ran = ["kept", "pane"]
+                .map(|folder| asked_for_a_password(setting, folder, is_named_alone));
+            if ran != [vec![SAID.to_string()], Vec::new()] {
+                wrong.push(format!("{setting}, {is_named_alone}: {ran:?}"));
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_program_that_connects_git_is_kept_out_of_a_pane() {
+    let mut wrong = Vec::new();
+    for setting in ["GIT_PROXY_COMMAND", "core.gitProxy"] {
+        for is_named_alone in [false, true] {
+            let ran = ["kept", "pane"].map(|folder| {
+                let (bench, folder) = bench_with(folder);
+                put_in_the_path(&bench, &folder);
+                let program = if is_named_alone {
+                    OF_THE_PATH.to_string()
+                } else {
+                    planted(&folder)
+                };
+                let path = before(&std::env::var("PATH").unwrap(), &bench.at("bin"));
+                let mut variables = vec![("PATH", path)];
+                if setting == "core.gitProxy" {
+                    the_user_has(&bench, &format!("[core]\n\tgitProxy = {program}\n"));
+                } else {
+                    variables.push((setting, program));
+                }
+                publish(&bench, variables);
+                let mut ask = git(GitProfile::UserAction, ["ls-remote", "git://127.0.0.1:1/a"]);
+                ask.current_dir(bench.at(""));
+                crate::command::run(ask, Duration::from_secs(60), 1 << 20).unwrap();
+                bench.ran()
+            });
+            if ran != [vec![SAID.to_string()], Vec::new()] {
+                wrong.push(format!("{setting}, {is_named_alone}: {ran:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

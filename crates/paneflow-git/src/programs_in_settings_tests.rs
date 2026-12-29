@@ -395,6 +395,52 @@ fn a_program_git_runs_without_a_shell_is_found_in_a_pane() {
     }));
 }
 
+#[test]
+fn a_program_a_setting_names_alone_is_found_in_a_pane() {
+    const NAME: &str = "tool-of-these-tests";
+    for (key, link_of_the_pane, value) in [
+        ("core.askPass", NAME, NAME.to_string()),
+        ("core.gitProxy", NAME, format!("{NAME} for x.org")),
+        (
+            "credential.helper",
+            "git-credential-tool-of-these-tests",
+            NAME.to_string(),
+        ),
+        ("credential.helper", NAME, format!("!{NAME} --all")),
+        ("diff.a.textconv", NAME, NAME.to_string()),
+        ("filter.a.process", NAME, format!("{NAME} process %f")),
+        ("gpg.program", NAME, NAME.to_string()),
+        ("lfs.customtransfer.a.path", NAME, NAME.to_string()),
+        ("merge.a.driver", NAME, format!("{NAME} %O %A %B")),
+        (
+            "remote.a.vcs",
+            "git-remote-tool-of-these-tests",
+            NAME.to_string(),
+        ),
+    ] {
+        let found = ["pane", "kept"].map(|folder| {
+            is_restricted_once("pane", |bench| {
+                let program = bench.at(folder).join("a.sh");
+                plant_program(bench, &program, "cat");
+                link(&program, &bench.at("bin").join(link_of_the_pane));
+                let separator = if cfg!(windows) { ';' } else { ':' };
+                let path = std::env::var("PATH").unwrap();
+                let path = format!("{}{separator}{path}", bench.at("bin").display());
+                the_user_has(bench, "");
+                let settings = [
+                    ("PATH", path),
+                    ("HOME", text_of(&bench.at("home"))),
+                    ("GIT_CONFIG_GLOBAL", text_of(&bench.at("user.config"))),
+                ];
+                let settings = settings.map(|(name, value)| (name.to_string(), value));
+                crate::directory_env::publish(vec![(bench.at(""), settings.to_vec())]);
+                vec![(key, value.clone())]
+            })
+        });
+        assert_eq!(found, [true, false], "{key} {value}");
+    }
+}
+
 fn switched_in_a_pane(bench: &Bench, repo: &Path, filter: &str) -> Result<(), String> {
     let filter = filter.replace('\\', r"\\").replace('"', "\\\"");
     let settings = format!("[filter \"planted\"]\n\tsmudge = \"{filter}\"\n");

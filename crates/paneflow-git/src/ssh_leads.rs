@@ -268,8 +268,9 @@ impl Search<'_> {
                 vec![command]
             }
             None => {
-                if let Some(program) = (self.variable)("GIT_SSH") {
-                    self.weigh_a_program(PROGRAM_WITHOUT_A_SHELL, &program)?;
+                let program = (self.variable)("GIT_SSH").filter(|program| !program.is_empty());
+                if let Some(program) = &program {
+                    self.weigh_a_program(PROGRAM_WITHOUT_A_SHELL, program)?;
                 }
                 let mut commands = self.ssh_commands.clone();
                 let of_the_environment = self.set_by_the_environment()?;
@@ -277,6 +278,9 @@ impl Search<'_> {
                     .iter()
                     .filter(|setting| setting.entry.key == COMMAND_SETTING);
                 commands.extend(of_ssh.map(|setting| setting.entry.text().to_string()));
+                if commands.is_empty() && program.is_none() {
+                    self.look_in_the_path("ssh")?;
+                }
                 commands
             }
         };

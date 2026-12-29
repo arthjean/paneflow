@@ -90,9 +90,6 @@ const MAY_NAME_A_PANE_IN_A_SETUP: &[&str] = &[
     ssh::COMMAND_SETTING,
 ];
 
-const START_THE_NAME_OF_A_PROGRAM_OF_GIT: [&str; 4] =
-    ["", "git-", "git-credential-", "git-remote-"];
-
 const SAYS_WHY_AND_STOPS: &str = "echo 'error: Paneflow does not run a filter this repository \
      needs while a sandboxed pane could change it. Close that pane, then trust its folder in \
      Settings, Worktrees' >&2; exit 1";
@@ -224,7 +221,7 @@ pub(crate) struct Search<'a> {
     bases: Vec<PathBuf>,
     pub(crate) here: Vec<PathBuf>,
     pub(crate) weighs_every_setting: bool,
-    led_from_the_path: Option<HashMap<String, PathBuf>>,
+    folders: &'a [PathBuf],
     home: Option<PathBuf>,
     panes: Rc<[FolderPlace]>,
     spellings: Vec<String>,
@@ -244,7 +241,7 @@ pub(crate) struct Search<'a> {
 
 impl<'a> Search<'a> {
     pub(crate) fn of(
-        panes: &[PathBuf],
+        panes: &'a [PathBuf],
         bases: Vec<PathBuf>,
         home: Option<PathBuf>,
         holds: &'a dyn Fn(&str) -> bool,
@@ -254,7 +251,7 @@ impl<'a> Search<'a> {
             bases,
             here: Vec::new(),
             weighs_every_setting: false,
-            led_from_the_path: None,
+            folders: panes,
             home,
             panes: panes.iter().map(|pane| place_of(pane)).collect(),
             spellings: panes.iter().flat_map(|pane| spellings_of(pane)).collect(),
@@ -296,7 +293,7 @@ impl<'a> Search<'a> {
             bases: self.bases.clone(),
             here: self.here.clone(),
             weighs_every_setting: self.weighs_every_setting,
-            led_from_the_path: None,
+            folders: self.folders,
             home: self.home.clone(),
             panes: Rc::clone(&self.panes),
             spellings: self.spellings.clone(),
@@ -771,37 +768,9 @@ impl<'a> Search<'a> {
         if name.contains(['/', '\\', UNKNOWN]) {
             return Ok(());
         }
-        if self.led_from_the_path.is_none() {
-            let path = (self.variable)("PATH").unwrap_or_default();
-            let mut led = HashMap::new();
-            for folder in std::env::split_paths(&path) {
-                if !folder.is_absolute() || is_on_a_share(&folder) || self.is_led_away(&folder) {
-                    continue;
-                }
-                for (_, name) in entries_of(&folder)
-                    .into_iter()
-                    .filter(|(is_a_link, _)| *is_a_link)
-                {
-                    let program = folder.join(&name);
-                    if self.is_led_away(&program) {
-                        led.entry(name_of_a_program(&name)).or_insert(program);
-                    }
-                }
-            }
-            self.led_from_the_path = Some(led);
-        }
-        let led = self.led_from_the_path.as_ref();
-        let name = name_of_a_program(OsStr::new(name));
-        let place = led.and_then(|led| {
-            let mut starts = START_THE_NAME_OF_A_PROGRAM_OF_GIT.iter();
-            starts.find_map(|start| led.get(&format!("{start}{name}")))
-        });
-        place.map_or(Ok(()), |place| Err(Lead::Into(place.clone())))
-    }
-
-    fn is_led_away(&self, path: &Path) -> bool {
-        let way = Way::to(path);
-        way.places().iter().any(|place| self.is_in_a_pane(place))
+        let path = (self.variable)("PATH").unwrap_or_default();
+        crate::search_path::link_into_a_pane(name, OsStr::new(&path), self.folders)
+            .map_or(Ok(()), |link| Err(Lead::Into(link)))
     }
 
     fn look_here(&mut self, word: &Word) -> Found {
@@ -873,7 +842,6 @@ impl<'a> Search<'a> {
             return Err(Lead::Into(PathBuf::from(text)));
         }
         let is_of_ssh = entry.key == ssh::COMMAND_SETTING;
-        let may_be_in_the_path = is_of_ssh || self.weighs_every_setting;
         let is_kept_in_a_pane = self.bases.is_empty() && !self.weighs_every_setting;
         if let Some(path) = run_without_a_shell(entry) {
             let named = self.expanded(path);
@@ -881,9 +849,7 @@ impl<'a> Search<'a> {
             if is_kept_in_a_pane && is_in_the_repository {
                 return Err(Lead::Into(named));
             }
-            if may_be_in_the_path {
-                self.look_in_the_path(path)?;
-            }
+            self.look_in_the_path(path)?;
             return self.go_below(&self.bases_of(path, bases), &named);
         }
         let text = text.strip_prefix('!').unwrap_or(text);
@@ -918,9 +884,7 @@ impl<'a> Search<'a> {
             for place in places {
                 let named = self.expanded(place);
                 let bases = self.bases_of(place, bases);
-                if may_be_in_the_path {
-                    self.look_in_the_path(place)?;
-                }
+                self.look_in_the_path(place)?;
                 let starts_here = [".", "..", "\0"].iter().any(|here| {
                     let below = place.strip_prefix(here);
                     below.is_some_and(|below| below.starts_with(['/', '\\']))
@@ -1039,6 +1003,9 @@ impl<'a> Search<'a> {
     }
 
     fn go_below(&mut self, bases: &[PathBuf], named: &Path) -> Found {
+        if bases.is_empty() && is_whole(named) {
+            return self.go_to(named).map(drop);
+        }
         for base in bases {
             if may_lead_somewhere(base, named) {
                 self.go_to(&base.join(named))?;
@@ -1510,7 +1477,7 @@ fn found_below(folder: &Path, named: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn name_of_a_program(name: &OsStr) -> String {
+pub(crate) fn name_of_a_program(name: &OsStr) -> String {
     let name = spelled(&name.to_string_lossy());
     let without = ENDS_WINDOWS_ADDS_TO_A_PROGRAM
         .iter()

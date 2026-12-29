@@ -5,7 +5,7 @@ use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_home::FolderPlace;
@@ -24,14 +24,18 @@ const PATH: &str = "PATH";
 
 const PLACES_PROGRAMS_ARE_READ_FROM: [&str; 2] = ["BASH_ENV", "GIT_EXEC_PATH"];
 
-const PROGRAMS_GIT_AND_SSH_START: [&str; 6] = [
+const PROGRAMS_GIT_AND_SSH_START: [&str; 7] = [
     "GIT_ASKPASS",
+    "GIT_PROXY_COMMAND",
     "SHELL",
     "SSH_ASKPASS",
     "SSH_PKCS11_HELPER",
     "SSH_SK_HELPER",
     "SSH_SK_PROVIDER",
 ];
+
+const START_THE_NAME_OF_A_PROGRAM_OF_GIT: [&str; 4] =
+    ["", "git-", "git-credential-", "git-remote-"];
 
 const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
@@ -53,6 +57,15 @@ struct Known {
     places: HashMap<PathBuf, (Instant, bool)>,
     told: HashSet<PathBuf>,
 }
+
+struct LinksOfThePath {
+    since: Instant,
+    path: OsString,
+    panes: Vec<PathBuf>,
+    links: Arc<HashMap<String, Vec<PathBuf>>>,
+}
+
+static LINKS_OF_THE_PATH: Mutex<Option<LinksOfThePath>> = Mutex::new(None);
 
 static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
 
@@ -191,26 +204,6 @@ pub(crate) fn keep_panes_out_of_the_path_of(
             command.env_remove(name);
         }
     }
-    for name in PROGRAMS_GIT_AND_SSH_START {
-        let named = variable_of(command, name);
-        let is_run_from_where_ssh_starts = name == "SHELL"
-            && named.as_ref().is_some_and(|named| {
-                !named.is_empty() && !named.to_string_lossy().contains(std::path::is_separator)
-            });
-        let reads_a_file_of_a_pane = || {
-            let shell = named.as_deref().filter(|_| name == "SHELL");
-            let files = shell.map(|shell| files_a_shell_starts_with(shell, command));
-            files.into_iter().flatten().any(|file| is_in_a_pane(&file))
-        };
-        if is_run_from_where_ssh_starts || reads_a_file_of_a_pane() {
-            command.env_remove(name);
-            continue;
-        }
-        let program = named.and_then(|named| crate::leads::program_a_variable_names(&named));
-        if program.is_some_and(|program| !program.is_absolute() || is_in_a_pane(&program)) {
-            command.env_remove(name);
-        }
-    }
     let told = |why: &Why| why.told(&panes);
     let written_by_a_pane = |folder: PathBuf| Refused {
         because: told(&Why::PanesWrite(folder.clone())),
@@ -236,7 +229,81 @@ pub(crate) fn keep_panes_out_of_the_path_of(
         }
     }
     refuse_a_program_of_a_pane(command, &is_in_a_pane, &told)?;
+    for name in PROGRAMS_GIT_AND_SSH_START {
+        let named = variable_of(command, name);
+        let is_run_from_where_ssh_starts = name == "SHELL"
+            && named.as_ref().is_some_and(|named| {
+                !named.is_empty() && !named.to_string_lossy().contains(std::path::is_separator)
+            });
+        let reads_a_file_of_a_pane = || {
+            let shell = named.as_deref().filter(|_| name == "SHELL");
+            let files = shell.map(|shell| files_a_shell_starts_with(shell, command));
+            files.into_iter().flatten().any(|file| is_in_a_pane(&file))
+        };
+        if is_run_from_where_ssh_starts || reads_a_file_of_a_pane() {
+            command.env_remove(name);
+            continue;
+        }
+        let is_found_in_a_pane = |named: &OsString| {
+            crate::leads::program_a_variable_names(named).map_or_else(
+                || {
+                    let path = variable_of(command, PATH).unwrap_or_default();
+                    link_into_a_pane(&named.to_string_lossy(), &path, &panes).is_some()
+                },
+                |program| !program.is_absolute() || is_in_a_pane(&program),
+            )
+        };
+        if named.as_ref().is_some_and(is_found_in_a_pane) {
+            command.env_remove(name);
+        }
+    }
     Ok(LeftOut(left_out))
+}
+
+pub(crate) fn link_into_a_pane(name: &str, path: &OsStr, panes: &[PathBuf]) -> Option<PathBuf> {
+    let links = links_of_the_path(path, panes);
+    let name = crate::leads::name_of_a_program(OsStr::new(name));
+    START_THE_NAME_OF_A_PROGRAM_OF_GIT
+        .iter()
+        .filter_map(|start| links.get(&format!("{start}{name}")))
+        .flatten()
+        .find(|link| Way::to(link).crosses(panes))
+        .cloned()
+}
+
+fn links_of_the_path(path: &OsStr, panes: &[PathBuf]) -> Arc<HashMap<String, Vec<PathBuf>>> {
+    let known = || {
+        LINKS_OF_THE_PATH
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    let is_still_known = |known: &&LinksOfThePath| {
+        known.since.elapsed() < TIME_A_PLACE_IS_KNOWN && known.path == path && known.panes == panes
+    };
+    if let Some(known) = known().as_ref().filter(is_still_known) {
+        return Arc::clone(&known.links);
+    }
+    let mut links: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for folder in whole_folders_of(path, None) {
+        if is_on_a_share(&folder) || Way::to(&folder).crosses(panes) {
+            continue;
+        }
+        for (kind, name) in entries_of(&folder) {
+            if kind.is_symlink() {
+                let link = folder.join(&name);
+                let name = crate::leads::name_of_a_program(&name);
+                links.entry(name).or_default().push(link);
+            }
+        }
+    }
+    let links = Arc::new(links);
+    *known() = Some(LinksOfThePath {
+        since: Instant::now(),
+        path: path.to_os_string(),
+        panes: panes.to_vec(),
+        links: Arc::clone(&links),
+    });
+    links
 }
 
 fn files_a_shell_starts_with(shell: &OsStr, command: &Command) -> Vec<PathBuf> {

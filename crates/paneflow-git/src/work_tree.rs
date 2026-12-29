@@ -443,6 +443,7 @@ fn hold_folders(
 }
 
 fn followed(path: &Path) -> Followed {
+    crate::counters::record_a_path_followed();
     let mut links = Vec::new();
     let mut passed = Vec::new();
     let mut hidden = None;
