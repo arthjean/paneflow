@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::PaneFlowApp;
 use crate::ui_primitives::AccessibleControlExt as _;
+use crate::ui_primitives::interface_style::with_rounded_shape;
 use crate::ui_primitives::squircle::squircle_background_fill;
 use crate::ui_primitives::{
     AnimatedHoverExt, BODY_EMPHASIS, ROW_RADIUS, TooltipDelayExt, dismiss_button,
@@ -150,6 +151,7 @@ impl PaneFlowApp {
             .child(label);
         let banner = div()
             .id("sidebar-star-field")
+            .debug_selector(|| "sidebar-star-field".into())
             .relative()
             .mx(px(8.))
             .mb(px(4.))
@@ -164,7 +166,7 @@ impl PaneFlowApp {
                     hover,
                 );
                 row.extend([
-                    squircle_background_fill(ROW_RADIUS, fill.into()),
+                    with_rounded_shape(|| squircle_background_fill(ROW_RADIUS, fill.into())),
                     stars,
                     link.into_any_element(),
                     dismiss.opacity(hover).into_any_element(),

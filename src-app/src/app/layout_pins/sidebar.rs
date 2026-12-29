@@ -16,6 +16,38 @@ fn open_a_sidebar_wide_enough_for_every_title_action() {
 }
 
 #[gpui::test]
+fn pin_star_banner_keeps_its_squircle_in_both_styles(cx: &mut TestAppContext) {
+    use crate::ui_primitives::interface_style::set_interface_style;
+    use crate::ui_primitives::squircle::take_continuous_fills;
+    use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+
+    if super::ran_in_its_own_home(pin_star_banner_keeps_its_squircle_in_both_styles) {
+        return;
+    }
+    let rig = super::Rig::mount_rendered(cx);
+    for style in [Classic, Rounded] {
+        rig.cx.update(|window, cx| {
+            rig.app.update(cx, |app, cx| {
+                app.cached_config.interface_style = Some(style);
+                set_interface_style(style, cx);
+                cx.notify();
+            });
+            window.refresh();
+            take_continuous_fills();
+            window.draw(cx).clear(cx);
+        });
+        let banner = rig.cx.debug_bounds("sidebar-star-field").unwrap();
+        let corners = gpui::Corners::all(crate::ui_primitives::ROW_RADIUS);
+        assert!(
+            take_continuous_fills()
+                .iter()
+                .any(|(area, radii, _)| *area == banner && *radii == corners),
+            "{style:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title)
     {
