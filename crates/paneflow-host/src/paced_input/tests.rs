@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::kernel_model::{ModelTerminal, Program};
 use super::{Arrival, Arrivals, PacedInput, Sent, Terminal as _};
@@ -7,12 +7,24 @@ use super::{Arrival, Arrivals, PacedInput, Sent, Terminal as _};
 const SHELL: Program = Program::Shell { running: false };
 const BUSY_SHELL: Program = Program::Shell { running: true };
 
-#[derive(Default)]
 struct Later {
+    began: Instant,
     arrivals: VecDeque<Arrival>,
     waits: usize,
     waited: Duration,
     taken: usize,
+}
+
+impl Default for Later {
+    fn default() -> Self {
+        Self {
+            began: Instant::now(),
+            arrivals: VecDeque::new(),
+            waits: 0,
+            waited: Duration::ZERO,
+            taken: 0,
+        }
+    }
 }
 
 impl Later {
@@ -25,6 +37,10 @@ impl Later {
 }
 
 impl Arrivals for Later {
+    fn now(&self) -> Instant {
+        self.began + self.waited
+    }
+
     fn next_within(&mut self, pause: Duration) -> Arrival {
         self.waits += 1;
         self.waited += pause;
@@ -40,7 +56,6 @@ impl Arrivals for Later {
 fn typed(byte: u8) -> Arrival {
     Arrival::Input {
         only_byte: Some(byte),
-        by_the_user: true,
     }
 }
 
@@ -122,18 +137,65 @@ fn a_line_too_long_for_line_mode_waits_for_a_shell_but_never_without_end() {
 }
 
 #[test]
-fn an_answer_of_the_terminal_leaves_a_long_line_waiting() {
+fn nothing_that_comes_after_a_long_line_shortens_or_extends_its_wait() {
+    let answer = Arrival::Input { only_byte: None };
+    for arrival in [typed(b'\r'), typed(b'a'), typed(0x7f), answer] {
+        let terminal = ModelTerminal::running(Program::NeverReads);
+        let mut input = PacedInput::new(terminal.clone());
+        let mut later = Later::then([Arrival::Nothing, arrival].repeat(1000));
+        input
+            .write("x".repeat(3000).as_bytes(), &mut later)
+            .unwrap();
+        assert!(later.waited >= super::LONGEST_WAIT_FOR_A_LONG_LINE);
+        assert!(later.waited <= super::LONGEST_WAIT_FOR_A_LONG_LINE + super::LONGEST_PAUSE);
+        assert_eq!(terminal.waiting(), 1024);
+    }
+}
+
+#[test]
+fn a_signal_typed_after_a_long_line_and_enter_passes_at_once() {
+    for signal in [3, 26, 28] {
+        let terminal = ModelTerminal::running(Program::NeverReads);
+        let mut input = PacedInput::new(terminal.clone());
+        let mut later = Later::then([typed(b'\r'), typed(0x7f), typed(signal)]);
+        let sent = input
+            .write("x".repeat(3000).as_bytes(), &mut later)
+            .unwrap();
+        assert_eq!(sent, Sent::CutShortByASignal);
+        assert_eq!(later.waits, 3);
+        assert_eq!(terminal.kernel().signals, 1);
+        assert_eq!(terminal.waiting(), 0);
+    }
+}
+
+#[test]
+fn enter_alone_waits_for_a_shell_when_the_line_fills_the_kernel_but_never_without_end() {
     let terminal = ModelTerminal::running(Program::NeverReads);
-    let mut input = PacedInput::new(terminal);
-    let answer = Arrival::Input {
-        only_byte: None,
-        by_the_user: false,
-    };
-    let mut later = Later::then([answer, Arrival::Nothing, typed(b'a')]);
+    let mut input = PacedInput::new(terminal.clone());
+    let mut alone = Later::default();
     input
-        .write("x".repeat(3000).as_bytes(), &mut later)
+        .write("x".repeat(1024).as_bytes(), &mut alone)
         .unwrap();
-    assert_eq!(later.waits, 3);
+    assert_eq!(alone.waits, 0);
+    input.write(b"\r", &mut alone).unwrap();
+    assert!(alone.waited >= super::LONGEST_WAIT_FOR_A_LONG_LINE);
+    let waits = alone.waits;
+    for key in b"ls\r" {
+        input.write(&[*key], &mut alone).unwrap();
+    }
+    assert_eq!(alone.waits, waits, "the keys after it do not wait again");
+}
+
+#[test]
+fn a_shell_busy_a_few_seconds_before_each_long_line_gets_them_all_whole() {
+    let text = commands(4, 3000);
+    let terminal = ModelTerminal::running(Program::ShellBusyFor { looks: 150 });
+    terminal.kernel().busy_after_each_line = 150;
+    let mut input = PacedInput::new(terminal.clone());
+    let mut later = Later::default();
+    input.write(text.as_bytes(), &mut later).unwrap();
+    assert!(later.waited > super::LONGEST_WAIT_FOR_A_LONG_LINE);
+    assert_eq!(read_by_the_program(&terminal), as_read(&text));
 }
 
 #[test]
@@ -226,6 +288,10 @@ struct InterruptThenRead {
 }
 
 impl Arrivals for InterruptThenRead {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     fn next_within(&mut self, _pause: Duration) -> Arrival {
         if self.interrupted {
             return Arrival::Nothing;
@@ -240,14 +306,12 @@ impl Arrivals for InterruptThenRead {
 }
 
 #[test]
-fn a_line_too_long_for_line_mode_never_blocks_the_keys_that_come_after_it() {
+fn once_a_long_line_has_waited_the_keys_after_it_edit_what_the_kernel_kept() {
     let terminal = ModelTerminal::running(Program::NeverReads);
     let mut input = PacedInput::new(terminal.clone());
-    let mut later = Later::then([Arrival::Nothing, Arrival::Nothing, typed(0x7f)]);
     input
-        .write("x".repeat(3000).as_bytes(), &mut later)
+        .write("x".repeat(3000).as_bytes(), &mut Later::then([typed(0x7f)]))
         .unwrap();
-    assert_eq!(later.waits, 3, "the rest waits until something is typed");
     assert_eq!(terminal.waiting(), 1024);
 
     let mut alone = Later::default();

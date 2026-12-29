@@ -137,6 +137,52 @@ fn a_long_text_crosses_a_terminal_whole_as_its_reader_goes_in_and_out_of_line_mo
     writing.join().expect("the writer ends");
 }
 
+#[test]
+fn enter_sent_apart_from_a_long_line_follows_it_whole_when_line_mode_ends() {
+    let pty = terminal();
+    let mut reader = Reader::of(&pty);
+    reader.read_by_line(true);
+    let mut to = WrittenTo::program_of(pty.master.as_ref()).expect("the writer opens");
+    let shared = Shared::new(MAX_OUTPUT_TAIL_BYTES);
+    let line = numbered_lines(120).replace('\r', " ");
+    let (tx, rx) = channel();
+    let mut writer = Some(tx);
+    for input in [line.as_bytes(), b"\r"] {
+        write_pty(
+            &mut writer,
+            &shared,
+            None,
+            input.to_vec(),
+            Report::default(),
+        )
+        .expect("the input is accepted");
+    }
+    let accounting = Arc::clone(&shared);
+    let writing = std::thread::spawn(move || write_pty_queue(&mut to, &rx, &accounting));
+    wait_until(Duration::from_millis(300), || {
+        shared.input_queued_bytes.load(Ordering::Acquire) == 0
+    });
+    reader.read_by_line(false);
+
+    let mut read = Vec::new();
+    wait_until(PATIENCE / 6, || {
+        read.extend(reader.read(4096));
+        read.len() > line.len()
+    });
+    drop(writer);
+    drop(reader);
+    drop(pty);
+    let sent = format!("{line}\n");
+    let read = String::from_utf8_lossy(&read).replace('\r', "\n");
+    assert!(
+        read == sent,
+        "{}\n{}",
+        first_difference(&read, &sent),
+        what_the_kernel_does()
+    );
+    writing.join().expect("the writer ends");
+}
+
 fn commands_reach(shell: &str, args: &[&str]) {
     if !std::path::Path::new(shell).exists() {
         return;

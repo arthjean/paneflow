@@ -6,7 +6,7 @@ use super::{Modes, Terminal};
 const RING: usize = 1024;
 const WRITER_WAITS_AT: usize = 1022;
 const LINES_BETWEEN_TWO_LOOKS: usize = 8;
-const INTERRUPT: u8 = 3;
+const SIGNALS: [u8; 3] = [3, 26, 28];
 const END_OF_FILE: u8 = 4;
 const ERASE: u8 = 0x7f;
 
@@ -50,6 +50,7 @@ impl Ring {
 pub(crate) enum Program {
     NeverReads,
     ReadsByLine,
+    ShellBusyFor { looks: usize },
     Shell { running: bool },
 }
 
@@ -60,6 +61,7 @@ pub(crate) struct Kernel {
     retype: bool,
     pub(crate) signals_keep_unread: bool,
     pub(crate) program: Program,
+    pub(crate) busy_after_each_line: usize,
     pub(crate) read: Vec<u8>,
     pub(crate) signals: usize,
     pub(crate) thrown_away: usize,
@@ -73,7 +75,7 @@ impl Kernel {
 
     fn receive(&mut self, byte: u8) {
         self.retype_after_a_change();
-        if byte == INTERRUPT {
+        if SIGNALS.contains(&byte) {
             if !self.signals_keep_unread {
                 self.drop_unread();
             }
@@ -135,7 +137,7 @@ impl Kernel {
 
     fn step(&mut self) -> bool {
         match self.program {
-            Program::NeverReads => false,
+            Program::NeverReads | Program::ShellBusyFor { .. } => false,
             Program::ReadsByLine => self.lines.take().map(|byte| self.read.push(byte)).is_some(),
             Program::Shell { running: true } => {
                 self.program = Program::Shell { running: false };
@@ -150,7 +152,10 @@ impl Kernel {
                 let ended = matches!(byte, b'\r' | b'\n');
                 self.read.push(if ended { b'\n' } else { byte });
                 if ended {
-                    self.program = Program::Shell { running: true };
+                    self.program = match self.busy_after_each_line {
+                        0 => Program::Shell { running: true },
+                        looks => Program::ShellBusyFor { looks },
+                    };
                     self.set_by_line(true);
                 }
                 true
@@ -159,6 +164,13 @@ impl Kernel {
     }
 
     fn read_a_few_lines(&mut self) {
+        if let Program::ShellBusyFor { looks } = self.program {
+            self.program = match looks {
+                0 => Program::Shell { running: true },
+                _ => Program::ShellBusyFor { looks: looks - 1 },
+            };
+            return;
+        }
         let mut ended = 0;
         while ended < LINES_BETWEEN_TWO_LOOKS && self.step() {
             if self.read.last() == Some(&b'\n') && self.by_line {
@@ -184,6 +196,7 @@ impl ModelTerminal {
             retype: false,
             signals_keep_unread: false,
             program,
+            busy_after_each_line: 0,
             read: Vec::new(),
             signals: 0,
             thrown_away: 0,
@@ -206,8 +219,8 @@ impl Terminal for ModelTerminal {
         Ok(Modes {
             by_line: kernel.by_line,
             line_ends: vec![b'\n', b'\r', END_OF_FILE],
-            line_edits: vec![ERASE, INTERRUPT],
-            signals: vec![INTERRUPT],
+            line_edits: [&[ERASE][..], &SIGNALS].concat(),
+            signals: SIGNALS.to_vec(),
             signals_keep_unread: kernel.signals_keep_unread,
             least_read: 1,
         })

@@ -1,5 +1,5 @@
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -36,6 +36,7 @@ pub(crate) struct Modes {
 }
 
 pub(crate) trait Arrivals {
+    fn now(&self) -> Instant;
     fn next_within(&mut self, pause: Duration) -> Arrival;
     fn take_last(&mut self);
 }
@@ -43,10 +44,7 @@ pub(crate) trait Arrivals {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Arrival {
     Nothing,
-    Input {
-        only_byte: Option<u8>,
-        by_the_user: bool,
-    },
+    Input { only_byte: Option<u8> },
     Closed,
 }
 
@@ -89,10 +87,9 @@ impl<T: Terminal> PacedInput<T> {
             let _ = self.modes_once_read();
         }
         let is_a_key = input.len() <= LONGEST_KEY;
-        let mut line_may_wait = !is_a_key;
         let mut closed = false;
         let mut pause = SHORTEST_PAUSE;
-        let mut long_line_waited = Duration::ZERO;
+        let mut long_line_waits_until = None;
         let mut left = input;
         while !left.is_empty() {
             let room = self.room_for(left).unwrap_or(Room::Unknown(left.len()));
@@ -103,29 +100,26 @@ impl<T: Terminal> PacedInput<T> {
                 }
                 Room::Unknown(count) => Some(self.lose_count(count)),
                 Room::Busy if is_a_key && self.lost_count => Some(left.len()),
-                Room::LineTooLong(count) if !line_may_wait => Some(self.lose_count(count)),
                 Room::Busy | Room::LineTooLong(_) if closed => Some(self.lose_count(left.len())),
-                Room::Busy | Room::LineTooLong(_) => None,
+                Room::Busy => None,
+                Room::LineTooLong(count) => {
+                    let now = later.now();
+                    let until =
+                        *long_line_waits_until.get_or_insert(now + LONGEST_WAIT_FOR_A_LONG_LINE);
+                    (now >= until).then(|| self.lose_count(count))
+                }
             };
             if let Some(count) = ready {
                 self.terminal.write_all(&left[..count])?;
                 left = &left[count..];
                 pause = SHORTEST_PAUSE;
+                long_line_waits_until = None;
                 continue;
             }
-            let a_long_line_waits = matches!(room, Room::LineTooLong(_));
             match later.next_within(pause) {
-                Arrival::Nothing if a_long_line_waits => {
-                    long_line_waited += pause;
-                    line_may_wait = long_line_waited < LONGEST_WAIT_FOR_A_LONG_LINE;
-                    pause = LONGEST_PAUSE.min(pause * 2);
-                }
                 Arrival::Nothing => pause = LONGEST_PAUSE.min(pause * 2),
                 Arrival::Closed => closed = true,
-                Arrival::Input {
-                    only_byte,
-                    by_the_user,
-                } => {
+                Arrival::Input { only_byte } => {
                     let signal = only_byte.and_then(|key| Some((key, self.modes_if_signal(key)?)));
                     if let Some((key, modes)) = signal {
                         self.signal(key, &modes)?;
@@ -133,8 +127,6 @@ impl<T: Terminal> PacedInput<T> {
                             return Ok(Sent::CutShortByASignal);
                         }
                         later.take_last();
-                    } else if by_the_user {
-                        line_may_wait = false;
                     }
                 }
             }

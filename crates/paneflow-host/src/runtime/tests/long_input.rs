@@ -64,3 +64,27 @@ fn inputs_queued_behind_a_long_text_follow_it_in_order() {
     let read = String::from_utf8(terminal.kernel().read.clone()).unwrap();
     assert_eq!(read, format!("{long}ls\r").replace('\r', "\n"));
 }
+
+#[test]
+fn enter_sent_apart_from_a_long_line_runs_it_whole_once_a_busy_shell_returns() {
+    for length in [1021, 1022, 1023, 1024, 1025, 3000] {
+        let terminal = ModelTerminal::running(Program::ShellBusyFor { looks: 12 });
+        let line = numbered_lines(200).replace('\r', " ")[..length].to_owned();
+        written_to(&terminal, &[line.as_bytes(), b"\r", b"ls\r"]);
+        terminal.kernel().run_until_idle();
+        let read = String::from_utf8(terminal.kernel().read.clone()).unwrap();
+        assert_eq!(read, format!("{line}\nls\n"), "{length} bytes");
+    }
+}
+
+#[test]
+fn an_editing_key_typed_after_a_long_line_reaches_the_shell_behind_the_whole_line() {
+    let line = numbered_lines(200).replace('\r', " ");
+    for key in [0x7f, 0x15, 0x17, 0x04] {
+        let terminal = ModelTerminal::running(Program::ShellBusyFor { looks: 12 });
+        written_to(&terminal, &[line.as_bytes(), &[key], b"\r"]);
+        terminal.kernel().run_until_idle();
+        let wanted = [line.as_bytes(), &[key], b"\n"].concat();
+        assert!(terminal.kernel().read == wanted, "after key {key}");
+    }
+}

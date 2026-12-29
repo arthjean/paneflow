@@ -2016,6 +2016,10 @@ impl InputQueue<'_> {
 
 #[cfg(any(target_os = "macos", test))]
 impl crate::paced_input::Arrivals for InputQueue<'_> {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     fn next_within(&mut self, pause: Duration) -> crate::paced_input::Arrival {
         use crate::paced_input::Arrival;
         match self.rx.recv_timeout(pause) {
@@ -2025,7 +2029,6 @@ impl crate::paced_input::Arrivals for InputQueue<'_> {
                         [byte] => Some(byte),
                         _ => None,
                     },
-                    by_the_user: input.by_the_user,
                 };
                 self.came_early.push_back(input);
                 arrival
