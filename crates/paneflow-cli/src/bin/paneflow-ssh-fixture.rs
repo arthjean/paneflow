@@ -92,9 +92,11 @@ fn main() {
     assert_eq!(wanted, paneflow_host::ssh::REMOTE_COMMAND);
     std::fs::write(beside("pid"), std::process::id().to_string()).unwrap();
     let host = args[args.len() - 2].as_str();
+    std::fs::write(beside("host"), host).unwrap();
     match host {
         "missing" => exit(127),
         "probe@lab" => assert_eq!(&args[1..4], ["-p", "2222", "--"]),
+        "moved@lab" => {}
         "reconnect@lab" if login == 1 => {}
         "reconnect@lab" => expect(PASSWORD, "hunter2"),
         "passphrase@lab" => expect(PASSPHRASE, "open sésame"),
@@ -151,11 +153,16 @@ fn main() {
 }
 
 fn dial_stdio(stdin: Stdio, stdout: Stdio) -> std::process::Child {
+    let moved = std::env::args().any(|arg| arg == "moved@lab");
+    let other = std::fs::read_to_string(beside("moved")).ok();
     Command::new(std::env::var_os("PANEFLOW_TEST_SSH_CONTROLLER").unwrap())
         .args(["__internal", "dial-stdio"])
         .env(
             "PANEFLOW_HOME",
-            std::env::var_os("PANEFLOW_TEST_SSH_REMOTE").unwrap(),
+            other.filter(|_| moved).map_or_else(
+                || std::env::var_os("PANEFLOW_TEST_SSH_REMOTE").unwrap(),
+                Into::into,
+            ),
         )
         .stdin(stdin)
         .stdout(stdout)

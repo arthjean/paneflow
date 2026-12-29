@@ -956,3 +956,33 @@ mod a_home_an_administrator_made {
         assert!(printed(&logged).contains(&refused), "{}", printed(&logged));
     }
 }
+
+#[test]
+fn the_server_status_says_how_a_plugin_crashed_while_it_started() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    let program = if cfg!(windows) {
+        format!(
+            "{{{:?}, \"/c\", \"exit 3\"}}",
+            std::env::var("ComSpec").unwrap()
+        )
+    } else {
+        "{\"/bin/sh\", \"-c\", \"exit 3\"}".into()
+    };
+    std::fs::write(
+        home.join("init.lua"),
+        format!("paneflow.plugin{{ name = \"brief\", command = {program} }}\n"),
+    )
+    .unwrap();
+    succeeded(home, &["server", "start"]);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let status = printed(&succeeded(home, &["server", "status", "--human"]));
+        if status.contains("last error: The plugin crashed (exit status 3)") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

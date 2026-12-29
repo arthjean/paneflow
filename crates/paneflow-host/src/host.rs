@@ -1031,7 +1031,8 @@ impl SessionHost {
     }
 
     pub fn declare_hosts(&self, declared: crate::server::DeclaredHosts) -> std::io::Result<()> {
-        self.control_shared().declare_hosts(self.home(), declared)
+        self.control_shared()
+            .declare_hosts(self.home(), declared, &self.machines)
     }
 
     pub fn speak(&self, history: paneflow_api::history::History) -> bool {
@@ -1952,6 +1953,10 @@ impl SessionHost {
         self.control_shared().known_host(self.home(), id)
     }
 
+    pub(crate) fn lists_address(&self, address: &str) -> Result<bool, paneflow_wire::ApiError> {
+        self.control_shared().lists_address(self.home(), address)
+    }
+
     pub fn create_far(
         &self,
         host: &str,
@@ -1960,7 +1965,7 @@ impl SessionHost {
         workspace: Option<WorkspaceId>,
         panes_wait_for_it: bool,
     ) -> Result<crate::far::FarSession, crate::far::FarError> {
-        let record = self.known_server(host)?;
+        let record = self.server_open_to(workspace.as_ref(), host)?;
         let opening = crate::far::Far::open(
             &self.machines,
             &record,
@@ -2154,7 +2159,7 @@ impl SessionHost {
             cols,
             rows,
             drawn: drawn.is_some(),
-            host: far.as_ref().map(|far| far.record().to_owned()),
+            host: far.as_ref().map(|far| far.record()),
             profile: request.profile,
         };
         let created = now_ms();
@@ -2816,7 +2821,9 @@ impl SessionHost {
         if record.launch.is_some() {
             return Err(HostError::LaunchPending(session.clone()));
         }
-        if current.launch.host.as_deref() != far.map(crate::far::Far::record) && !record.is_live() {
+        if current.launch.host.as_deref() != far.map(crate::far::Far::record).as_deref()
+            && !record.is_live()
+        {
             return Err(HostError::InvalidRequest(
                 "a terminal of another machine does not start again here; create a new one".into(),
             ));

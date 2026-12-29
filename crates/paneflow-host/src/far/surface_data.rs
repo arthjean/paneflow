@@ -16,6 +16,13 @@ use crate::worker_lane::SurfaceStream;
 pub(super) struct SurfaceClients(Mutex<HashMap<(String, u64), Link>>);
 
 impl SurfaceClients {
+    pub(super) fn hang_up(&self) {
+        let links = std::mem::take(&mut *lock(&self.0));
+        for (_, link) in links {
+            link.close();
+        }
+    }
+
     pub(super) fn link(
         &self,
         machine: &Machine,
@@ -90,10 +97,7 @@ impl SurfaceClients {
 
 impl Drop for SurfaceClients {
     fn drop(&mut self) {
-        let links = std::mem::take(&mut *lock(&self.0));
-        for (_, link) in links {
-            link.close();
-        }
+        self.hang_up();
     }
 }
 

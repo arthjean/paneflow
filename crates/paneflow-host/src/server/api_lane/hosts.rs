@@ -548,6 +548,20 @@ impl ControlShared {
         })
     }
 
+    pub(crate) fn lists_address(&self, home: &Path, address: &str) -> Result<bool, ApiError> {
+        let _guard = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let book = Book::open(home)?;
+        let listed = book
+            .shown()
+            .0
+            .iter()
+            .any(|host| host.endpoints.iter().any(|endpoint| endpoint == address));
+        match book.unread {
+            Some(error) if !listed => Err(storage_error(error)),
+            _ => Ok(listed),
+        }
+    }
+
     pub(super) fn hosts(
         &self,
         home: &Path,
@@ -594,12 +608,20 @@ impl ControlShared {
         let after = book.hash()?;
         if after != before {
             self.announce_hosts(&after);
+            if let Some(host) = asker.host {
+                host.machines().list_changed();
+            }
         }
         result["hash"] = Value::String(after);
         Ok(result)
     }
 
-    pub(crate) fn declare_hosts(&self, home: &Path, declared: DeclaredHosts) -> io::Result<()> {
+    pub(crate) fn declare_hosts(
+        &self,
+        home: &Path,
+        declared: DeclaredHosts,
+        machines: &crate::far::Machines,
+    ) -> io::Result<()> {
         let _guard = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         let held = last_declared(home).unwrap_or_default();
         let declared = dated(declared, &held);
@@ -619,6 +641,7 @@ impl ControlShared {
             && before != after
         {
             self.announce_hosts(&after);
+            machines.list_changed();
         }
         Ok(())
     }

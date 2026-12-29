@@ -1055,17 +1055,23 @@ fn a_list_missing_for_a_moment_at_a_local_restart_closes_nothing() {
     let there = running_there(&far);
     let home = one.near.home.path().to_owned();
     let (init, aside) = (home.join("init.lua"), home.join("init.lua~"));
-    std::fs::rename(&init, &aside).unwrap();
-    one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
-    std::fs::rename(&aside, &init).unwrap();
-    wait_for("the same surfaces to answer again", || {
-        for created in &created {
-            assert!(!is_gone(&mut one, created));
+    for is_empty_at_first in [false, true] {
+        std::fs::rename(&init, &aside).unwrap();
+        one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+        if is_empty_at_first {
+            std::fs::write(&init, "").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
         }
-        let shell = is_live(&one.near, &created[0]["session"]);
-        (shell && one.increment(&created[1])["payload"].is_u64()).then_some(())
-    });
-    assert_eq!(running_there(&far), there);
+        std::fs::rename(&aside, &init).unwrap();
+        wait_for("the same surfaces to answer again", || {
+            for created in &created {
+                assert!(!is_gone(&mut one, created));
+            }
+            let shell = is_live(&one.near, &created[0]["session"]);
+            (shell && one.increment(&created[1])["payload"].is_u64()).then_some(())
+        });
+        assert_eq!(running_there(&far), there);
+    }
 }
 
 fn answering_as_another(address: String, times: &Arc<AtomicUsize>) -> (String, Arc<AtomicBool>) {
@@ -1372,4 +1378,200 @@ fn a_kept_pane_lost_there_during_a_cut_runs_its_command_again() {
         (runs() == 2 && is_live(&one.near, &created["session"])).then_some(())
     });
     assert_eq!(live_there(&far).len(), 1);
+}
+
+fn slow_to_answer(address: String, wait: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let named = shown.clone();
+    std::thread::spawn(move || {
+        for near in listener.incoming().flatten() {
+            let names = (named.clone(), address.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let far = TcpStream::connect(&names.1).unwrap();
+                relay(near, far, names, None, None);
+            });
+        }
+    });
+    shown
+}
+
+fn says(one: &mut Local, created: &Value, word: &str) {
+    let typed = format!("echo {word}-{word}");
+    one.client.type_until_taken(&created["session"], &typed);
+    wait_for("the terminal to answer", || {
+        let asked = json!({"session": created["session"]});
+        let read = one.client.call("surface.read", asked)["text"].clone();
+        let mut lines = read.as_str().unwrap().lines();
+        lines
+            .any(|line| line.trim() == &typed["echo ".len()..])
+            .then_some(())
+    });
+}
+
+fn leads_to(one: &mut Local, address: &str) {
+    let edited = json!({"id": one.host, "endpoints": [format!("ws://{address}")]});
+    one.client.call("hosts.patch", edited);
+}
+
+#[test]
+fn a_first_address_that_returns_before_the_new_one_answers_leaves_no_pane_between_the_two() {
+    let (far, next) = (Machine::listening(), Machine::listening());
+    let mut one = Local::beside(&far.address());
+    let created = one.create("terminal.shell");
+    says(&mut one, &created, "before");
+    let slow = slow_to_answer(next.address(), Duration::from_secs(3));
+    leads_to(&mut one, &slow);
+    one.cut();
+    one.connect_again();
+
+    let beside = wait_for("a pane is created beside the first", || {
+        let asked = json!({"variant": "terminal.shell", "host": one.host});
+        let answer = one.client.try_call("surface.create", asked);
+        answer
+            .get("error")
+            .is_none()
+            .then(|| answer["payload"].clone())
+    });
+    says(&mut one, &created, "after");
+    says(&mut one, &beside, "beside");
+    assert_eq!(live_there(&next).len(), 2);
+}
+
+#[test]
+fn a_new_address_is_asked_for_what_the_first_one_was_too_old_for() {
+    let (far, next) = (Machine::listening(), Machine::listening());
+    let mut one = Local::beside(&far.address());
+    let older = paneflow_api::history::TERMINAL_FILES_REVISION - 1;
+    let (address, _, open) = relayed_while(far.address(), Some(older), Arc::clone(&one.offline));
+    one.open = open;
+    leads_to(&mut one, &address);
+    let created = one.create("terminal.shell");
+    let listed = json!({"session": created["session"]});
+    let refused = one.client.try_call("terminal.list_dir", listed.clone());
+    assert!(refused.to_string().contains("older Paneflow"), "{refused}");
+
+    leads_to(&mut one, &next.address());
+    one.cut();
+    wait_for("the pane has the files of its new address", || {
+        let answer = one.client.try_call("terminal.list_dir", listed.clone());
+        answer.get("error").is_none().then_some(())
+    });
+    assert_eq!(live_there(&next).len(), 1);
+}
+
+#[test]
+fn panes_closed_while_their_server_moves_close_nothing_of_others_at_its_new_address() {
+    let (far, next) = (start_counter_server(), start_counter_server());
+    let mut one = Local::beside(&far.address());
+    let mut theirs = Client::of(&next);
+    theirs.open_workspace(next.home.path());
+    let variants = ["terminal.shell", "opaque.counter"].repeat(3);
+    for variant in &variants {
+        theirs.call("surface.create", json!({"variant": variant}));
+    }
+    let before = running_there(&next);
+    let created: Vec<_> = variants.iter().map(|variant| one.create(variant)).collect();
+    leads_to(&mut one, &next.address());
+    one.cut();
+    for pane in &created {
+        one.close(pane);
+    }
+    let last = create_once_the_link_is_back(&mut one, "terminal.shell");
+    says(&mut one, &last, "last");
+    let after = running_there(&next);
+    assert!(before.iter().all(|row| after.contains(row)), "{after:?}");
+}
+
+#[test]
+fn a_creation_is_refused_at_once_while_panes_wait_for_a_new_address_to_answer() {
+    let (far, next) = (Machine::listening(), Machine::listening());
+    let mut one = Local::beside(&far.address());
+    let created = one.create("terminal.shell");
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    leads_to(&mut one, &silent.local_addr().unwrap().to_string());
+    one.cut();
+    let dialed = silent.accept().unwrap();
+    assert_eq!(refusal_of(&mut one, "terminal.shell"), LINK_IS_DOWN);
+    wait_until(&mut one, &created, Some("remote_connection_lost"));
+
+    leads_to(&mut one, &next.address());
+    drop((dialed, silent));
+    wait_until(&mut one, &created, None);
+    says(&mut one, &created, "after");
+    let beside = create_once_the_link_is_back(&mut one, "terminal.shell");
+    says(&mut one, &beside, "beside");
+    assert_eq!(live_there(&next).len(), 2);
+}
+
+fn silent_once_known(address: String, times: &Arc<AtomicUsize>) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let (named, times) = (shown.clone(), Arc::clone(times));
+    let is_silent = Arc::new(AtomicBool::new(true));
+    let holds = Arc::clone(&is_silent);
+    std::thread::spawn(move || {
+        for mut near in listener.incoming().flatten() {
+            let mut far = TcpStream::connect(&address).unwrap();
+            let (back, to_near) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+            std::thread::spawn(move || copy(back, to_near, None));
+            let (named, address) = (named.clone(), address.clone());
+            let (times, holds) = (Arc::clone(&times), Arc::clone(&holds));
+            std::thread::spawn(move || {
+                name_the_far_address(&mut near, &mut far, (&named, &address));
+                let mut buffer = [0_u8; 16 * 1024];
+                while let Ok(read @ 1..) = near.read(&mut buffer) {
+                    while holds.load(Ordering::Acquire) && times.load(Ordering::Acquire) > 0 {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if far.write_all(&buffer[..read]).is_err() {
+                        break;
+                    }
+                }
+                let _ = far.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (shown, is_silent)
+}
+
+fn closes_on_its_own_machine_once_its_address_leads_to_another(variant: &str) {
+    let (far, next) = (start_counter_server(), start_counter_server());
+    let mut one = Local::beside(&far.address());
+    let created = one.create(variant);
+    let times = Arc::new(AtomicUsize::new(0));
+    let (another, is_another) = answering_as_another(next.address(), &times);
+    is_another.store(true, Ordering::Release);
+    let (address, is_silent) = silent_once_known(another, &times);
+    let own = one.client.call("hosts.list", json!({}))["hosts"][0]["host_id"].clone();
+    assert!(own.is_string());
+    leads_to(&mut one, &address);
+    one.cut();
+    wait_for("the pane to be looked for on the other machine", || {
+        let listed = one.client.call("hosts.list", json!({}));
+        let answers = &listed["hosts"][0]["host_id"];
+        (answers.is_string() && *answers != own).then_some(())
+    });
+    one.close(&created);
+    is_silent.store(false, Ordering::Release);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(running_there(&far).len(), 1);
+
+    leads_to(&mut one, &far.address());
+    wait_for("the closing to reach its own machine", || {
+        let waiting = one.records("remote-terminals") + one.records("remote-surfaces");
+        let left = running_there(&far).len() + running_there(&next).len();
+        (waiting + left == 0).then_some(())
+    });
+}
+
+#[test]
+fn a_terminal_closed_once_its_address_leads_to_another_machine_closes_on_its_own() {
+    closes_on_its_own_machine_once_its_address_leads_to_another("terminal.shell");
+}
+
+#[test]
+fn a_surface_closed_once_its_address_leads_to_another_machine_closes_on_its_own() {
+    closes_on_its_own_machine_once_its_address_leads_to_another("opaque.counter");
 }

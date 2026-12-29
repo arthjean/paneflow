@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ const BUSY_RETRY: Duration = Duration::from_millis(50);
 
 pub(super) fn start(far: &Arc<Far>) -> std::io::Result<()> {
     let far = Arc::clone(far);
-    let relaying = Relaying::on(&far.machine.relays);
+    let relaying = Relaying::on(&far.machine().relays);
     std::thread::Builder::new()
         .name("paneflow-host-far-terminal".into())
         .spawn(move || {
@@ -32,7 +33,7 @@ pub(super) fn start(far: &Arc<Far>) -> std::io::Result<()> {
 
 pub(super) fn close(far: &Arc<Far>) {
     let closed = Arc::clone(far);
-    let relaying = Relaying::on(&far.machine.relays);
+    let relaying = Relaying::on(&far.machine().relays);
     let spawned = std::thread::Builder::new()
         .name("paneflow-host-far-close".into())
         .spawn(move || {
@@ -89,7 +90,13 @@ impl Far {
     }
 
     fn close_there(&self) {
-        if self.machine.end(&self.remote(), true) {
+        let owner = self.owner();
+        let machine = self.machine();
+        let was_asked_here = !self.closes_here.load(Ordering::Acquire);
+        if was_asked_here && owner.is_some() && owner != machine.host_id() {
+            lock(&machine.terminals).remove(&self.remote().session);
+            machine.close_if_unused();
+        } else if machine.end(&self.remote(), true) {
             self.clear_record();
         }
     }
@@ -97,10 +104,10 @@ impl Far {
     fn fate_there(&self) -> Fate {
         let mut asked_until = Instant::now() + CLOSE_TIMEOUT;
         loop {
-            if lock(&self.outbox).ending || self.machine.link.is_closed() {
+            if lock(&self.outbox).ending || self.machine().is_over() {
                 return Fate::ClosesItself;
             }
-            match self.machine.fate_of(&self.remote(), self.exit_policy()) {
+            match self.machine().fate_of(&self.remote(), self.exit_policy()) {
                 Ok(Some(Fate::Kept)) if !self.is_shown() => return Fate::ClosesItself,
                 Ok(Some(fate)) => return fate,
                 Ok(None) if Instant::now() >= asked_until => return Fate::Kept,
@@ -120,7 +127,7 @@ impl Far {
     pub(super) fn lose_input_of(&self, program: u64, mut by_the_user: bool) {
         let mut outbox = lock(&self.outbox);
         let now = Instant::now();
-        let connected = self.machine.is_connected();
+        let connected = self.machine().is_connected();
         let mut dropped = 0;
         let Outbox { tasks, gap, .. } = &mut *outbox;
         tasks.retain(|task| match task {
@@ -208,7 +215,7 @@ impl Relay {
                 Task::End {
                     close_remote: false,
                 } => {
-                    lock(&self.far.machine.terminals).remove(&self.far.remote().session);
+                    lock(&self.far.machine().terminals).remove(&self.far.remote().session);
                     return;
                 }
             }
@@ -227,7 +234,7 @@ impl Relay {
                 self.far.record_closing();
             } else if !outbox.closes_there {
                 drop(outbox);
-                lock(&self.far.machine.terminals).remove(&self.far.remote().session);
+                lock(&self.far.machine().terminals).remove(&self.far.remote().session);
                 return;
             }
         }
@@ -264,11 +271,11 @@ impl Relay {
         method: &str,
         mut payload: Value,
     ) -> bool {
-        let machine = &self.far.machine;
         if payload["session"].is_null() {
             payload["session"] = json!(self.far.remote().session);
         }
         loop {
+            let machine = self.far.machine_once_moved(give_up_at);
             let Some(left) = self.time_left(give_up_at) else {
                 log::warn!("paneflow-host: {} gives up {method}", machine.label);
                 return false;
@@ -315,7 +322,7 @@ impl Relay {
             typed.reports.into_iter().for_each(Report::arrived);
             return;
         }
-        let connected = self.far.machine.is_connected();
+        let connected = self.far.machine().is_connected();
         for report in &typed.reports {
             outbox.gap.opens_for(report, Instant::now(), connected);
         }
@@ -328,7 +335,7 @@ impl Relay {
             && let Ok(text) = std::str::from_utf8(&typed.bytes)
         {
             let whole = json!({"generation": typed.program, "parts": [{"text": text}]});
-            if self.far.machine.link.supports(TERMINAL_INPUT, &whole) {
+            if self.far.machine().link.supports(TERMINAL_INPUT, &whole) {
                 return self.deliver_part(typed, TERMINAL_INPUT, whole);
             }
         }
@@ -344,7 +351,7 @@ impl Relay {
             return false;
         };
         payload["session"] = json!(session);
-        let waits_from = if self.far.machine.is_connected() {
+        let waits_from = if self.far.machine().is_connected() {
             Instant::now()
         } else {
             typed.at
@@ -420,7 +427,7 @@ impl Relay {
         if self.owner == owner {
             return;
         }
-        let forwards = self.far.machine.revision >= REMOTE_SURFACES_REVISION;
+        let forwards = self.far.machine().revision >= REMOTE_SURFACES_REVISION;
         let previous = std::mem::replace(&mut self.owner, owner);
         if !forwards {
             return;

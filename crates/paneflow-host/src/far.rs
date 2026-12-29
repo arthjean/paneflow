@@ -33,10 +33,12 @@ use crate::worker_lane::{ERR_NOT_FOUND, LostRemote};
 mod blocks;
 mod folder;
 mod heard;
+mod moves;
 pub(crate) mod receipt;
 mod records;
 mod relay;
 mod renewal;
+mod routes;
 mod runs;
 mod settle;
 mod surface_data;
@@ -199,7 +201,7 @@ struct BlockPlace {
 
 #[derive(Debug)]
 pub struct FarBlock {
-    machine: Arc<Machine>,
+    machine: Mutex<Arc<Machine>>,
     request: FarRequest,
     place: Mutex<BlockPlace>,
     saved: OnceLock<u64>,
@@ -211,30 +213,24 @@ impl FarBlock {
         client: Option<&str>,
         request: FarSurfaceRequest,
     ) -> Result<Value, FarError> {
-        let (surface, workspace) = self.find_again()?;
-        self.machine.surface_request(
+        let (machine, surface, workspace) = self.find_again()?;
+        machine.surface_request(
             surface,
-            client.map(|client| (client, workspace.id, Some(&self.machine.host))),
+            client.map(|client| (client, workspace.id, Some(&machine.host))),
             request,
         )
     }
 
     pub fn run(&self) -> Option<String> {
-        self.machine.runs.described(self.surface())
+        self.machine().runs.described(self.surface())
     }
 
     pub fn stream(&self, stream: crate::worker_lane::SurfaceStream) {
-        let Ok((surface, workspace)) = self.find_again() else {
+        let Ok((machine, surface, workspace)) = self.find_again() else {
             stream.bytes.end(paneflow_wire::bytes::EndCode::RefNotFound);
             return;
         };
-        surface_data::relay(
-            &self.machine,
-            surface,
-            workspace.id,
-            Some(&self.machine.host),
-            stream,
-        );
+        surface_data::relay(&machine, surface, workspace.id, Some(&machine.host), stream);
     }
 }
 
@@ -244,12 +240,12 @@ impl Drop for FarBlock {
             let place = lock(&self.place);
             (place.surface, place.workspace.clone())
         };
-        self.machine.runs.forget(surface);
+        self.machine().runs.forget(surface);
         if self.saved.get().is_some() {
-            self.machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
+            self.machine().live_blocks.fetch_sub(1, Ordering::AcqRel);
             return;
         }
-        let machine = Arc::clone(&self.machine);
+        let machine = self.machine();
         let spawned = std::thread::Builder::new()
             .name("paneflow-far-surface-close".into())
             .spawn(move || {
@@ -258,7 +254,7 @@ impl Drop for FarBlock {
                 machine.close_if_unused();
             });
         if let Err(error) = spawned {
-            self.machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
+            self.machine().live_blocks.fetch_sub(1, Ordering::AcqRel);
             log::warn!("paneflow-host: could not close remote surface {surface}: {error}");
         }
     }
@@ -292,6 +288,9 @@ type Terminals = Mutex<HashMap<String, Weak<Far>>>;
 
 pub struct Machine {
     record: String,
+    address: String,
+    moving: Mutex<Option<moves::Moving>>,
+    served_when_removed: Mutex<Option<HashSet<Option<String>>>>,
     label: String,
     link: Link,
     questions: Questions,
@@ -383,8 +382,10 @@ pub struct Machines {
     known: Mutex<HashMap<String, Arc<Mutex<Known>>>>,
     host_ids: Mutex<HashMap<String, String>>,
     led_elsewhere: Mutex<HashMap<String, records::LedElsewhere>>,
+    left_for_another_address: Mutex<HashMap<String, Weak<Machine>>>,
     relays: Arc<Relays>,
     saved_closures: OnceLock<Option<std::thread::Thread>>,
+    settling: Mutex<Vec<Weak<settle::Settling>>>,
 }
 
 impl Machines {
@@ -433,7 +434,7 @@ impl Machines {
         match machine {
             Some(machine) if machine.is_connected() => Ok(machine),
             Some(_) => Err(FarError::down()),
-            None if panes_wait_for_it => Err(FarError::down()),
+            None if panes_wait_for_it || self.panes_are_moving(&record.id) => Err(FarError::down()),
             None => self.reach(record, home),
         }
     }
@@ -442,14 +443,17 @@ impl Machines {
         let asked_at = Instant::now();
         let slot = Arc::clone(lock(&self.known).entry(record.id.clone()).or_default());
         let mut held = lock(&slot);
-        let connected = held.machine.upgrade();
-        if let Some(machine) = connected.filter(|machine| !machine.link.is_closed()) {
-            return Ok(machine);
+        let known = held.machine.upgrade();
+        if let Some(machine) = known.as_ref().filter(|known| !known.link.is_closed()) {
+            return Ok(Arc::clone(machine));
         }
         if let Some((at, error)) = &held.failed
             && *at >= asked_at
         {
             return Err(error.clone());
+        }
+        if let Some(asked) = known.as_ref().and_then(|known| known.questions_of(record)) {
+            held.questions = Some(asked);
         }
         let questions = held
             .questions
@@ -468,9 +472,13 @@ impl Machines {
         if let Some(id) = machine.host_id() {
             lock(&self.host_ids).insert(record.id.clone(), id);
         }
+        if let Some(left) = &known {
+            left.hands_its_panes_to(&machine);
+        }
+        machine.follow_its_events();
         held.machine = Arc::downgrade(&machine);
         held.questions = None;
-        settle::start(&machine);
+        self.watch(&machine);
         Ok(machine)
     }
 
@@ -520,6 +528,10 @@ impl Machines {
         }
     }
 
+    fn forget_who_answers(&self, record: &str) {
+        lock(&self.host_ids).remove(record);
+    }
+
     pub(crate) fn host_id_of(&self, record: &str) -> Option<String> {
         lock(&self.host_ids).get(record).cloned()
     }
@@ -553,7 +565,7 @@ impl Machine {
     ) -> Result<Self, FarError> {
         let terminals: Arc<Terminals> = Arc::default();
         let settling: Arc<settle::Settling> = Arc::default();
-        let (link, _, _) = crate::remote::connect(record, home, questions, |endpoint| {
+        let (link, address, _) = crate::remote::connect(record, home, questions, |endpoint| {
             let (terminals, settling) = (Arc::clone(&terminals), Arc::clone(&settling));
             Link::open_with_backoff(
                 endpoint,
@@ -579,17 +591,11 @@ impl Machine {
         let status = link
             .call("server.status", json!({}), CALL_TIMEOUT)
             .unwrap_or_default();
-        if let Err(error) = link.follow(AGENT_FOLLOW, json!({})) {
-            log::warn!("paneflow-host: {label} does not report its agents: {error}");
-        }
-        if let Err(error) = link.follow(
-            EVENTS_FOLLOW,
-            json!({"types": [TERMINAL_PORTS_CHANGED, SURFACE_CLOSED]}),
-        ) {
-            log::debug!("paneflow-host: {label} does not report its events: {error}");
-        }
         Ok(Self {
             record: record.id.clone(),
+            address,
+            moving: Mutex::default(),
+            served_when_removed: Mutex::default(),
             label,
             revision,
             windows: version["platform"]
@@ -611,6 +617,19 @@ impl Machine {
             runs: runs::Runs::default(),
             relays: Arc::clone(&machines.relays),
         })
+    }
+
+    fn follow_its_events(&self) {
+        let label = &self.label;
+        if let Err(error) = self.link.follow(AGENT_FOLLOW, json!({})) {
+            log::warn!("paneflow-host: {label} does not report its agents: {error}");
+        }
+        if let Err(error) = self.link.follow(
+            EVENTS_FOLLOW,
+            json!({"types": [TERMINAL_PORTS_CHANGED, SURFACE_CLOSED]}),
+        ) {
+            log::debug!("paneflow-host: {label} does not report its events: {error}");
+        }
     }
 
     fn is_connected(&self) -> bool {
@@ -1230,7 +1249,9 @@ struct Opened {
 }
 
 pub struct Far {
-    machine: Arc<Machine>,
+    machine: Mutex<Arc<Machine>>,
+    is_found: AtomicBool,
+    opened_on: moves::Connection,
     place: Mutex<renewal::Place>,
     request: FarRequest,
     snapshot: Vec<u8>,
@@ -1251,7 +1272,7 @@ impl std::fmt::Debug for Far {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Far")
-            .field("machine", &self.machine)
+            .field("machine", &self.machine())
             .field("session", &self.remote().session)
             .finish_non_exhaustive()
     }
@@ -1337,7 +1358,7 @@ impl Far {
         *lock(&terminal.opened) = Some(opened);
         if let Err(error) = relay::start(&terminal) {
             if stop_if_unreadable {
-                terminal.machine.end(&remote, false);
+                terminal.machine().end(&remote, false);
             }
             return Err(FarError::unreachable(format!(
                 "cannot relay a terminal: {error}"
@@ -1358,7 +1379,7 @@ impl Far {
     ) -> Result<Arc<Self>, FarError> {
         let session = remote.session.clone();
         let terminal = Arc::new(Self {
-            place: Mutex::new(renewal::Place::at(remote)),
+            place: Mutex::new(renewal::Place::at(remote, machine.host_id())),
             request,
             snapshot: screen.snapshot,
             program: AtomicU64::new(screen.program),
@@ -1372,19 +1393,11 @@ impl Far {
             foreground_runtime: Mutex::default(),
             ports: Mutex::default(),
             shown_by: OnceLock::new(),
-            machine: Arc::clone(machine),
+            machine: Mutex::new(Arc::clone(machine)),
+            is_found: AtomicBool::new(true),
+            opened_on: moves::Connection::of(machine),
         });
-        let mut attached = lock(&machine.terminals);
-        let slot = attached.entry(session).or_default();
-        if slot
-            .upgrade()
-            .is_some_and(|shown| lock(&shown.outbox).relayed == Relayed::Running)
-        {
-            return Err(FarError::invalid(
-                "the remote terminal is already attached here",
-            ));
-        }
-        *slot = Arc::downgrade(&terminal);
+        terminal.is_held_by_its_machine(&session)?;
         Ok(terminal)
     }
 
@@ -1439,7 +1452,7 @@ impl Far {
             return;
         }
         if let Some((_, session)) = self.shown_by.get() {
-            self.machine.tell_it_is_lost(LostRemote::Session(session));
+            self.machine().tell_it_is_lost(LostRemote::Session(session));
         }
     }
 
@@ -1449,17 +1462,18 @@ impl Far {
         }
     }
 
-    pub(crate) fn record(&self) -> &str {
-        &self.machine.record
+    pub(crate) fn record(&self) -> String {
+        self.machine().record.clone()
     }
 
     pub(crate) fn is_on_windows(&self) -> bool {
-        self.machine.windows
+        self.machine().windows
     }
 
     fn surface_with_files(&self) -> Result<u64, FarError> {
-        let label = &self.machine.label;
-        if self.machine.revision < TERMINAL_FILES_REVISION {
+        let machine = self.machine();
+        let label = &machine.label;
+        if machine.revision < TERMINAL_FILES_REVISION {
             return Err(FarError::new(
                 crate::worker_lane::ERR_STREAM_ON_CONTROL,
                 format!(
@@ -1480,7 +1494,7 @@ impl Far {
         self.surface_with_files()?;
         params["session"] = json!(self.remote().session);
         params["generation"] = json!(self.program());
-        self.machine.call(method, params).map(heard::data)
+        self.machine().call(method, params).map(heard::data)
     }
 
     pub(crate) fn surface_request(
@@ -1488,25 +1502,29 @@ impl Far {
         client: Option<&str>,
         request: FarSurfaceRequest,
     ) -> Result<Value, FarError> {
+        let machine = self.machine_that_shows_it()?;
         let remote = self.remote();
         let surface_id = remote.surface.ok_or_else(|| {
             FarError::invalid(format!(
                 "{} has no surface for this terminal",
-                self.machine.label
+                machine.label
             ))
         })?;
         let caller = client.zip(remote.workspace).map(|(client, workspace)| {
             let host = self.shown_by.get().map(|(host, _)| host);
             (client, workspace.id, host)
         });
-        self.machine.surface_request(surface_id, caller, request)
+        machine.surface_request(surface_id, caller, request)
     }
 
     pub(crate) fn surface_stream(&self, stream: crate::worker_lane::SurfaceStream) {
+        let machine = self.machine_that_shows_it().ok();
         let remote = self.remote();
-        if let Some((surface, workspace)) = remote.surface.zip(remote.workspace) {
+        if let Some(((surface, workspace), machine)) =
+            remote.surface.zip(remote.workspace).zip(machine)
+        {
             surface_data::relay(
-                &self.machine,
+                &machine,
                 surface,
                 workspace.id,
                 self.shown_by.get().map(|(host, _)| host),
@@ -1523,11 +1541,11 @@ impl Far {
             params["id"] = json!(id);
             params["offset"] = json!(offset);
         }
-        let answer = self.machine.call("surface.ports", params)?;
+        let answer = self.machine().call("surface.ports", params)?;
         decode_ports(answer).ok_or_else(|| {
             FarError::unreachable(format!(
                 "{} answered with an invalid port list",
-                self.machine.label
+                self.machine().label
             ))
         })
     }
@@ -1549,8 +1567,8 @@ impl Far {
     }
 
     pub(crate) fn open_bytes(&self, reference: &str) -> Result<ByteStream, FarError> {
+        let machine = self.machine_that_shows_it()?;
         let surface = self.surface_with_files()?;
-        let machine = &self.machine;
         let issued = machine.call(
             "data.connect",
             json!({"surface_id": surface, "ref": reference, "subprotocol": BYTES_SUBPROTOCOL}),
@@ -1584,12 +1602,12 @@ impl Far {
     pub(crate) fn shows_program(&self, program: u64) {
         self.program.store(program, Ordering::Release);
         if let Some(surface) = self.remote().surface {
-            self.machine.runs.drawn_again(surface);
+            self.machine().runs.drawn_again(surface);
         }
     }
 
     pub(crate) fn label(&self) -> String {
-        self.machine
+        self.machine()
             .label
             .chars()
             .filter(|c| !c.is_control())
@@ -1602,7 +1620,7 @@ impl Far {
         bytes: &[u8],
     ) -> Option<receipt::LostBefore> {
         let mut outbox = lock(&self.outbox);
-        let connected = self.machine.is_connected();
+        let connected = self.machine().is_connected();
         outbox.gap.refuses(input, bytes, Instant::now(), connected)
     }
 
@@ -1626,10 +1644,12 @@ impl Far {
     }
 
     pub(crate) fn reconnect_with(&self, asker: impl crate::ssh::Asker + 'static) -> bool {
-        if self.machine.is_connected() || !self.machine.questions.offer_reconnect(asker) {
+        let machine = self.machine();
+        if machine.is_connected() || !machine.questions().offer_reconnect(asker) {
             return false;
         }
-        self.machine.link.reconnect_now();
+        machine.link.reconnect_now();
+        machine.settling.ask();
         self.wake();
         true
     }
@@ -1650,7 +1670,7 @@ impl Far {
                     paneflow_api::methods::availability::REMOTE_CONNECTION_NEEDS_ANSWER,
                     format!(
                         "Reconnect to {} to answer its SSH question.",
-                        self.machine.label
+                        self.machine().label
                     ),
                 ),
             )
@@ -1663,7 +1683,10 @@ impl Far {
                     .unwrap_or_default();
                 let mut outage = paneflow_api::methods::availability::Availability::unavailable(
                     "remote_connection_lost",
-                    format!("The connection to {} was interrupted.", self.machine.label),
+                    format!(
+                        "The connection to {} was interrupted.",
+                        self.machine().label
+                    ),
                 );
                 outage.retry_at = Some(paneflow_api::time::rfc3339(
                     elapsed.as_secs() + u64::from(elapsed.subsec_nanos() != 0),
@@ -1782,7 +1805,7 @@ impl Far {
         if let Err(error) = heard {
             log::debug!(
                 "paneflow-host: an agent event of {} is left out: {error}",
-                self.machine.label
+                self.machine().label
             );
         }
     }

@@ -11,6 +11,8 @@ use crate::transport::{Duplex, RemoteStream, TcpLink};
 #[derive(Clone)]
 pub struct Endpoint(Arc<Target>);
 
+type HangUp = dyn Fn() + Send + Sync;
+
 enum Target {
     Local(PathBuf),
     Remote {
@@ -19,6 +21,7 @@ enum Target {
         open: Arc<Dial>,
         path: Arc<NetworkPath>,
         answers_data_pings: AtomicBool,
+        hang_up: Option<Arc<HangUp>>,
     },
 }
 
@@ -73,7 +76,40 @@ impl Endpoint {
             open: Arc::new(move |timeout| Ok(Box::new(open(timeout)?))),
             path: NetworkPath::to(destination, SilenceLimits::default()),
             answers_data_pings: AtomicBool::new(false),
+            hang_up: None,
         })))
+    }
+
+    #[must_use]
+    pub fn hung_up_by(self, close: impl Fn() + Send + Sync + 'static) -> Self {
+        match self.0.as_ref() {
+            Target::Local(_) => self,
+            Target::Remote {
+                authority,
+                destination,
+                open,
+                path,
+                answers_data_pings,
+                ..
+            } => Self(Arc::new(Target::Remote {
+                authority: authority.clone(),
+                destination: destination.clone(),
+                open: Arc::clone(open),
+                path: Arc::clone(path),
+                answers_data_pings: AtomicBool::new(answers_data_pings.load(Ordering::Acquire)),
+                hang_up: Some(Arc::new(close)),
+            })),
+        }
+    }
+
+    pub fn hang_up(&self) {
+        if let Target::Remote {
+            hang_up: Some(hang_up),
+            ..
+        } = self.0.as_ref()
+        {
+            hang_up();
+        }
     }
 
     pub fn with_silence_limits(self, limits: SilenceLimits) -> Self {
@@ -84,6 +120,7 @@ impl Endpoint {
                 destination,
                 open,
                 answers_data_pings,
+                hang_up,
                 ..
             } => Self(Arc::new(Target::Remote {
                 authority: authority.clone(),
@@ -91,6 +128,7 @@ impl Endpoint {
                 open: Arc::clone(open),
                 path: NetworkPath::to(destination, limits),
                 answers_data_pings: AtomicBool::new(answers_data_pings.load(Ordering::Acquire)),
+                hang_up: hang_up.clone(),
             })),
         }
     }

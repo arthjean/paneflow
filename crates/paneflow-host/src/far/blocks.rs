@@ -1,6 +1,5 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use paneflow_api::history::CLOSE_EMPTY_WORKSPACE_REVISION;
@@ -174,9 +173,8 @@ impl FarBlock {
         (surface, workspace): (u64, OwnWorkspace),
         saved: OnceLock<u64>,
     ) -> Arc<Self> {
-        machine.live_blocks.fetch_add(1, Ordering::AcqRel);
         let block = Arc::new(Self {
-            machine: Arc::clone(machine),
+            machine: Mutex::new(Arc::clone(machine)),
             request,
             place: Mutex::new(BlockPlace {
                 surface,
@@ -185,7 +183,7 @@ impl FarBlock {
             }),
             saved,
         });
-        lock(&machine.blocks).push(Arc::downgrade(&block));
+        block.is_held_by_its_machine();
         block
     }
 
@@ -203,7 +201,7 @@ impl FarBlock {
             return;
         }
         if let Some(local) = self.saved.get() {
-            self.machine.tell_it_is_lost(LostRemote::Surface(*local));
+            self.machine().tell_it_is_lost(LostRemote::Surface(*local));
         }
     }
 
@@ -213,19 +211,19 @@ impl FarBlock {
             place.workspace = workspace.clone();
             std::mem::replace(&mut place.surface, surface)
         };
-        self.machine.runs.forget(lost);
-        self.machine.learn_run(surface);
+        self.machine().runs.forget(lost);
+        self.machine().learn_run(surface);
         log::info!(
             "paneflow-host: {} no longer has the surface {lost}, and has a new one in its place",
-            self.machine.label
+            self.machine().label
         );
         if !self.keeps_its_record() {
-            self.machine.close_block(surface, &workspace, None);
+            self.machine().close_block(surface, &workspace, None);
         }
     }
 
     fn keeps_its_record(&self) -> bool {
-        let Some(host) = self.machine.host.upgrade() else {
+        let Some(host) = self.machine().host.upgrade() else {
             return true;
         };
         let _records = lock(&host.machines().block_records);
@@ -247,7 +245,7 @@ impl FarBlock {
 
     pub fn save_binding(&self, local_surface: u64) -> io::Result<()> {
         let host = self
-            .machine
+            .machine()
             .host
             .upgrade()
             .ok_or_else(|| io::Error::other("the local server stopped"))?;
@@ -259,12 +257,12 @@ impl FarBlock {
 
     fn write_binding(&self, home: &Path, local_surface: u64) -> io::Result<()> {
         let machine = self
-            .machine
+            .machine()
             .host_id()
             .ok_or_else(|| io::Error::other("the other server did not give its identity"))?;
         let place = lock(&self.place);
         let saved = Record {
-            host: self.machine.record.clone(),
+            host: self.machine().record.clone(),
             machine,
             surface: place.surface,
             workspace: place.workspace.clone(),

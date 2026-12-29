@@ -4,9 +4,10 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{Child, ChildKiller, ExitStatus, MasterPty, PtySize};
 
+use super::moves::Connection;
 use super::{
-    Far, InbandScanner, Opened, Piece, READ_SLICE, Screen, StreamMessage, StreamRead, Task, Typed,
-    lock,
+    Far, InbandScanner, Machine, Opened, Piece, READ_SLICE, Screen, StreamMessage, StreamRead,
+    Task, Typed, lock,
 };
 use crate::data_stream::parse_message;
 use crate::host::CellSize;
@@ -33,7 +34,7 @@ impl FarPty {
         Ok(Box::new(FarReader {
             scanner: InbandScanner::new(opened.stream.nonce()),
             opened,
-            connection: self.0.machine.link.connections(),
+            connection: self.0.opened_on.clone(),
             ready: Vec::new(),
             ended: false,
             far: Arc::clone(&self.0),
@@ -106,7 +107,7 @@ impl Far {
             .filter(|loss| loss.program == typed.program && typed.at <= loss.found_at)
         {
             let tell = typed.by_the_user && !std::mem::replace(&mut loss.told, true);
-            let connected = far.machine.is_connected();
+            let connected = far.machine().is_connected();
             for report in &typed.reports {
                 outbox.gap.opens_for(report, Instant::now(), connected);
             }
@@ -143,7 +144,7 @@ pub(super) fn set_title(title: &str) -> Vec<u8> {
 
 struct FarReader {
     opened: Opened,
-    connection: u64,
+    connection: Connection,
     scanner: InbandScanner,
     ready: Vec<u8>,
     ended: bool,
@@ -203,7 +204,7 @@ impl FarReader {
     fn end_as_it_did_there(&mut self) -> Result<(), super::FarError> {
         let far = Arc::clone(&self.far);
         match far
-            .machine
+            .machine()
             .end_shown_there(&far.remote(), far.exit_policy())?
         {
             Some(end) => {
@@ -217,11 +218,11 @@ impl FarReader {
         Ok(())
     }
 
-    fn reopen(&mut self) -> Result<bool, super::FarError> {
+    fn reopen(&mut self, machine: &Machine) -> Result<bool, super::FarError> {
         let Some(restore) = &self.restore_screen else {
             return Ok(false);
         };
-        let (opened, screen) = self.far.machine.open_screen(&self.far.remote().session)?;
+        let (opened, screen) = machine.open_screen(&self.far.remote().session)?;
         if !restore(screen) {
             return Ok(false);
         }
@@ -230,6 +231,18 @@ impl FarReader {
         let pending = std::mem::take(&mut self.opened.pending);
         self.take_in(&pending);
         Ok(true)
+    }
+
+    fn reads_from_an_old_address(&self) -> bool {
+        !Connection::of(&self.far.machine()).is_to_the_machine_of(&self.connection)
+    }
+
+    fn resume_or_lose(&mut self, fresh_screen: bool) {
+        if self.resume(fresh_screen) {
+            self.resumed_at = Some(Instant::now());
+        } else {
+            self.lose();
+        }
     }
 
     fn when_to_resume(&mut self) -> Instant {
@@ -252,62 +265,63 @@ impl FarReader {
         use paneflow_wire::data::{DataStream, OpenError, RESUME_WINDOW, Reject};
 
         let far = Arc::clone(&self.far);
-        let link = &far.machine.link;
         let until = Instant::now() + RESUME_WINDOW;
         let mut next = self.when_to_resume();
         let mut delay = super::RECONNECT_FIRST;
         let mut last_reported = None;
         let mut listed_before = None;
         let mut reopen = fresh_screen;
-        let left_the_list = || {
-            let gone = !far.machine.is_still_listed();
+        let left_the_list = |machine: &Machine| {
+            let gone = !machine.is_still_listed();
             if gone {
                 log::info!(
                     "paneflow-host: {} left the server list, and its terminals close here",
-                    far.machine.label
+                    machine.label
                 );
-                far.machine.leave_the_list();
+                machine.leave_the_list();
                 far.report_outage(None, false);
             }
             gone
         };
         loop {
+            let machine = far.machine();
+            let link = &machine.link;
+            let connection = Connection::of(&machine);
             let now = Instant::now();
             let (ending, input_waits) = {
                 let outbox = lock(&far.outbox);
                 (outbox.ending, outbox.sending || outbox.typed > 0)
             };
-            if link.is_closed() || ending {
+            if machine.is_over() || ending {
                 far.report_outage(None, false);
                 return false;
             }
-            if input_waits && !far.machine.questions.went_unanswered() {
-                link.retry_within(super::RECONNECT_FIRST);
+            if input_waits && !machine.questions().went_unanswered() {
+                machine.reconnect_soon();
             }
-            let next_try = link.next_reconnect();
+            let next_try = machine.next_reconnect();
             if !link.is_connected() && listed_before != Some(next_try) {
-                if left_the_list() {
+                if left_the_list(&machine) {
                     return false;
                 }
                 listed_before = Some(next_try);
             }
-            reopen |= now >= until;
+            reopen |= now >= until || !connection.is_to_the_machine_of(&self.connection);
             if link.is_connected() && now >= next {
-                let connection = link.connections();
-                if connection != self.connection && left_the_list() {
+                if connection != self.connection && left_the_list(&machine) {
                     return false;
                 }
                 let is_there = connection == self.connection
-                    || match far.find_again() {
+                    || match far.find_again(&machine) {
                         Ok(renewed) => {
-                            self.connection = connection;
+                            self.connection = connection.clone();
                             reopen |= renewed;
                             true
                         }
                         Err(error) if error.says_it_is_gone() => {
                             log::warn!(
                                 "paneflow-host: a terminal that {} lost cannot be created there again, and is closed: {}",
-                                far.machine.label,
+                                far.machine().label,
                                 error.message
                             );
                             far.report_outage(None, false);
@@ -348,7 +362,7 @@ impl FarReader {
                         Err(error) => {
                             log::warn!(
                                 "paneflow-host: a terminal on {} cannot be read further: {error}",
-                                far.machine.label
+                                far.machine().label
                             );
                             far.report_outage(None, false);
                             return false;
@@ -356,14 +370,14 @@ impl FarReader {
                     }
                 }
                 if is_there && reopen {
-                    match self.reopen() {
+                    match self.reopen(&machine) {
                         Ok(restored) => {
                             far.report_outage(None, false);
                             return restored;
                         }
                         Err(error)
                             if error.says_it_is_gone()
-                                && link.connections() == self.connection
+                                && Connection::of(&machine) == self.connection
                                 && self.end_as_it_did_there().is_ok() =>
                         {
                             far.report_outage(None, false);
@@ -375,8 +389,8 @@ impl FarReader {
                 next = Instant::now() + delay;
                 delay = delay.saturating_mul(2).min(super::RECONNECT_CEILING);
             }
-            let needs_answer = far.machine.questions.went_unanswered();
-            let report = (!needs_answer).then(|| link.next_reconnect().unwrap_or(next));
+            let needs_answer = machine.questions().went_unanswered();
+            let report = (!needs_answer).then(|| machine.next_reconnect().unwrap_or(next));
             if (needs_answer || report.is_some_and(|at| at > now))
                 && last_reported != Some((report, needs_answer))
             {
@@ -400,19 +414,19 @@ impl Read for FarReader {
                 self.ended = true;
                 break;
             }
+            if self.reads_from_an_old_address() {
+                self.resume_or_lose(true);
+                continue;
+            }
             match self.opened.stream.read(READ_SLICE) {
                 StreamRead::Bytes(bytes) => self.take_in(&bytes),
-                StreamRead::Idle if self.far.machine.is_connected() => {}
+                StreamRead::Idle if self.far.machine().is_connected() => {}
                 event @ (StreamRead::Idle | StreamRead::Closed(_) | StreamRead::Dropped) => {
                     let needs_snapshot = matches!(
                         event,
                         StreamRead::Closed(Some((paneflow_wire::data::CLOSE_RECONNECT, _)))
                     );
-                    if self.resume(needs_snapshot) {
-                        self.resumed_at = Some(Instant::now());
-                    } else {
-                        self.lose();
-                    }
+                    self.resume_or_lose(needs_snapshot);
                 }
             }
         }

@@ -347,15 +347,14 @@ impl Far {
     }
 
     fn write_record(&self, home: &Path, session: &SessionId, closing: bool) -> io::Result<()> {
-        let record = Record {
-            closing,
-            ..Record::of(&self.machine, self.remote(), self.request.clone())
-        };
+        let mut record = Record::of(&self.machine(), self.remote(), self.request.clone());
+        record.machine = self.owner().or(record.machine);
+        record.closing = closing;
         write(&path(home, session), &record)
     }
 
     pub(super) fn record_closing(&self) {
-        if self.machine.has_left_the_list() {
+        if self.machine().has_left_the_list() {
             self.clear_record();
             return;
         }

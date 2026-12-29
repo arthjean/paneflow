@@ -5,7 +5,7 @@ use super::{Far, heard};
 impl Far {
     pub(super) fn ask_its_folder(&self) {
         let asked = json!({"session": self.remote().session});
-        if let Ok(known) = self.machine.call("session.inspect", asked) {
+        if let Ok(known) = self.machine().call("session.inspect", asked) {
             let shown = ["folder_there", "current_cwd", "cwd"];
             self.hear_folder(shown.iter().find_map(|name| known[*name].as_str()));
         }

@@ -9,19 +9,19 @@ use serde_json::json;
 
 use super::renewal::{Fate, OwnWorkspace};
 use super::{
-    CLOSE_TIMEOUT, ERR_HOST_UNREACHABLE, Far, FarBlock, FarError, Machine, Placement,
+    CLOSE_TIMEOUT, ERR_HOST_UNREACHABLE, Far, FarBlock, FarError, Machine, Machines, Placement,
     RECONNECT_CEILING, RECONNECT_FIRST, Remote, blocks, lock, records,
 };
 use crate::host::SessionHost;
 use crate::worker_lane::LostRemote;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Heard {
     asked: bool,
     closed: Vec<u64>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Settling {
     heard: Mutex<Heard>,
     changed: Condvar,
@@ -61,7 +61,23 @@ impl Settling {
     }
 }
 
-pub(super) fn start(machine: &Arc<Machine>) {
+impl Machines {
+    pub(crate) fn list_changed(&self) {
+        for settling in lock(&self.settling).iter().filter_map(Weak::upgrade) {
+            settling.ask();
+        }
+    }
+
+    pub(super) fn watch(&self, machine: &Arc<Machine>) {
+        let mut watched = lock(&self.settling);
+        watched.retain(|settling| settling.strong_count() > 0);
+        watched.push(Arc::downgrade(&machine.settling));
+        drop(watched);
+        start(machine);
+    }
+}
+
+fn start(machine: &Arc<Machine>) {
     let settling = Arc::clone(&machine.settling);
     let watched = Arc::downgrade(machine);
     settling.ask();
@@ -92,10 +108,11 @@ fn run(settling: &Settling, watched: &Weak<Machine>) {
         for surface in closed {
             machine.closed_there(surface);
         }
-        if machine.link.is_closed() {
+        if machine.is_over() {
             return;
         }
-        if machine.is_connected() {
+        if machine.is_connected() && !machine.lost_its_route() {
+            machine.note_whether_it_is_listed();
             pause = match machine.settle() {
                 Ok(()) => {
                     delay = RECONNECT_FIRST;
@@ -116,6 +133,14 @@ fn run(settling: &Settling, watched: &Weak<Machine>) {
             if !machine.is_still_listed() {
                 machine.leave_the_list();
                 return;
+            }
+            if let Some(record) = machine.record_with_another_address() {
+                if machine.moves_to(&record) {
+                    return;
+                }
+                pause = Some(machine.waits_before_the_next_try());
+                unsettled = Some(machine);
+                continue;
             }
             pause = Some(
                 machine
@@ -160,6 +185,7 @@ impl Machine {
 
     pub(super) fn leave_the_list(&self) {
         self.left_the_list.store(true, Ordering::Release);
+        self.stops_moving();
         self.link.close();
         if let Some(host) = self.host.upgrade() {
             host.leave_everything_on(&self.record);
@@ -172,7 +198,7 @@ impl Machine {
         }
     }
 
-    fn shown_terminals(&self) -> Vec<Arc<Far>> {
+    pub(super) fn shown_terminals(&self) -> Vec<Arc<Far>> {
         lock(&self.terminals)
             .values()
             .filter_map(Weak::upgrade)
@@ -303,7 +329,11 @@ impl Machine {
         let known = self.fate_of(&terminal.remote(), terminal.exit_policy());
         match known {
             Err(error) if error.code == ERR_HOST_UNREACHABLE => return Err(error),
-            Err(_) | Ok(Some(Fate::Kept)) => return Ok(()),
+            Ok(Some(Fate::Kept)) => {
+                terminal.is_found_on(self);
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
             Ok(_) => {}
         }
         if let Some((_, session)) = terminal.shown_by.get()

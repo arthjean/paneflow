@@ -17,7 +17,7 @@ use paneflow_wire::{ApiError, ErrorCode};
 use crate::server::Worker;
 use crate::surface_types::Outage;
 
-use super::control::{Connection, Failure};
+use super::control::{Connection, Failure, StartFailure};
 use super::{launch, plugin_text};
 
 const TEN_MINUTES: Duration = Duration::from_secs(600);
@@ -70,6 +70,7 @@ struct Entry {
     blocked: Blocks,
     program_stamp: Option<(SystemTime, u64)>,
     attempted_program_stamp: Option<(SystemTime, u64)>,
+    replacing_program_stamp: Option<(SystemTime, u64)>,
     observed_lua_stamp: Option<(SystemTime, u64)>,
     next_file_check: Instant,
 }
@@ -98,6 +99,7 @@ impl Entry {
             blocked: Arc::default(),
             program_stamp: None,
             attempted_program_stamp: None,
+            replacing_program_stamp: None,
             observed_lua_stamp: None,
             next_file_check: Instant::now(),
         }
@@ -145,6 +147,29 @@ fn trace(message: String, plugin_message: Option<String>) -> ServerPluginError {
         ),
         plugin_message: plugin_message.as_deref().and_then(plugin_text),
     }
+}
+
+fn crash_outage(delay: Option<Duration>) -> Outage {
+    let (reason, message) = if delay.is_some() {
+        ("plugin_crashed", "The plugin crashed.")
+    } else {
+        ("plugin_failed", "The plugin could not start.")
+    };
+    Outage {
+        reason: reason.into(),
+        message: message.into(),
+        retry_at: delay.map(|delay| SystemTime::now() + delay),
+    }
+}
+
+fn crash_error(summary: &str, delay: Option<Duration>) -> ServerPluginError {
+    let given_up = if delay.is_some() {
+        ""
+    } else {
+        ", and the server stopped trying after too many failures in a row"
+    };
+    let summary = summary.trim_end_matches('.');
+    trace(format!("{summary}{given_up}."), None)
 }
 
 #[derive(Default)]
@@ -328,7 +353,9 @@ impl Plugins {
             if let Some(entry) = self.entries().get_mut(name) {
                 if same(&entry.declaration, &declaration) {
                     entry.declaration.auto_update = declaration.auto_update;
-                    continue;
+                    if entry.link.is_some() || !declaration.enabled {
+                        continue;
+                    }
                 }
                 if !declaration.subscribe_renames && entry.declaration.subscribe_renames {
                     entry.declaration.subscribe_renames = false;
@@ -395,6 +422,7 @@ impl Plugins {
             .lua_source
             .is_some()
             .then(|| stamp(&declaration));
+        let program_stamp = stamp(&declaration);
         let blocked = self
             .entries()
             .get(name)
@@ -432,6 +460,7 @@ impl Plugins {
             );
         }
         self.changed(worker);
+        let unblocked = Arc::clone(&blocked);
         let result = launch(
             worker,
             &declaration,
@@ -450,7 +479,7 @@ impl Plugins {
                 return Err("the server stopped while the plugin started".into());
             }
             if let Some(failure) = loaded.connection.failure() {
-                return Err(failure.message.into());
+                return Err(failure.into());
             }
             let mut old = None;
             worker.replace_plugin_surface_types(name, loaded.drivers, |names| {
@@ -498,35 +527,45 @@ impl Plugins {
                 if let Some(starting) = starting {
                     starting.cancel_start();
                 }
-                let summary = error.summary();
                 let told = error.to_string();
                 log::warn!("paneflow-serve: plugin {name}: {told}");
+                let mut outage = Outage {
+                    reason: "plugin_failed".into(),
+                    message: "The plugin could not start.".into(),
+                    retry_at: None,
+                };
                 let names = {
                     let mut rows = self.entries();
                     let entry = rows
                         .entry(name.clone())
-                        .or_insert_with(|| Entry::new(declaration));
-                    entry.status.last_error = Some(trace(summary.into(), error.said()));
+                        .or_insert_with(|| Entry::new(declaration.clone()));
                     if entry.link.is_some() {
+                        entry.status.last_error = Some(trace(error.summary(), error.said()));
                         Vec::new()
                     } else {
                         entry.retry = None;
-                        entry.status.availability = Some(Availability::unavailable(
-                            "plugin_failed",
-                            "The plugin could not start.",
-                        ));
+                        entry.declaration = declaration;
+                        entry.program_stamp = program_stamp;
+                        entry.status.last_error = Some(if error.is_tried_again() {
+                            if reset {
+                                entry.budget = Budget::default();
+                                entry.strikes.clear();
+                                entry.blocked = unblocked;
+                            }
+                            let now = Instant::now();
+                            let delay = entry.budget.crash(now, now);
+                            entry.retry = delay.map(|delay| now + delay);
+                            outage = crash_outage(delay);
+                            crash_error(&error.summary(), delay)
+                        } else {
+                            trace(error.summary(), error.said())
+                        });
+                        entry.status.availability = Some(outage.clone().into());
                         entry.status.creators.clone()
                     }
                 };
                 for creator in names {
-                    let _ = worker.withdraw_surface_type(
-                        &creator,
-                        Outage {
-                            reason: "plugin_failed".into(),
-                            message: "The plugin could not start.".into(),
-                            retry_at: None,
-                        },
-                    );
+                    let _ = worker.withdraw_surface_type(&creator, outage.clone());
                 }
                 self.changed(worker);
                 Err(told)
@@ -561,36 +600,36 @@ impl Plugins {
             let Some(entry) = rows.get_mut(name) else {
                 return;
             };
-            let delay = if failure.voluntary {
+            let delay = if matches!(failure, Failure::Left(_)) {
                 None
             } else {
                 entry.budget.crash(now, entry.launched_at)
             };
             entry.retry = delay.map(|delay| now + delay);
-            let reason = if failure.voluntary {
-                "plugin_stopped"
-            } else if delay.is_some() {
-                "plugin_crashed"
-            } else {
-                "plugin_failed"
-            };
-            let outage = Outage {
-                reason: reason.into(),
-                message: if failure.voluntary {
-                    "The plugin stopped.".into()
-                } else {
-                    failure.message.clone()
-                },
-                retry_at: delay.map(|delay| SystemTime::now() + delay),
+            let (outage, last_error) = match failure {
+                Failure::Left(said) => {
+                    let message = "The plugin stopped.".to_string();
+                    let outage = Outage {
+                        reason: "plugin_stopped".into(),
+                        message: message.clone(),
+                        retry_at: None,
+                    };
+                    (outage, trace(message, Some(said)))
+                }
+                Failure::Crashed(ended) => {
+                    let summary = StartFailure::Crashed(ended).summary();
+                    (crash_outage(delay), crash_error(&summary, delay))
+                }
+                Failure::Broken(detail) => {
+                    let mut outage = crash_outage(delay);
+                    outage.message.clone_from(&detail);
+                    (outage, trace(detail, None))
+                }
             };
             entry.link = None;
             entry.status.pid = None;
             entry.status.availability = Some(outage.clone().into());
-            entry.status.last_error = Some(if failure.voluntary {
-                trace("The plugin stopped.".into(), Some(failure.message))
-            } else {
-                trace(failure.message, None)
-            });
+            entry.status.last_error = Some(last_error);
             (entry.status.creators.clone(), outage)
         };
         for creator in names {
@@ -610,7 +649,9 @@ impl Plugins {
         for notice in notices {
             self.deliver_notice(worker, notice, &mut reasons);
         }
-        for declaration in self.changed_lua_sources(now) {
+        let mut replaced = self.changed_lua_sources(now);
+        replaced.extend(self.replaced_programs_of_stopped_plugins(now));
+        for declaration in replaced {
             if worker.shutdown.load(Ordering::Acquire) {
                 return;
             }
@@ -685,6 +726,36 @@ impl Plugins {
                 declaration
             });
         (changed, update)
+    }
+
+    fn replaced_programs_of_stopped_plugins(&self, now: Instant) -> Vec<Declaration> {
+        let stopped: Vec<_> = self
+            .entries()
+            .values_mut()
+            .filter(|entry| {
+                entry.link.is_none()
+                    && entry.declaration.enabled
+                    && entry.declaration.lua_source.is_none()
+                    && now >= entry.next_file_check
+            })
+            .map(|entry| {
+                entry.next_file_check = now + Duration::from_secs(1);
+                entry.declaration.clone()
+            })
+            .collect();
+        stopped
+            .into_iter()
+            .filter(|declaration| {
+                let current = stamp(declaration);
+                let mut rows = self.entries();
+                let Some(entry) = rows.get_mut(&declaration.name) else {
+                    return false;
+                };
+                let replacing = current.filter(|_| current != entry.program_stamp);
+                let seen_before = std::mem::replace(&mut entry.replacing_program_stamp, replacing);
+                replacing.is_some() && replacing == seen_before
+            })
+            .collect()
     }
 
     fn changed_lua_sources(&self, now: Instant) -> Vec<Declaration> {

@@ -527,6 +527,17 @@ impl ConfigRuntime {
             .any(|(key, hash)| active.loaded_contents.get(*key) != Some(hash))
     }
 
+    fn wait_while_it_is_empty(&self) {
+        const WRITTEN_WITHIN: Duration = Duration::from_secs(2);
+        let until = Instant::now() + WRITTEN_WITHIN;
+        while std::fs::metadata(&self.path).is_ok_and(|file| file.len() == 0)
+            && Instant::now() < until
+            && !self.stopping.load(Ordering::Acquire)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn watched_files(&self) -> Vec<PathBuf> {
         let mut files = vec![self.path.clone()];
         for required in &self.lock().required {
@@ -994,7 +1005,12 @@ impl ConfigRuntime {
     pub fn initial_load(&self, worker: &Arc<Worker>) {
         let declared_before =
             !matches!(paneflow_config::declared::load_hosts(&self.home), Ok(None));
-        if self.path.exists() || (declared_before && self.is_there_soon()) {
+        let is_there = if declared_before {
+            self.is_there_soon() && self.is_there_once_written()
+        } else {
+            self.path.exists()
+        };
+        if is_there {
             self.load(worker, true);
         } else {
             self.declare_hosts(worker, DeclaredHosts::default());
@@ -1012,6 +1028,11 @@ impl ConfigRuntime {
             std::thread::sleep(LOOK_AGAIN);
         }
         true
+    }
+
+    fn is_there_once_written(&self) -> bool {
+        self.wait_while_it_is_empty();
+        self.is_there_soon()
     }
 
     fn signal(&self, signal: Signal) {
@@ -1263,6 +1284,7 @@ fn watch(
             if !stale {
                 continue;
             }
+            let is_there = is_there && runtime.is_there_once_written();
             let Some(worker) = worker.upgrade() else {
                 return;
             };

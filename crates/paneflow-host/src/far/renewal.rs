@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::facts::{SessionLifecycle, exit_closes_surface};
@@ -44,14 +45,16 @@ impl From<SavedWorkspace> for OwnWorkspace {
 
 pub(super) struct Place {
     remote: Remote,
+    owner: Option<String>,
     folder: Option<String>,
     renewed_at: Option<Instant>,
 }
 
 impl Place {
-    pub(super) fn at(remote: Remote) -> Self {
+    pub(super) fn at(remote: Remote, owner: Option<String>) -> Self {
         Self {
             remote,
+            owner,
             folder: None,
             renewed_at: None,
         }
@@ -383,25 +386,35 @@ impl Machine {
 }
 
 impl FarBlock {
-    pub(super) fn find_again(&self) -> Result<(u64, OwnWorkspace), FarError> {
-        self.machine.settle()?;
-        self.place().ok_or_else(|| {
+    pub(super) fn find_again(&self) -> Result<(Arc<Machine>, u64, OwnWorkspace), FarError> {
+        let machine = self.machine();
+        machine.settle()?;
+        let (surface, workspace) = self.place().ok_or_else(|| {
             FarError::new(
                 ERR_SURFACE_GONE,
-                format!("{} no longer has this surface", self.machine.label),
+                format!("{} no longer has this surface", machine.label),
             )
-        })
+        })?;
+        Ok((machine, surface, workspace))
     }
 }
 
 impl Far {
     pub(super) fn exit_policy(&self) -> TerminalExitPolicy {
         let session = self.shown_by.get().map(|(_, session)| session);
-        self.machine.exit_policy(&self.request, session)
+        self.machine().exit_policy(&self.request, session)
     }
 
     pub(super) fn remote(&self) -> Remote {
         lock(&self.place).remote.clone()
+    }
+
+    pub(super) fn owner(&self) -> Option<String> {
+        lock(&self.place).owner.clone()
+    }
+
+    pub(super) fn runs_on(&self, machine: &Machine) {
+        lock(&self.place).owner = machine.host_id();
     }
 
     pub(super) fn session_meant_by(&self, typed: &Typed) -> Option<String> {
@@ -411,16 +424,18 @@ impl Far {
         is_for_this_one.then(|| place.remote.session.clone())
     }
 
-    pub(super) fn find_again(&self) -> Result<bool, FarError> {
-        self.machine.settle()?;
+    pub(super) fn find_again(&self, machine: &Machine) -> Result<bool, FarError> {
+        machine.settle()?;
         let remote = self.remote();
-        if self.machine.still_shows(&remote, self.exit_policy())? {
+        if machine.still_shows(&remote, self.exit_policy())? {
+            self.is_found_on(machine);
             return Ok(false);
         }
-        let _opening = Opening::on(&self.machine);
-        let renewed = self.machine.create_in_place_of(&remote, &self.request)?;
-        self.moves_to(&remote, renewed);
-        self.machine.retire(&remote);
+        let _opening = Opening::on(machine);
+        let renewed = machine.create_in_place_of(&remote, &self.request)?;
+        self.moves_to(&remote, renewed, machine.host_id());
+        self.is_found_on(machine);
+        machine.retire(&remote);
         Ok(true)
     }
 
@@ -437,27 +452,29 @@ impl Far {
         moved
     }
 
-    fn moves_to(&self, lost: &Remote, renewed: Remote) {
+    fn moves_to(&self, lost: &Remote, renewed: Remote, owner: Option<String>) {
         {
-            let mut attached = lock(&self.machine.terminals);
+            let machine = self.machine();
+            let mut attached = lock(&machine.terminals);
             if let Some(this) = attached.remove(&lost.session) {
                 attached.insert(renewed.session.clone(), this);
             }
         }
         *lock(&self.place) = Place {
             remote: renewed.clone(),
+            owner,
             folder: None,
             renewed_at: Some(Instant::now()),
         };
         if let Some(surface) = lost.surface {
-            self.machine.runs.forget(surface);
+            self.machine().runs.forget(surface);
         }
         *lock(&self.foreground) = None;
         *lock(&self.foreground_runtime) = None;
         *lock(&self.ports) = None;
         self.lose_input_of(self.program(), false);
         if lock(&self.outbox).closes_there {
-            self.machine.stop_terminal(&renewed, false);
+            self.machine().stop_terminal(&renewed, false);
             return;
         }
         if let Some((host, session)) = self.shown_by.get()

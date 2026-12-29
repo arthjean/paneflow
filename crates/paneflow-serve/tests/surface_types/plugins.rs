@@ -156,9 +156,7 @@ fn a_program_plugin_creates_calls_publishes_and_restores_through_the_server() {
 #[test]
 fn config_identifies_the_lines_for_invalid_declarations_and_incompatible_revisions() {
     let (home, executable, fixture) = setup();
-    let missing = home.path().join("no-program");
     let body = config("relative", Path::new("relative"), &fixture, 1)
-        + &config("missing", &missing, &fixture, 1)
         + &config("counter", &executable, &fixture, 1)
         + &config("counter", &executable, &fixture, 1)
         + &config("future", &executable, &fixture, 99)
@@ -169,7 +167,7 @@ fn config_identifies_the_lines_for_invalid_declarations_and_incompatible_revisio
     let mut client = saved::client(home.path());
     let status = loaded(&mut client);
     let problems = status["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 4, "{status}");
+    assert_eq!(problems.len(), 3, "{status}");
     assert!(!home.path().join("plugins/disabled").exists());
     assert_eq!(
         refused(
@@ -189,9 +187,8 @@ fn config_identifies_the_lines_for_invalid_declarations_and_incompatible_revisio
     );
     for (line, text) in [
         (1, "absolute"),
-        (2, "regular file"),
-        (4, "already declared"),
-        (5, "outside the server"),
+        (3, "already declared"),
+        (4, "outside the server"),
     ] {
         assert!(
             problems.iter().any(|problem| {
@@ -579,7 +576,12 @@ fn a_crashed_plugin_reports_its_retry_and_restores_its_surface() {
     assert!(event["data"]["generation"].as_u64().unwrap() > 0);
     let crashed = plugin_status(&mut client, "counter");
     assert_eq!(crashed["availability"]["reason"], "plugin_crashed");
+    assert_eq!(crashed["availability"]["message"], "The plugin crashed.");
     assert!(crashed["availability"]["retry_at"].is_string());
+    assert_eq!(
+        crashed["last_error"]["message"],
+        "The plugin crashed (exit status 23)."
+    );
     let shown = ok(
         &mut client,
         "surface.describe",
@@ -698,7 +700,7 @@ fn a_plugin_that_does_not_start_says_why_in_its_own_words() {
     let silent = plugin_status(&mut client, "silent");
     assert_eq!(
         silent["last_error"]["message"],
-        "The plugin could not start."
+        "The plugin crashed (exit status 1)."
     );
     assert!(silent["last_error"].get("plugin_message").is_none());
     drop(client);
@@ -749,6 +751,131 @@ fn a_stalled_surface_is_reported_without_holding_the_terminal_and_its_plugin_rec
 }
 
 #[test]
+fn a_plugin_that_crashes_while_it_starts_is_started_again() {
+    const GATED: &str = "import os, sys; os.path.exists(sys.argv[2]) or os._exit(3); exec(open(sys.argv[3]).read())";
+    let (home, executable, fixture) = setup();
+    let gate = home.path().join("gate");
+    let [program, gate_path, fixture] =
+        [&executable, &gate, &fixture].map(|path| path.to_str().unwrap());
+    std::fs::write(
+        home.path().join("init.lua"),
+        format!(
+            "paneflow.plugin{{ name = \"counter\", command = {{{program:?}, \"-c\", {GATED:?}, \"1\", {gate_path:?}, {fixture:?}}}, settings = {{ test = true }}, env = {{ PANEFLOW_PLUGIN_FIXTURE = \"counter\" }} }}\n"
+        ),
+    )
+    .unwrap();
+    let server = support::open(home.path()).unwrap();
+    let mut client = saved::client(home.path());
+    loaded(&mut client);
+    let crashed = plugin_status(&mut client, "counter");
+    assert_eq!(
+        crashed["last_error"]["message"],
+        "The plugin crashed (exit status 3)."
+    );
+    std::fs::write(&gate, "").unwrap();
+    until("the plugin runs once it can", || {
+        plugin_status(&mut client, "counter")["pid"].is_u64()
+    });
+    drop(client);
+    server.stop();
+}
+
+fn make_a_copy(python: &Path, folder: &Path) {
+    let made = Command::new(python)
+        .args(["-m", "venv", "--without-pip", "--copies"])
+        .arg(folder)
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
+fn program_in(copy: &Path) -> PathBuf {
+    copy.join(if cfg!(windows) {
+        "Scripts/python.exe"
+    } else {
+        "bin/python"
+    })
+}
+
+fn a_stopped_plugin_runs_after(repaired: impl FnOnce(&mut Client, &Path)) {
+    const GATED: &str = "import json, os, sys\nif not os.path.exists(sys.argv[2]):\n    sys.stdin.readline(); print(json.dumps({'type': 'bye', 'reason': 'not yet'}), flush=True); sys.exit()\nexec(open(sys.argv[3]).read())";
+    let (home, executable, fixture) = setup();
+    let copy = home.path().join("copy");
+    make_a_copy(&executable, &copy);
+    let (program, gate) = (program_in(&copy), home.path().join("gate"));
+    let [path, gate_path, fixture] = [&program, &gate, &fixture].map(|path| path.to_str().unwrap());
+    let gated = GATED.replace('\n', "\\n");
+    std::fs::write(
+        home.path().join("init.lua"),
+        format!(
+            "paneflow.plugin{{ name = \"counter\", command = {{{path:?}, \"-c\", \"{gated}\", \"1\", {gate_path:?}, {fixture:?}}}, settings = {{ test = true }}, env = {{ PANEFLOW_PLUGIN_FIXTURE = \"counter\" }} }}\n"
+        ),
+    )
+    .unwrap();
+    let server = support::open(home.path()).unwrap();
+    let mut client = saved::client(home.path());
+    loaded(&mut client);
+    let stopped = plugin_status(&mut client, "counter");
+    assert_eq!(stopped["last_error"]["plugin_message"], "not yet");
+    assert!(stopped["availability"]["retry_at"].is_null(), "{stopped}");
+    std::fs::write(&gate, "").unwrap();
+    repaired(&mut client, &program);
+    until("the plugin runs again", || {
+        plugin_status(&mut client, "counter")["pid"].is_u64()
+    });
+    drop(client);
+    server.stop();
+}
+
+#[test]
+fn reloading_the_configuration_starts_a_stopped_plugin_again() {
+    a_stopped_plugin_runs_after(|client, _| {
+        ok(client, "config.reload", json!({}));
+    });
+}
+
+#[test]
+fn a_stopped_plugin_starts_again_when_its_program_is_replaced() {
+    a_stopped_plugin_runs_after(|_, program| {
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        until("the program that stopped lets its file go", || {
+            std::fs::File::options()
+                .write(true)
+                .open(program)
+                .and_then(|program| program.set_modified(later))
+                .is_ok()
+        });
+    });
+}
+
+#[test]
+fn a_plugin_whose_program_is_missing_is_started_once_the_program_is_there() {
+    let (home, executable, fixture) = setup();
+    let (built, installed) = (home.path().join("built"), home.path().join("installed"));
+    make_a_copy(&executable, &built);
+    let program = program_in(&installed);
+    std::fs::write(
+        home.path().join("init.lua"),
+        config("counter", &program, &fixture, 1),
+    )
+    .unwrap();
+    let server = support::open(home.path()).unwrap();
+    let mut client = saved::client(home.path());
+    loaded(&mut client);
+    let missing = plugin_status(&mut client, "counter");
+    assert_eq!(
+        missing["last_error"]["message"],
+        "The plugin's program could not be started, because it is missing."
+    );
+    std::fs::rename(&built, &installed).unwrap();
+    until("the plugin runs once its program is there", || {
+        plugin_status(&mut client, "counter")["pid"].is_u64()
+    });
+    drop(client);
+    server.stop();
+}
+
+#[test]
 fn the_sixth_crash_leaves_the_plugin_stopped_until_a_local_restart() {
     let (home, executable, fixture) = setup();
     std::fs::write(
@@ -786,6 +913,10 @@ fn the_sixth_crash_leaves_the_plugin_stopped_until_a_local_restart() {
     let failed = plugin_status(&mut client, "counter");
     assert_eq!(failed["restarts"], 5);
     assert!(failed["availability"]["retry_at"].is_null());
+    assert_eq!(
+        failed["last_error"]["message"],
+        "The plugin crashed (exit status 23), and the server stopped trying after too many failures in a row."
+    );
     let shown = ok(
         &mut client,
         "surface.describe",

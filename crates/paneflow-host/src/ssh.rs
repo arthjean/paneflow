@@ -4,6 +4,7 @@ mod shell;
 
 use std::io;
 use std::process::{ChildStdin, ChildStdout, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ const DIAGNOSTIC_LINES: usize = 12;
 const RETRY_DROPPED_LOGINS_FOR: Duration = Duration::from_secs(5);
 const SILENT_LOGIN_IS_DEAD_AFTER: Duration = Duration::from_secs(25);
 const STOPPED_ANSWERING: &str = "ssh: the host stopped answering";
+const HUNG_UP: &str = "ssh: no server on the list has this address any more";
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const LONGEST_RETRY: Duration = Duration::from_secs(1);
 
@@ -106,6 +108,7 @@ struct Login {
     questions: Questions,
     session: Mutex<Option<Arc<Session>>>,
     needs_an_answer: Mutex<Option<(usize, String)>>,
+    hung_up: AtomicBool,
 }
 
 enum Attempt<T> {
@@ -116,12 +119,14 @@ enum Attempt<T> {
 }
 
 pub fn endpoint(address: &str, questions: Questions) -> io::Result<Endpoint> {
-    let login = Login::to(address, questions, Wants::Paneflow)?;
+    let login = Arc::new(Login::to(address, questions, Wants::Paneflow)?);
+    let hanging_up = Arc::clone(&login);
     let port = login.port.as_deref().unwrap_or_default();
     let destination = format!("ssh://{}:{port}", login.destination);
-    Endpoint::remote_at(&destination, "paneflow", move |timeout| {
+    let endpoint = Endpoint::remote_at(&destination, "paneflow", move |timeout| {
         login.stream(timeout)
-    })
+    })?;
+    Ok(endpoint.hung_up_by(move || hanging_up.hang_up()))
 }
 
 fn timed_out() -> io::Error {
@@ -158,6 +163,7 @@ impl Login {
             questions,
             session: Mutex::default(),
             needs_an_answer: Mutex::default(),
+            hung_up: AtomicBool::new(false),
         })
     }
 
@@ -182,6 +188,9 @@ impl Login {
         if let Some(session) = current.as_ref() {
             return open(session, timeout);
         }
+        if self.hung_up.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, HUNG_UP));
+        }
         let (mux, process) = self.log_in(timeout, &dial_mux)?;
         let session = Arc::new(Session {
             mux,
@@ -190,6 +199,13 @@ impl Login {
         *current = Some(Arc::clone(&session));
         drop(current);
         open(&session, timeout)
+    }
+
+    fn hang_up(&self) {
+        self.hung_up.store(true, Ordering::Release);
+        if let Some(session) = lock(&self.session).take() {
+            session.mux.give_up(HUNG_UP);
+        }
     }
 
     fn log_in<T: Greets>(

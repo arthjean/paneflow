@@ -153,12 +153,6 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
             program.display()
         ));
     }
-    if !program.is_file() {
-        return Err(format!(
-            "the program {} is not a regular file",
-            program.display()
-        ));
-    }
     let mut env = BTreeMap::new();
     let entries = read(&spec, "env")?;
     if !matches!(entries, LuaValue::Nil) {
