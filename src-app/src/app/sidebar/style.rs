@@ -707,8 +707,8 @@ pub(super) fn render_diffstat_counts(
     ui: crate::theme::ColorPalette,
 ) -> gpui::Div {
     let counts = [
-        ('+', stats.insertions, ui.added_color),
-        ('−', stats.deletions, ui.deleted_color),
+        ("+", stats.insertions, ui.added_color),
+        ("−", stats.deletions, ui.deleted_color),
     ];
     div()
         .flex_none()
@@ -716,19 +716,23 @@ pub(super) fn render_diffstat_counts(
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .text_size(crate::ui_primitives::BODY)
+        .text_size(crate::ui_primitives::LABEL_SM)
         .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
         .font_features(tabular_numerals())
         .text_color(ui.text_muted_color)
         .children(counts.into_iter().filter(|&(_, count, _)| count > 0).map(
             |(sign, count, color)| {
-                let style = gpui::HighlightStyle {
-                    color: Some(color),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                };
-                gpui::StyledText::new(format!("{sign}{count}"))
-                    .with_highlights([(0..sign.len_utf8(), style)])
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(crate::ui_primitives::BODY)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(sign),
+                    )
+                    .child(count.to_string())
             },
         ))
 }
