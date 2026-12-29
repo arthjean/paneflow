@@ -91,6 +91,24 @@ enum AttachOutcome {
 
 const HOST_LINK_TEXT: &str = "host-link-text";
 
+fn host_link_button(
+    id: &'static str,
+    label: &'static str,
+    ui: crate::theme::ColorPalette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    use crate::settings::components::KeyboardStopExt as _;
+    use crate::ui_primitives::{AccessibleControlExt as _, TooltipDelayExt as _};
+
+    if crate::ui_primitives::interface_style::classic() {
+        return crate::settings::components::secondary_button(id, label, ui, on_click);
+    }
+    crate::app::notifications::rounded_toast_button(id, label, ui)
+        .keyboard_stop(gpui::px(13.))
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+        .on_activate(on_click)
+}
+
 impl TerminalView {
     pub(crate) fn suspend_remote(&mut self, cx: &mut Context<Self>) {
         if self.terminal.remote && self.terminal.mark_control_cut(true) {
@@ -909,24 +927,27 @@ impl TerminalView {
             _ => false,
         };
 
+        let glass = crate::config_snapshot::current(cx).glass_panes_enabled();
+        let (left, right, vertical) = crate::app::notifications::toast_padding(action.is_some());
         let mut bar = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(gpui::px(10.0))
-            .px(gpui::px(12.0))
-            .py(gpui::px(7.0))
+            .pl(gpui::px(left))
+            .pr(gpui::px(right))
+            .py(gpui::px(vertical))
             .child(
                 div()
                     .min_w_0()
-                    .text_xs()
-                    .text_color(ui.text_muted_color)
+                    .text_size(gpui::px(12.5))
+                    .when(wraps, |text| text.text_center())
                     .when(!wraps, |text| text.truncate())
                     .debug_selector(|| HOST_LINK_TEXT.into())
                     .child(text),
             );
         if let Some(label) = action {
-            bar = bar.child(crate::settings::components::secondary_button(
+            bar = bar.child(host_link_button(
                 "host-link-action",
                 label,
                 ui,
@@ -937,7 +958,7 @@ impl TerminalView {
         }
         if let Some(label) = secondary {
             bar = bar.child(
-                crate::settings::components::secondary_button(
+                host_link_button(
                     "host-link-secondary-action",
                     label,
                     ui,
@@ -962,12 +983,14 @@ impl TerminalView {
                 .justify_center()
                 .pb(gpui::px(10.0))
                 .child(
-                    crate::ui_primitives::squircle_skin(
-                        div().id("host-link-bar").min_w_0().max_w(gpui::px(420.0)),
-                        "host-link-bar",
-                        crate::ui_primitives::ROW_RADIUS,
-                        Some(ui.chrome_color),
-                        None,
+                    crate::app::notifications::toast_surface(
+                        div()
+                            .id("host-link-bar")
+                            .debug_selector(|| "host-link-bar".into())
+                            .min_w_0()
+                            .max_w(gpui::px(420.0)),
+                        ui,
+                        glass,
                     )
                     .child(bar),
                 )
@@ -2526,6 +2549,69 @@ mod tests {
             view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
         }
         server.stop();
+    }
+
+    #[gpui::test]
+    fn pane_notices_follow_the_toast_shape_and_glass(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        cx.simulate_resize(size(px(600.), px(400.)));
+        for (style, glass, link) in [
+            (Rounded, false, HostLinkState::WaitingForAnotherPane),
+            (Rounded, true, HostLinkState::Reconnecting),
+            (
+                Classic,
+                true,
+                HostLinkState::Unavailable("Server unavailable".into()),
+            ),
+            (
+                Classic,
+                false,
+                HostLinkState::Ended(HostLinkEnd::exited(1, None)),
+            ),
+        ] {
+            view.update(cx, |view, cx| {
+                crate::config_snapshot::publish(
+                    &paneflow_config::schema::PaneFlowConfig {
+                        interface_style: Some(style),
+                        glass_panes: Some(glass),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                crate::ui_primitives::interface_style::set_interface_style(style, cx);
+                view.terminal.host_link = link;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let frame = cx.debug_bounds("host-link-bar").expect("pane notice");
+            assert!((frame.center().x - px(300.)).abs() <= px(0.5));
+            let radius = match style {
+                Rounded => frame.size.height / 2.,
+                Classic => px(12.),
+            };
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                let bounds = frame.scale(scale);
+                let quads = window.painted_quads();
+                let mut layers = quads.iter().filter(|q| {
+                    q.bounds == bounds && q.corner_radii.top_left.0 == radius.as_f32() * scale
+                });
+                assert!(
+                    layers.clone().any(|q| q.background.as_solid().is_some()),
+                    "{style:?} fill"
+                );
+                assert_eq!(
+                    layers.any(|q| q.background.as_solid().is_none()),
+                    glass,
+                    "{style:?} glass"
+                );
+            });
+        }
     }
 
     #[gpui::test]

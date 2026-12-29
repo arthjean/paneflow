@@ -2250,7 +2250,15 @@ A success toast carries no icon; error messages are detected
 and get the 15 px error icon. The release toast is an ordinary toast: the line
 `Updated to Paneflow x.y.z` and a `View release notes` action that opens
 `paneflow.dev/docs/changelog/<tag>` and dismisses it. It lands 1500 ms after
-boot, once the window is painted, and holds four times the default. Empty states
+boot, once the window is painted, and holds four times the default.
+
+Terminal connection notices stay centered 10 px above the bottom of their
+pane, up to 420 px wide. They share the toast surface, padding, and Glass
+setting. In Rounded, their actions use the same capsule buttons as toasts.
+Notices about saved state or revoked access wrap within the pane. Other
+messages truncate to leave room for actions such as `Retry` and `Restart server`.
+
+Empty states
 (`panel_empty_state`) center an 18 px muted glyph, an optional 14 Semibold title, and a 12 px muted message; the
 glyph spins while scanning. A pane whose type has no interface this window knows holds one
 (`surface_ui.rs`): the `package` glyph, `Cannot show this pane`, and a line that names the type
