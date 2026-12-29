@@ -564,6 +564,7 @@ impl PaneFlowApp {
         cx: &gpui::App,
     ) -> AnyElement {
         let ui = crate::theme::active_palette();
+        let branch_color = ui.text_muted_color.opacity(0.82);
         let branch_tooltip = match pr {
             Some(pr) => Some(format!("{label}\n{}", lane::pull_request_tooltip(pr))),
             None => {
@@ -592,7 +593,7 @@ impl PaneFlowApp {
                     })
                     .text_color(match pr {
                         Some(pr) => pr.state.color(ui),
-                        None => ui.text_muted_color,
+                        None => branch_color,
                     }),
             )
             .child(
@@ -604,7 +605,7 @@ impl PaneFlowApp {
                     .text_ellipsis()
                     .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
                     .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                    .text_color(ui.text_muted_color)
+                    .text_color(branch_color)
                     .child(self.sidebar_filter_label(label, cx)),
             )
             .into_any_element()
