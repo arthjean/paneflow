@@ -420,6 +420,7 @@ pub(crate) struct LayoutInputs<'a> {
     pub integrated_glyphs_enabled: bool,
     pub color_emoji_enabled: bool,
     pub minimum_contrast: f32,
+    pub pane_dim: f32,
 }
 
 struct RowLayout {
@@ -445,6 +446,7 @@ struct RowLayoutKey {
     last_visible_row: i32,
     integrated_glyphs_enabled: bool,
     minimum_contrast: f32,
+    pane_dim: f32,
 }
 
 #[derive(Default)]
@@ -554,6 +556,7 @@ pub(crate) struct LayoutCacheKey {
     integrated_glyphs_enabled: bool,
     color_emoji_enabled: bool,
     minimum_contrast: f32,
+    pane_dim: f32,
     lays_out_the_overscan_rows: bool,
 }
 
@@ -657,6 +660,7 @@ pub struct TerminalElement {
     integrated_glyphs_enabled: bool,
     color_emoji_enabled: bool,
     minimum_contrast: f32,
+    pane_dim: f32,
     frame_metrics: TerminalFrameMetrics,
     alt_screen: bool,
     #[cfg(debug_assertions)]
@@ -696,6 +700,7 @@ impl TerminalElement {
         integrated_glyphs_enabled: bool,
         color_emoji_enabled: bool,
         minimum_contrast: f32,
+        pane_dim: f32,
         frame_metrics: TerminalFrameMetrics,
         alt_screen: bool,
         layout_cache: SharedLayoutCache,
@@ -724,6 +729,7 @@ impl TerminalElement {
             integrated_glyphs_enabled,
             color_emoji_enabled,
             minimum_contrast,
+            pane_dim,
             frame_metrics,
             alt_screen,
             layout_cache,
@@ -881,6 +887,7 @@ impl TerminalElement {
             integrated_glyphs_enabled: self.integrated_glyphs_enabled,
             color_emoji_enabled: self.color_emoji_enabled,
             minimum_contrast: self.minimum_contrast,
+            pane_dim: self.pane_dim,
             lays_out_the_overscan_rows: self.scroll_target.is_some(),
         };
         if let Some(current) = self
@@ -910,6 +917,7 @@ impl TerminalElement {
                     self.integrated_glyphs_enabled,
                     self.color_emoji_enabled,
                     self.minimum_contrast,
+                    self.pane_dim,
                 ),
                 key.theme_generation,
             )
@@ -944,6 +952,7 @@ impl TerminalElement {
                     integrated_glyphs_enabled: self.integrated_glyphs_enabled,
                     color_emoji_enabled: self.color_emoji_enabled,
                     minimum_contrast: self.minimum_contrast,
+                    pane_dim: self.pane_dim,
                 },
                 &content.row_versions,
                 theme_generation,
@@ -968,7 +977,12 @@ pub(crate) fn overscan_row_layout(
     base_font: Font,
     theme: &crate::theme::ColorPalette,
     palette: &ThemePalette,
-    (integrated_glyphs_enabled, color_emoji_enabled, minimum_contrast): (bool, bool, f32),
+    (integrated_glyphs_enabled, color_emoji_enabled, minimum_contrast, pane_dim): (
+        bool,
+        bool,
+        f32,
+        f32,
+    ),
     theme_generation: u64,
 ) -> LayoutState {
     let cells: Arc<[Cell]> = cells
@@ -999,6 +1013,7 @@ pub(crate) fn overscan_row_layout(
             integrated_glyphs_enabled,
             color_emoji_enabled,
             minimum_contrast,
+            pane_dim,
         },
         &[],
         theme_generation,
@@ -1030,6 +1045,7 @@ pub(crate) fn layout_from_snapshot_cached(
         last_visible_row: inputs.last_visible_row,
         integrated_glyphs_enabled: inputs.integrated_glyphs_enabled,
         minimum_contrast: inputs.minimum_contrast,
+        pane_dim: inputs.pane_dim,
     };
     if cache.key.as_ref() != Some(&key) {
         cache.rows.clear();
@@ -1056,8 +1072,22 @@ pub(crate) fn layout_from_snapshot_cached(
         integrated_glyphs_enabled,
         color_emoji_enabled,
         minimum_contrast,
+        pane_dim,
     } = inputs;
 
+    let background = gpui::Rgba::from(theme.background);
+    let dim = |color: Hsla| {
+        if pane_dim == 0.0 || color.a == 0.0 {
+            return color;
+        }
+        let source = gpui::Rgba::from(color);
+        Hsla::from(gpui::Rgba {
+            r: source.r + (background.r - source.r) * pane_dim,
+            g: source.g + (background.g - source.g) * pane_dim,
+            b: source.b + (background.b - source.b) * pane_dim,
+            a: source.a,
+        })
+    };
     let colors = RenderColors { theme, palette };
 
     let background_color = gpui::transparent_black();
@@ -1216,7 +1246,8 @@ pub(crate) fn layout_from_snapshot_cached(
             } else {
                 1
             };
-            let cell_bg_color = resolved_cell_background(*cell_fg, *cell_bg, flags, colors);
+            let fg = dim(fg);
+            let cell_bg_color = dim(resolved_cell_background(*cell_fg, *cell_bg, flags, colors));
             match &mut current_rect {
                 Some(rect)
                     if rect.color == cell_bg_color
@@ -1258,7 +1289,7 @@ pub(crate) fn layout_from_snapshot_cached(
                         if flags.contains(CellFlags::DIM) {
                             color.a *= 0.5;
                         }
-                        color
+                        dim(color)
                     }
                     _ => fg,
                 };
@@ -2752,6 +2783,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled,
             color_emoji_enabled: true,
             minimum_contrast: TEST_MINIMUM_CONTRAST,
+            pane_dim: 0.0,
         })
     }
 
@@ -2768,7 +2800,7 @@ mod golden_frame_tests {
             test_font(),
             &theme,
             &palette,
-            (true, true, 0.0),
+            (true, true, 0.0, 0.0),
             0,
         );
         assert_eq!(above.desired_rows, 1);
@@ -2788,7 +2820,7 @@ mod golden_frame_tests {
                 test_font(),
                 &theme,
                 &palette,
-                (true, true, 0.0),
+                (true, true, 0.0, 0.0),
                 0,
             )
         };
@@ -2937,6 +2969,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         }
     }
 
@@ -2956,6 +2989,53 @@ mod golden_frame_tests {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    #[test]
+    fn pane_dim_recolors_cached_text_and_cell_fills_on_focus_changes() {
+        let mut theme = crate::theme::default_dark();
+        theme.background = gpui::rgb(0x141e28).into();
+        let palette = ThemePalette::with_generation(&theme, 1);
+        let white = Color::Spec(Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        });
+        let blue = Color::Spec(Rgb {
+            r: 40,
+            g: 120,
+            b: 240,
+        });
+        let cells: Arc<[Cell]> = vec![
+            cell(0, 0, 'a', white, blue, CellFlags::empty()),
+            cell(0, 1, 'b', white, default_bg(), CellFlags::empty()),
+        ]
+        .into();
+        let mut cache = RowLayoutCache::default();
+        let mut render = |pane_dim| {
+            let mut inputs = cached_inputs(cells.clone(), &theme, &palette);
+            inputs.pane_dim = pane_dim;
+            layout_from_snapshot_cached(inputs, &[1; ROWS], 1, &mut cache)
+        };
+        let check = |color: Hsla, expected: [f32; 3]| {
+            let rgb = gpui::Rgba::from(color);
+            for (channel, target) in [rgb.r, rgb.g, rgb.b].into_iter().zip(expected) {
+                assert!(
+                    (channel * 255.0 - target).abs() < 0.001,
+                    "{rgb:?} vs {expected:?}"
+                );
+            }
+            assert_eq!(rgb.a, 1.0);
+        };
+        let active = render(0.0);
+        check(only_run_color(&active), [255.0; 3]);
+        let inactive = render(0.35);
+        check(only_run_color(&inactive), [172.75, 176.25, 179.75]);
+        check(inactive.rects[0].color, [33.0, 88.5, 170.0]);
+        assert_eq!(inactive.rects[1].color.a, 0.0);
+        let restored = render(0.0);
+        check(only_run_color(&restored), [255.0; 3]);
+        check(restored.rects[0].color, [40.0, 120.0, 240.0]);
     }
 
     #[test]
@@ -3207,6 +3287,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: TEST_MINIMUM_CONTRAST,
+            pane_dim: 0.0,
         })
     }
 
@@ -3238,6 +3319,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: TEST_MINIMUM_CONTRAST,
+            pane_dim: 0.0,
         });
         assert_eq!(layout.search_rects.len(), 2);
         assert_eq!(layout.search_rects[0].line, 0);
@@ -3652,6 +3734,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         });
         assert_eq!(
             state.batched_runs().next().unwrap().color,
@@ -3686,6 +3769,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         });
 
         assert!(
@@ -3979,6 +4063,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         });
         assert_eq!(state.batched_runs().count(), 1, "row 2 is culled");
         assert_eq!(state.batched_runs().next().unwrap().text, "a");
@@ -4051,6 +4136,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         });
 
         assert_eq!(state.background_color.a, 0.0);
@@ -4144,6 +4230,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         });
 
         assert!(
@@ -4178,6 +4265,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: false,
             color_emoji_enabled: true,
             minimum_contrast,
+            pane_dim: 0.0,
         })
     }
 
@@ -4401,6 +4489,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: false,
             color_emoji_enabled: true,
             minimum_contrast,
+            pane_dim: 0.0,
         })
     }
 
@@ -4614,6 +4703,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast,
+            pane_dim: 0.0,
         })
     }
 
@@ -5246,6 +5336,7 @@ mod golden_frame_tests {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
+            pane_dim: 0.0,
         });
 
         assert_eq!(

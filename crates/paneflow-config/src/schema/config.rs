@@ -459,7 +459,7 @@ where
 }
 
 impl PaneFlowConfig {
-    pub const DEFAULT_UNFOCUSED_PANE_OPACITY: f32 = 1.0;
+    pub const DEFAULT_UNFOCUSED_PANE_OPACITY: f32 = 0.65;
     pub const MIN_UNFOCUSED_PANE_OPACITY: f32 = 0.15;
     pub const MAX_UNFOCUSED_PANE_OPACITY: f32 = 1.0;
 

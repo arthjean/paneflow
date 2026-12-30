@@ -21,7 +21,7 @@ use paneflow_config::schema::PaneButton;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 use crate::ui_primitives::squircle::{
     squircle_border, squircle_corners_border, squircle_corners_fill,
-    squircle_corners_fill_beneath_border, squircle_fill, squircle_fill_beneath_border,
+    squircle_corners_fill_beneath_border, squircle_fill_beneath_border,
 };
 use crate::ui_primitives::{AccessibleControlExt, squircle_skin};
 
@@ -95,14 +95,6 @@ impl From<crate::layout::CardFrame> for CardShape {
 }
 
 impl CardShape {
-    fn overlay(self, color: Hsla) -> AnyElement {
-        match self {
-            Self::Squircle(radius) => squircle_fill(radius, color),
-            Self::Flush(edges) => crate::layout::flush_fill(edges, color).into_any_element(),
-            Self::Morph { radii, .. } => squircle_corners_fill(radii, color),
-        }
-    }
-
     pub(crate) fn background(self, color: Hsla, border: Option<Hsla>) -> AnyElement {
         let (border_width, border_color) = card_border_edge(border);
         match self {
@@ -231,9 +223,7 @@ const ACTION_GAP: f32 = 0.;
 
 const HEADER_GROUP: &str = "pane-header-group";
 const HEADER_HOVER_MS: u64 = 120;
-const PANE_DIM_FADE_MS: u64 = 130;
 const UNFOCUSED_PANE_TITLE_ALPHA: f32 = 0.65;
-const PANE_DIM_EPSILON: f32 = 0.002;
 const OVERLAY_MARGIN: f32 = 8.0;
 const UNIFIED_TAB_BAR_INSET: f32 = 6.0;
 pub(crate) const ROUNDED_TAB_VERTICAL_INSET: f32 = 3.0;
@@ -917,9 +907,6 @@ pub struct PaneGroup {
     overlay_pane_size: Size<Pixels>,
     header_pressed_at: Option<Point<Pixels>>,
     split_focus: SplitFocus,
-    dim_from: f32,
-    dim_alpha: Rc<Cell<f32>>,
-    dim_seq: usize,
     card_frame: crate::layout::CardFrame,
     grid_edges: gpui::Edges<bool>,
     floating_header_slot: Option<crate::window_chrome::title_band::HeaderSlot>,
@@ -974,9 +961,6 @@ impl PaneGroup {
             overlay_pane_size: Size::default(),
             header_pressed_at: None,
             split_focus: SplitFocus::Alone,
-            dim_from: 0.0,
-            dim_alpha: Rc::new(Cell::new(0.0)),
-            dim_seq: 0,
             card_frame: crate::layout::CardFrame::Card,
             grid_edges: gpui::Edges::default(),
             floating_header_slot: None,
@@ -1158,10 +1142,6 @@ impl PaneGroup {
     pub(crate) fn set_split_focus(&mut self, focus: SplitFocus, cx: &mut Context<Self>) {
         if self.split_focus == focus {
             return;
-        }
-        if self.split_focus.dims() != focus.dims() {
-            self.dim_from = self.dim_alpha.get();
-            self.dim_seq = self.dim_seq.wrapping_add(1);
         }
         self.split_focus = focus;
         cx.notify();
@@ -2454,7 +2434,16 @@ impl Render for PaneGroup {
         if !cx.has_active_drag() {
             self.tab_under_drag = None;
         }
-        let terminal_selected = matches!(self.surface(), PaneSurface::Terminal(_));
+        let terminal = self.surface().as_terminal();
+        if let Some(view) = terminal {
+            let amount = if self.dimmed() {
+                self.cached_config.resolved_unfocused_pane_dim_alpha()
+            } else {
+                0.0
+            };
+            view.update(cx, |view, cx| view.set_pane_dim(amount, cx));
+        }
+        let terminal_selected = terminal.is_some();
         let body = self.active_pane().render_content(cx);
         let theme = crate::theme::active_palette();
         let appearance = PaneAppearance::new(
@@ -2465,49 +2454,6 @@ impl Render for PaneGroup {
         );
         let card_shape = appearance.shape;
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);
-
-        let dim_target = if self.dimmed() {
-            self.cached_config.resolved_unfocused_pane_dim_alpha()
-        } else {
-            0.0
-        };
-        let dim_fill = theme.background;
-        let dim_from = self.dim_from;
-        let dim_live = self.dim_alpha.clone();
-        let dim_layer = (dim_target > PANE_DIM_EPSILON || self.dim_alpha.get() > PANE_DIM_EPSILON)
-            .then(|| {
-                let distance = (dim_target - dim_from).abs();
-                if self.dim_seq == 0 || distance <= f32::EPSILON {
-                    dim_live.set(dim_target);
-                    return appearance
-                        .shape_scope(|| card_shape.overlay(dim_fill.opacity(dim_target)));
-                }
-                let anim_id = SharedString::from(format!(
-                    "pane-dim-{}-{}",
-                    cx.entity().entity_id().as_u64(),
-                    self.dim_seq
-                ));
-                let duration = Duration::from_secs_f32(
-                    Duration::from_millis(PANE_DIM_FADE_MS).as_secs_f32() * distance,
-                );
-                div()
-                    .absolute()
-                    .inset_0()
-                    .with_animation(
-                        anim_id,
-                        Animation::new(duration).with_easing(ease_out_quint()),
-                        move |layer, delta| {
-                            let alpha =
-                                (dim_from + (dim_target - dim_from) * delta).clamp(0.0, 1.0);
-                            dim_live.set(alpha);
-                            layer.child(
-                                appearance
-                                    .shape_scope(|| card_shape.overlay(dim_fill.opacity(alpha))),
-                            )
-                        },
-                    )
-                    .into_any_element()
-            });
 
         let group_name =
             SharedString::from(format!("pane-content-{}", cx.entity().entity_id().as_u64()));
@@ -2590,7 +2536,6 @@ impl Render for PaneGroup {
             ))
             .children(self.render_tab_bar(Some(card_background), cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
-            .children(dim_layer)
             .child(overlay);
 
         let has_attention = self.attention;

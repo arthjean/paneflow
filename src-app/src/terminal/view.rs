@@ -233,6 +233,7 @@ pub struct TerminalView {
     pub(super) integrated_glyphs_enabled: bool,
     pub(super) color_emoji_enabled: bool,
     pub(super) minimum_contrast: f32,
+    pane_dim: f32,
     pub(crate) smooth_cursor_movement: bool,
     pub(crate) cursor_rounded: bool,
     pub(crate) cursor_shader: CursorShader,
@@ -418,6 +419,13 @@ impl TerminalView {
             self.terminal
                 .session_backend()
                 .set_option_as_alt(option_as_meta);
+        }
+    }
+
+    pub(crate) fn set_pane_dim(&mut self, amount: f32, cx: &mut Context<Self>) {
+        if self.pane_dim != amount {
+            self.pane_dim = amount;
+            cx.notify();
         }
     }
 
@@ -994,6 +1002,7 @@ impl TerminalView {
             integrated_glyphs_enabled,
             color_emoji_enabled,
             minimum_contrast,
+            pane_dim: 0.0,
             smooth_cursor_movement: terminal_config.resolved_smooth_cursor_movement(),
             cursor_rounded: terminal_config.resolved_cursor_rounded(),
             cursor_shader: terminal_config.resolved_cursor_shader(),
@@ -2222,6 +2231,7 @@ impl Render for TerminalView {
             self.integrated_glyphs_enabled,
             self.color_emoji_enabled,
             self.minimum_contrast,
+            self.pane_dim,
             frame_metrics,
             alt_screen,
             self.layout_cache.clone(),

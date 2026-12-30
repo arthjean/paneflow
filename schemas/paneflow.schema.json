@@ -205,10 +205,10 @@
     },
     "unfocused_pane_opacity": {
       "type": ["number", "null"],
-      "description": "Opacity of panes that do not hold focus, when a workspace has more than one pane. 1.0 disables the dim. Default 1.0.",
+      "description": "Fraction of each cell color retained in unfocused terminal panes. The remaining fraction comes from the terminal background. Set to 1.0 to disable dimming.",
       "minimum": 0.15,
       "maximum": 1.0,
-      "default": 1.0
+      "default": 0.65
     },
     "adaptive_color_palette": {
       "type": ["boolean", "null"],

@@ -341,7 +341,7 @@ theme load until it clears APCA Lc 45 against the selection background.
 | Settings row and button tints | hover `text_color` at 0.05, pressed 0.09, well 0.08; never `surface_hover_color`, which several themes paint at the card's own value | hover 0.04, pressed 0.07, well 0.05 | `kit::Ink` |
 | Settings text inks | secondary `text_color` at 0.6, tertiary 0.42 | 0.64, 0.45 | `kit::Ink` |
 | Hairline | `text_color` at 0.04 | `text_color` at 0.09 | `kit::rule` |
-| Unfocused pane dim | terminal background at `1 - unfocused_pane_opacity` | same | `unfocused_pane_opacity`, default 1.0, so off unless set |
+| Unfocused pane dim | Blend cell colors toward the terminal background | same | `unfocused_pane_opacity`, default 0.65 |
 | Attention border | `conflict_color` at 0.7 | same | `pane_group.rs` |
 | Icon button hover | the caller's hover color from 0 to 1 | same | `icon_button_sm`, `icon_button_md` |
 | Icon button fill | `text` at 0.04 under the pointer and while the button's menu, mode or toggle is on: over the shell (`icon_button_background`), as a wash on a card, dialog or settings page (`icon_button_wash`). Its glyph sits on whole pixels, the button's sides minus the glyph's being even. A button inside a tab, a row or a field keeps its own tint and concentric radius, since a 0.04 fill disappears on a lit row: the pane tab close, the sidebar row actions, the filter clear, the stepper, the diff layout segments, and the window controls, which follow the OS | same | `ui_primitives::icon_button_frame` |
@@ -2390,9 +2390,10 @@ default because GPUI paints an outer shadow under the whole element, which
 floods a transparent control. Pointer focus draws nothing. Enter and Space
 press the focused control.
 
-Focus is shown by the pane border and the title bar, not by dimming: every
-pane keeps full contrast by default, and `unfocused_pane_opacity` below 1.0
-opts back into fading the siblings. An agent that needs the user gets the
+When a pane gains focus, the other visible terminals blend their text and
+cell fills 35% toward the terminal background. The focused pane and a lone
+pane keep full contrast. Set `unfocused_pane_opacity` to 1.0 to disable dimming.
+An agent that needs the user gets the
 `conflict_color` border at 0.7 and a sidebar dot; clicking anywhere in the panel
 acknowledges visible completions. `secondary-shift-j` jumps through those
 panes. Native OS notifications fire only
