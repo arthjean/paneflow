@@ -1094,7 +1094,7 @@ fn command_line(pid: u32) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn command_line_to_argv(command_line: &str) -> Vec<String> {
+pub(crate) fn command_line_to_argv(command_line: &str) -> Vec<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 

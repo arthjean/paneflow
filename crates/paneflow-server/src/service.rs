@@ -6,7 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use paneflow_host::SessionHost;
 
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(unix)]
 pub const STOPPED_ON_REQUEST: i32 = 143;
+#[cfg(windows)]
+pub const STOPPED_ON_REQUEST: i32 = crate::EXIT_OK;
 
 const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 
@@ -130,8 +136,13 @@ pub fn stop_when_asked(host: &Arc<SessionHost>, shutdown: &Arc<AtomicBool>) -> i
     Ok(())
 }
 
-#[cfg(not(unix))]
-pub fn stop_when_asked(_host: &Arc<SessionHost>, _shutdown: &Arc<AtomicBool>) -> io::Result<()> {
+#[cfg(windows)]
+pub fn stop_when_asked(host: &Arc<SessionHost>, shutdown: &Arc<AtomicBool>) -> io::Result<()> {
+    use std::io::Read as _;
+    paneflow_host::server::end_once(Arc::clone(host), Arc::clone(shutdown), || {
+        let _ = io::stdin().read_exact(&mut [0]);
+        ASKED_TO_STOP.store(true, Ordering::Release);
+    })?;
     Ok(())
 }
 

@@ -18,7 +18,10 @@ pub fn refresh(home: &Path, controller: &Path) {
             .as_ref()
             .map_or(HELPER_VERSION, |identity| &identity.version),
     );
+    #[cfg(unix)]
     link_tmux_shim(home, controller);
+    #[cfg(windows)]
+    let _ = controller;
 }
 
 pub fn prune_helpers(home: &Path, live_server_version: &str) {
@@ -30,10 +33,6 @@ pub fn prune_helpers(home: &Path, live_server_version: &str) {
     }
 }
 
-#[cfg(not(unix))]
-pub fn link_tmux_shim(_home: &Path, _controller: &Path) {}
-
-#[cfg(unix)]
 pub fn link_tmux_shim(home: &Path, controller: &Path) {
     if let Err(error) = replace_tmux_link(home, controller) {
         log::warn!(
@@ -41,6 +40,21 @@ pub fn link_tmux_shim(home: &Path, controller: &Path) {
             paneflow_host::tmux_compat::compat_dir_in(home).display()
         );
     }
+}
+
+#[cfg(windows)]
+fn replace_tmux_link(home: &Path, controller: &Path) -> std::io::Result<()> {
+    let dir = paneflow_host::tmux_compat::compat_dir_in(home);
+    std::fs::create_dir_all(&dir)?;
+    let link = dir.join("tmux.exe");
+    let staging = tempfile::tempdir_in(&dir)?;
+    let next = staging.path().join("tmux.exe");
+    if std::os::windows::fs::symlink_file(controller, &next).is_err()
+        && std::fs::hard_link(controller, &next).is_err()
+    {
+        std::fs::copy(controller, &next)?;
+    }
+    std::fs::rename(next, link)
 }
 
 #[cfg(unix)]
@@ -61,6 +75,19 @@ fn replace_tmux_link(home: &Path, controller: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_service_refreshes_the_tmux_command_after_an_update() {
+        let home = tempfile::tempdir().unwrap();
+        let link = paneflow_host::tmux_compat::compat_dir_in(home.path()).join("tmux.exe");
+        for version in ["first", "second"] {
+            let controller = home.path().join(version);
+            std::fs::write(&controller, version).unwrap();
+            link_tmux_shim(home.path(), &controller);
+            assert_eq!(std::fs::read_to_string(&link).unwrap(), version);
+        }
+    }
 
     #[test]
     fn a_home_left_by_an_older_version_gets_the_helpers_of_this_one() {

@@ -122,7 +122,7 @@
                         </Component>
                     </Directory>
 
-                    <Component Id='TailscaleProvider' Guid='*'>
+                    <Component Id='TailscaleProvider' Guid='6D27FD31-B6FA-40A9-84E4-2FB47C216A03'>
                         <File Id='TailscaleProviderExe' Name='paneflow-net-tailscale.exe' DiskId='1' Source='$(var.CargoTargetBinDir)\paneflow-net-tailscale.exe' KeyPath='yes'/>
                         <File Id='TailscaleProviderLicenses' Name='NET_TAILSCALE_LICENSES.txt' DiskId='1' Source='$(var.CargoTargetBinDir)\NET_TAILSCALE_LICENSES.txt'/>
                     </Component>
@@ -433,9 +433,105 @@
             Impersonate='no'
             Return='ignore'/>
 
+        <Property Id='ServerRegistrations' Value="
+            $ErrorActionPreference='Stop';
+            $env:PSModulePath=$env:SystemRoot + '\System32\WindowsPowerShell\v1.0\Modules';
+            $command=$MyInvocation.MyCommand.Definition;
+            $root=$command.Substring(2,$command.IndexOf('#&gt;')-2);
+            $server=Join-Path $root 'paneflow-server.exe';
+            $controller=Join-Path $root 'paneflow.exe';
+            $quote=34 -as 'char';
+            $marker=$quote+'--as-service'+$quote+' '+$quote+$controller+$quote+' ';
+            $pattern='^PaneflowServer-[0-9a-f]{16}$';
+            $comparison=('System.StringComparison' -as 'type')::OrdinalIgnoreCase;
+            $key='HKLM:\SOFTWARE\PaneFlowSetup-'+$product;
+            function Resume-AfterSetup($id,$running) {
+                if ($phase -eq 'stop' -and $running) {
+                    if (!(Test-Path -LiteralPath $key)) { $null=New-Item -Path $key };
+                    Set-ItemProperty -LiteralPath $key -Name $id -Value 1;
+                    return $true
+                };
+                if ($phase -eq 'resume' -and !$running -and (Test-Path -LiteralPath $key)) {
+                    return (Get-Item -LiteralPath $key).GetValue($id,0) -eq 1
+                };
+                return $false
+            };
+            function Send-ServerSignal($target,$signal) {
+                $eventType='System.Threading.EventWaitHandle' -as 'type';
+                $process=Get-Process -Id $target.Id -ErrorAction SilentlyContinue;
+                if (!$process -or $process.ProcessName -ne 'paneflow-server') { return };
+                $event=$null;
+                if (!$eventType::TryOpenExisting(('Global\'+$target.Name+'-'+$signal+'-'+$target.Id),'Modify',[ref]$event)) {
+                    if ($process.WaitForExit(5000)) { return };
+                    throw 'Cannot reach the login server'
+                };
+                try { $null=$event.Set() } finally { $event.Dispose() };
+                if (!$process.WaitForExit(60000)) { throw 'The login server did not stop' }
+            };
+            if ($phase -eq 'stop') {
+                foreach ($process in Get-WmiObject Win32_Process -Filter 'Name=''paneflow-server.exe''') {
+                    if ($process.ExecutablePath -ne $server -or $process.CommandLine -notmatch '--windows-login[\x22 ]+(PaneflowServer-[0-9a-f]{16})(?:\x22| |$)') { continue };
+                    $target=@{Name=$Matches.1;Id=$process.ProcessId};
+                    $null=Resume-AfterSetup ($target.Name+'-'+$target.Id) $true
+                }
+            };
+            if ($phase -ne 'stop' -and (Test-Path -LiteralPath $key)) {
+                $signal=if ($phase -eq 'remove') { 'Stop' } else { 'Update' };
+                foreach ($id in (Get-Item -LiteralPath $key).GetValueNames()) {
+                    if ($id -match '^(PaneflowServer-[0-9a-f]{16})-([0-9]+)$') {
+                        Send-ServerSignal @{Name=$Matches.1;Id=($Matches.2 -as 'int')} $signal
+                    }
+                }
+            };
+            if ($phase -eq 'remove') {
+                $users=('Microsoft.Win32.Registry' -as 'type')::Users;
+                $prefix=$quote+$controller+$quote+' '+$quote+'server'+$quote+' '+$quote+'start'+$quote+' '+$quote+'--login-home'+$quote+' ';
+                foreach ($sid in $users.GetSubKeyNames()) {
+                    if ($sid -notmatch '^S-1-(5-21|12-1)-[0-9-]+$') { continue };
+                    $run=$users.OpenSubKey(($sid+'\Software\Microsoft\Windows\CurrentVersion\Run'),$true);
+                    if (!$run) { continue };
+                    try {
+                        foreach ($name in $run.GetValueNames()) {
+                            if ($name -match $pattern -and $run.GetValueKind($name) -eq 'String' -and $run.GetValue($name,'').StartsWith($prefix,$comparison)) {
+                                $approved=$users.OpenSubKey(($sid+'\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'),$true);
+                                if ($approved) { try { $approved.DeleteValue($name,$false) } finally { $approved.Dispose() } };
+                                $run.DeleteValue($name,$false)
+                            }
+                        }
+                    } finally { $run.Dispose() }
+                }
+            };
+            foreach ($service in Get-WmiObject Win32_Service -Filter 'Name LIKE ''PaneflowServer-%''') {
+                if ($service.Name -notmatch $pattern) { continue };
+                if (!$service.PathName.StartsWith($quote+$server+$quote+' ',$comparison) -or $service.PathName.IndexOf($marker+$quote+'--windows-service'+$quote+' '+$quote+$service.Name+$quote,$comparison) -lt 0) { continue };
+                if ($phase -eq 'remove') {
+                    if ($service.Delete().ReturnValue -ne 0) { throw 'Could not remove the server service' }
+                } elseif (Resume-AfterSetup ('service-'+$service.Name) ($service.State -ne 'Stopped')) {
+                    if ($phase -eq 'stop') { Stop-Service -Name $service.Name -ErrorAction Stop }
+                    else { Start-Service -Name $service.Name -ErrorAction Stop }
+                }
+            };
+            if ($phase -ne 'stop' -and (Test-Path -LiteralPath $key)) { Remove-Item -LiteralPath $key -Force }"/>
+
+        <CustomAction Id='RollbackServers' Directory='System64Folder'
+            ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $phase=&apos;resume&apos;; $product=&apos;[ProductCode]&apos;; [ServerRegistrations]"'
+            Execute='rollback' Impersonate='no' Return='ignore'/>
+        <CustomAction Id='StopServers' Directory='System64Folder'
+            ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $phase=&apos;stop&apos;; $product=&apos;[ProductCode]&apos;; [ServerRegistrations]"'
+            Execute='deferred' Impersonate='no' Return='check'/>
+        <CustomAction Id='ResumeServers' Directory='System64Folder'
+            ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $phase=&apos;resume&apos;; $product=&apos;[ProductCode]&apos;; [ServerRegistrations]"'
+            Execute='commit' Impersonate='no' Return='check'/>
+        <CustomAction Id='RemoveServers' Directory='System64Folder'
+            ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $phase=&apos;remove&apos;; $product=&apos;[ProductCode]&apos;; [ServerRegistrations]"'
+            Execute='commit' Impersonate='no' Return='check'/>
         <InstallExecuteSequence>
-            <Custom Action='RestoreRetiredFiles' After='InstallInitialize'>WIX_UPGRADE_DETECTED</Custom>
-            <Custom Action='RetireInUseFiles' After='RestoreRetiredFiles'>WIX_UPGRADE_DETECTED</Custom>
+            <Custom Action='RollbackServers' After='InstallInitialize'>WIX_UPGRADE_DETECTED OR (REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
+            <Custom Action='StopServers' After='RollbackServers'>WIX_UPGRADE_DETECTED OR (REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
+            <Custom Action='ResumeServers' After='StopServers'>WIX_UPGRADE_DETECTED</Custom>
+            <Custom Action='RemoveServers' After='ResumeServers'>REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <Custom Action='RestoreRetiredFiles' After='RemoveServers'>WIX_UPGRADE_DETECTED OR (REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
+            <Custom Action='RetireInUseFiles' After='RestoreRetiredFiles'>WIX_UPGRADE_DETECTED OR (REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
             <Custom Action='FinishRetiredFiles' After='RetireInUseFiles'>NOT Installed</Custom>
             <Custom Action='RemoveRetiredFiles' After='FinishRetiredFiles'>REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
         </InstallExecuteSequence>

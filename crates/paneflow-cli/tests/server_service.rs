@@ -27,6 +27,8 @@ fn a_system_without_a_service_manager_refuses_to_install_and_changes_nothing() {
         &["server", "uninstall", "--user", "--json", "--yes"],
     ] {
         let mut asked = command(&state, args);
+        #[cfg(windows)]
+        asked.env("PANEFLOW_DISABLE_SERVICE_MANAGER", "1");
         asked
             .env("PATH", home.path())
             .env("HOME", home.path())
@@ -38,10 +40,51 @@ fn a_system_without_a_service_manager_refuses_to_install_and_changes_nothing() {
             continue;
         }
         assert_eq!(refused.status.code(), Some(1), "{args:?}: {said}");
-        assert!(said.contains("systemd"), "{args:?}: {said}");
+        let manager = if cfg!(windows) {
+            "service manager"
+        } else {
+            "systemd"
+        };
+        assert!(said.contains(manager), "{args:?}: {said}");
         assert!(said.contains("Nothing was changed"), "{args:?}: {said}");
     }
     assert!(!home.path().join(".config").exists());
+    #[cfg(windows)]
+    assert!(!state.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_stale_login_command_cannot_start_an_unmanaged_server_or_create_a_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("missing");
+    let result = command(
+        &home.path().join("other"),
+        &["server", "start", "--login-home"],
+    )
+    .arg(&state)
+    .args(["--", "--log-level", "debug"])
+    .output()
+    .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("No server is installed"));
+    assert!(!state.exists());
+    assert!(!home.path().join("other").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn only_a_local_install_can_request_boot_instead_of_login() {
+    let home = tempfile::tempdir().unwrap();
+    for other in ["--user", "ssh://dev@studio"] {
+        let refused = command(home.path(), &["server", "install", "--boot", other])
+            .env("PANEFLOW_DISABLE_SERVICE_MANAGER", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{said}");
+        assert!(said.contains("--boot"), "{said}");
+    }
 }
 
 #[cfg(target_os = "linux")]

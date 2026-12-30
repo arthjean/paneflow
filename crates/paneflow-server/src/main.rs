@@ -278,6 +278,22 @@ struct ServeArgs {
     ready_stdout: bool,
     #[arg(long, hide = true, value_name = "PANEFLOW")]
     as_service: Option<PathBuf>,
+    #[cfg(windows)]
+    #[arg(
+        long,
+        hide = true,
+        requires = "as_service",
+        conflicts_with_all = ["check_options", "ready_stdout", "reduced_rights", "elevated", "endpoint", "exit_with"]
+    )]
+    windows_service: Option<String>,
+    #[cfg(windows)]
+    #[arg(
+        long,
+        hide = true,
+        requires = "as_service",
+        conflicts_with_all = ["windows_service", "check_options", "ready_stdout", "reduced_rights", "elevated", "endpoint", "exit_with"]
+    )]
+    windows_login: Option<String>,
     #[arg(long, hide = true)]
     check_options: bool,
     #[arg(
@@ -398,11 +414,20 @@ fn main() {
         std::process::exit(code);
     }
     let cli = Cli::parse();
-    match &cli.command {
-        Command::Serve(asked) => {
-            logging::start(asked.log_level, asked.log_format, asked.log_max_size);
+    #[cfg(windows)]
+    if let Command::Serve(asked) = &cli.command {
+        if let Some(name) = &asked.windows_service {
+            std::process::exit(service::windows::dispatch(name));
         }
-        _ => logging::start(None, LogFormat::Text, LogSize::default()),
+        if asked.as_service.is_some()
+            && !asked.check_options
+            && let Some(home) = &cli.home
+        {
+            unsafe { std::env::set_var(paneflow_home::HOME_ENV, home) };
+        }
+    }
+    if !matches!(cli.command, Command::Serve(_)) {
+        logging::start(None, LogFormat::Text, LogSize::default());
     }
     let home = match (paneflow_home::refused_home(), cli.home) {
         (Some(refused), _) => Err(NoStateHome::Refused(refused)),
@@ -468,13 +493,30 @@ fn unusable(asked: &ServeArgs) -> Option<String> {
     if asked.socket_mode.is_some() && cfg!(windows) {
         return Some("--socket-mode is not available on Windows".into());
     }
+    #[cfg(windows)]
+    if asked.as_service.is_some()
+        && (asked.elevated || (asked.check_options && (asked.ready_stdout || asked.reduced_rights)))
+    {
+        return Some(
+            "a Windows service runs with reduced rights and manages its own startup".into(),
+        );
+    }
+    #[cfg(windows)]
+    if asked.as_service.is_some()
+        && asked
+            .tailscale_auth_key_file
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+    {
+        return Some("--tailscale-auth-key-file: a Windows service needs the full path of a key file and cannot read standard input".into());
+    }
     if asked.elevated
         && let Some(reason) = paneflow_host::bootstrap::refuse_elevation()
     {
         return Some(reason);
     }
     #[cfg(windows)]
-    if asked.reduced_rights {
+    if asked.reduced_rights || (asked.as_service.is_some() && !asked.check_options) {
         match paneflow_process::rights::kept_by_this_process() {
             Ok(None) => {}
             Ok(Some(kept)) => {
@@ -522,6 +564,25 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     if asked.check_options {
         return EXIT_OK;
     }
+    #[cfg(windows)]
+    if asked.as_service.is_some() {
+        if !asked.ready_stdout {
+            unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+        }
+        if let Some(name) = &asked.windows_login {
+            return match service::windows::login::run(home, name) {
+                Ok(()) => EXIT_OK,
+                Err(error) => {
+                    eprintln!("paneflow-server: cannot supervise the login server: {error}");
+                    EXIT_RUNTIME
+                }
+            };
+        }
+        if let Err(error) = service::windows::open_log(home) {
+            eprintln!("paneflow-server: cannot open the service log: {error}");
+        }
+    }
+    logging::start(asked.log_level, asked.log_format, asked.log_max_size);
     let supervisor = asked
         .as_service
         .as_ref()
@@ -625,15 +686,22 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     client_scripts::run_scripts_in_this_program(build_name());
     #[cfg(windows)]
     paneflow_host::console_guard::guard_with_this_program();
-    if let Some(controller) = &controller
-        && !host
+    if let Some(controller) = &controller {
+        if host
             .genuine_callers()
             .vouch_for_installed_controller(controller)
-    {
-        log::warn!(
-            "paneflow-server: {} does not belong to this server, so its commands have no more rights than any program",
-            controller.display()
-        );
+        {
+            #[cfg(windows)]
+            {
+                paneflow_bootstrap::home::refresh(home, controller);
+                paneflow_bootstrap::home::link_tmux_shim(home, controller);
+            }
+        } else {
+            log::warn!(
+                "paneflow-server: {} does not belong to this server, so its commands have no more rights than any program",
+                controller.display()
+            );
+        }
     }
     let _copy = paneflow_serve::server_copy::retain_running_copy(home);
     paneflow_home::delete_unfinished_writes(home);
@@ -648,6 +716,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         return EXIT_RUNTIME;
     }
     if supervisor.is_some()
+        && (!cfg!(windows) || ready_stdout)
         && let Err(error) = service::stop_when_asked(&host, &shutdown)
     {
         eprintln!("paneflow-server: cannot watch for a request to stop: {error}");

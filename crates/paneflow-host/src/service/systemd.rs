@@ -386,7 +386,7 @@ impl<P: Programs> Systemd<P> {
                     command: lingering_command(&account),
                 }
             }),
-            restarts: property("NRestarts").parse().unwrap_or_default(),
+            restarts: Some(property("NRestarts").parse().unwrap_or_default()),
             pid: property("MainPID").parse().ok().filter(|pid| *pid != 0),
             program: unit.program.clone(),
             program_missing: unit.program.as_deref().is_some_and(is_gone),

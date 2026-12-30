@@ -15,6 +15,21 @@ pub fn enter() {
     if let Some(code) = paneflow_host::ssh::askpass(&argv) {
         std::process::exit(code);
     }
+    #[cfg(windows)]
+    if let [_, server, start, login, home, rest @ ..] = argv.as_slice()
+        && server == "server"
+        && start == "start"
+        && login == "--login-home"
+        && rest.first().is_none_or(|arg| arg == "--")
+    {
+        match crate::service_cmd::start_at_login(Path::new(home)) {
+            Ok(()) => std::process::exit(crate::EXIT_OK),
+            Err(error) => {
+                eprintln!("paneflow: {error}");
+                std::process::exit(crate::EXIT_RUNTIME);
+            }
+        }
+    }
     let is_shim = tmux_shim::is_shim_invocation(argv.first().map(std::ffi::OsString::as_os_str));
     if !is_shim
         && matches!(
@@ -108,6 +123,28 @@ pub fn open_home(args: &[String]) -> Result<(), RefusedHome> {
     if integration.is_some_and(integration_is_read_only) {
         return Ok(());
     }
+    #[cfg(windows)]
+    if verb_after_server_options(args) == Some("server")
+        && args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "install" | "uninstall"))
+    {
+        use crate::{Cli, Commands, ServerCommand};
+        use clap::Parser as _;
+        match Cli::try_parse_from(args).ok().and_then(|cli| cli.command) {
+            Some(Commands::Server(ServerCommand::Install(install)))
+                if install.address.is_none() =>
+            {
+                return Ok(());
+            }
+            Some(Commands::Server(ServerCommand::Uninstall(_))) => return Ok(()),
+            _ => {}
+        }
+    }
+    prepare_home(args)
+}
+
+pub(super) fn prepare_home(args: &[String]) -> Result<(), RefusedHome> {
     if let Some(home) = paneflow_home::paneflow_home()
         && let Err(error) = make_home(&home, args)
     {

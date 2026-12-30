@@ -426,7 +426,9 @@ fn a_service_that_gave_up_says_so_and_only_an_explicit_start_clears_it() {
             !matches!(activity, Activity::Stopped | Activity::Failed)
         );
     }
-    let described = systemd.state(&home).unwrap().unwrap().describe();
+    let state = systemd.state(&home).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&state).unwrap()["restarts"], 4);
+    let described = state.describe();
     assert!(described.contains("no longer restarted (4 restarts)"));
     assert!(described.contains("paneflow server restart"));
     machine.changes();

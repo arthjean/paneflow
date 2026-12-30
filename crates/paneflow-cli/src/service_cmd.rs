@@ -20,12 +20,19 @@ pub struct InstallArgs {
         value_name = "ADDRESS",
         help = "Install on this Linux machine instead, such as ssh://user@machine"
     )]
-    address: Option<String>,
+    pub(super) address: Option<String>,
     #[arg(
         long,
         help = "Start the server when you log in instead of with the machine, and stop it when you log out"
     )]
     user: bool,
+    #[cfg(windows)]
+    #[arg(
+        long,
+        conflicts_with_all = ["user", "address"],
+        help = "Start with Windows as a service of your account. Requires an administrator and permission to log on as a service"
+    )]
+    boot: bool,
     #[command(flatten)]
     remote: RemoteArgs,
     #[arg(long, help = "Print what the command did as JSON")]
@@ -104,6 +111,27 @@ pub struct RunArgs {
 
 fn failed(error: ServiceError) -> CliError {
     CliError::runtime(error.to_string())
+}
+
+#[cfg(windows)]
+pub(super) fn start_at_login(home: &Path) -> Result<(), ServiceError> {
+    if !home.is_absolute() {
+        return Err(ServiceError::Refused(
+            "The login profile must be an absolute path".into(),
+        ));
+    }
+    let manager = service::manager()?;
+    let Some(state) = manager.state(home)? else {
+        return Err(ServiceError::Refused(
+            "No server is installed for this profile".into(),
+        ));
+    };
+    if state.starts_at != Some(StartsAt::Login) {
+        return Err(ServiceError::Refused(
+            "The server is not set to start at login".into(),
+        ));
+    }
+    manager.start(home, true)
 }
 
 fn located(error: io::Error) -> CliError {
@@ -195,6 +223,10 @@ pub fn install(asked: InstallArgs) -> Result<i32, CliError> {
         });
     }
     let (home, _) = only_the_local_server()?;
+    #[cfg(windows)]
+    let at_login = !asked.boot;
+    #[cfg(not(windows))]
+    let at_login = asked.user;
     let manager = service::manager().map_err(failed)?;
     manager.available().map_err(failed)?;
     let controller = std::env::current_exe().map_err(located)?;
@@ -206,13 +238,15 @@ pub fn install(asked: InstallArgs) -> Result<i32, CliError> {
             executable: service::executable_to_install().map_err(located)?,
             home: home.clone(),
             options: asked.serve,
-            starts_at: if asked.user {
+            starts_at: if at_login {
                 StartsAt::Login
             } else {
                 StartsAt::Boot
             },
         })
         .map_err(failed)?;
+    #[cfg(windows)]
+    crate::launch::prepare_home(&[]).map_err(|error| CliError::runtime(error.to_string()))?;
     let outcome = hand_over(&home, &installed);
     if let Ok(Some(mut state)) = manager.state(&home) {
         if state.boot_refused.is_some() {
@@ -223,7 +257,7 @@ pub fn install(asked: InstallArgs) -> Result<i32, CliError> {
     if asked.json {
         super::print_json(&install_report(&installed, &outcome))?;
     } else {
-        println!("{}", install_text(&installed, &outcome, asked.user));
+        println!("{}", install_text(&installed, &outcome, at_login));
     }
     if let Some(refusal) = &installed.state.boot_refused {
         eprintln!(
@@ -276,6 +310,7 @@ fn install_text(
         Err(_) => {}
     }
     match state.starts_at {
+        #[cfg(target_os = "linux")]
         Some(StartsAt::Boot) if at_login => lines.push(
             "It still starts with the machine, because lingering is on for your account. Turn it off with: loginctl disable-linger"
                 .into(),

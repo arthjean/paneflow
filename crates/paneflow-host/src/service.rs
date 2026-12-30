@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(any(target_os = "linux", test))]
 pub mod systemd;
+#[cfg(windows)]
+pub mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,7 +57,8 @@ pub struct ServiceState {
     pub starts_at: Option<StartsAt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boot_refused: Option<BootRefusal>,
-    pub restarts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restarts: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<PathBuf>,
     pub program_missing: bool,
@@ -111,10 +114,19 @@ pub fn manager() -> Result<Box<dyn ServiceManager>, ServiceError> {
         systemd::Systemd::of_this_account()
             .map(|manager| Box::new(manager) as Box<dyn ServiceManager>)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        if std::env::var_os("PANEFLOW_DISABLE_SERVICE_MANAGER").is_some_and(|value| value == "1") {
+            return Err(ServiceError::Unavailable(
+                "The Windows service manager is disabled. Nothing was changed".into(),
+            ));
+        }
+        Ok(Box::new(windows::Windows))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         Err(ServiceError::Unavailable(
-            "Paneflow installs its server as a service only on Linux with systemd for now. Nothing was changed"
+            "Paneflow can install its server on Windows or Linux with systemd. Nothing was changed"
                 .into(),
         ))
     }
@@ -144,19 +156,28 @@ impl ServiceState {
         let mut text = match self.activity {
             Activity::Running => format!("{} is running", self.name),
             Activity::Starting => format!("{} is starting", self.name),
-            Activity::Restarting => format!(
-                "{} stopped unexpectedly and is being restarted ({})",
-                self.name,
-                restarts(self.restarts)
-            ),
+            Activity::Restarting => match self.restarts {
+                Some(count) => format!(
+                    "{} stopped unexpectedly and is being restarted ({})",
+                    self.name,
+                    restarts(count)
+                ),
+                None => format!("{} is restarting", self.name),
+            },
             Activity::Stopping => format!("{} is stopping", self.name),
             Activity::Stopped => format!("{} is stopped", self.name),
             Activity::Unknown => format!("{} is in a state Paneflow does not know", self.name),
-            Activity::Failed => format!(
-                "{} failed and is no longer restarted ({}). Read `paneflow server logs`, then run `paneflow server restart`",
-                self.name,
-                restarts(self.restarts)
-            ),
+            Activity::Failed => match self.restarts {
+                Some(count) => format!(
+                    "{} failed and is no longer restarted ({}). Read `paneflow server logs`, then run `paneflow server restart`",
+                    self.name,
+                    restarts(count)
+                ),
+                None => format!(
+                    "{} stopped unexpectedly. Windows may retry. Read `paneflow server logs` for details",
+                    self.name
+                ),
+            },
         };
         text.push_str(match self.starts_at {
             Some(StartsAt::Boot) => ". It starts with the machine",

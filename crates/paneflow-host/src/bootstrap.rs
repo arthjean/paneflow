@@ -1343,14 +1343,18 @@ fn start_through(
         .repair(program, home)
         .map_err(|error| BootstrapError::Service(error.to_string()))?;
     let deadline = Instant::now() + STARTUP_WAIT;
+    let mut after_failures = start.after_failures || repaired;
     loop {
-        if let Err(error) = service.start(home, start.after_failures || repaired) {
+        if let Err(error) = service.start(home, after_failures) {
             let state = service.state(home).ok().flatten();
             return Err(BootstrapError::Service(format!(
                 "{}{}",
                 state.map_or_else(|| error.to_string(), |state| state.describe()),
                 log_tail(&log, offset).unwrap_or_default()
             )));
+        }
+        if cfg!(windows) {
+            after_failures = false;
         }
         return match probe(home, &endpoint, &hello) {
             Probe::Running(identity) => Ok(HostAdoption {
@@ -1436,7 +1440,7 @@ pub fn log_path_in(home: &Path) -> PathBuf {
     }
 }
 
-fn writable_log(home: &Path) -> io::Result<(PathBuf, File)> {
+pub fn writable_log(home: &Path) -> io::Result<(PathBuf, File)> {
     let [usual, second] = log_paths_in(home);
     let error = match paneflow_home::make_writable(&usual).and_then(|()| detached_log_file(&usual))
     {
@@ -1610,6 +1614,7 @@ fn spawn_detached_host(
             executable,
             &arguments,
             log,
+            None,
             Some(output),
             &start.variables,
         )
@@ -1621,7 +1626,7 @@ fn spawn_detached_host(
 }
 
 #[cfg(windows)]
-fn ordinary_token_if_needed() -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
+pub(crate) fn ordinary_token_if_needed() -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
     use paneflow_process::rights::{kept_by_this_process, ordinary_token};
     match kept_by_this_process()? {
         None => Ok(None),
@@ -1636,6 +1641,13 @@ pub struct DetachedChild {
 
 #[cfg(windows)]
 unsafe impl Send for DetachedChild {}
+
+#[cfg(windows)]
+impl std::os::windows::io::AsRawHandle for DetachedChild {
+    fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+        self.process
+    }
+}
 
 #[cfg(windows)]
 impl DetachedChild {
@@ -1779,7 +1791,7 @@ fn environment_block(
 }
 
 #[cfg(windows)]
-fn quote_windows_argument(argument: &std::ffi::OsStr) -> Vec<u16> {
+pub(crate) fn quote_windows_argument(argument: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     let mut quoted = vec![u16::from(b'"')];
     let mut backslashes = 0usize;
@@ -1809,15 +1821,85 @@ fn spawn_with_output(
     output: Option<io::PipeWriter>,
     env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
-    spawn_as(None, executable, arguments, log, output, env)
+    spawn_as(None, executable, arguments, log, None, output, env)
 }
 
 #[cfg(windows)]
-fn spawn_as(
+pub const WINDOWS_RETRY_DELAYS: [u32; 2] = [10_000, 60_000];
+#[cfg(windows)]
+pub const WINDOWS_RETRY_RESET: u32 = 86_400;
+
+#[cfg(windows)]
+pub fn login_supervisor_record(home: &Path) -> PathBuf {
+    paneflow_home::host_dir_in(home).join("login-supervisor.json")
+}
+
+#[cfg(windows)]
+pub fn login_stop_event(home: &Path, pid: u32) -> Vec<u16> {
+    login_event(home, pid, "Stop")
+}
+
+#[cfg(windows)]
+pub fn login_update_event(home: &Path, pid: u32) -> Vec<u16> {
+    login_event(home, pid, "Update")
+}
+
+#[cfg(windows)]
+fn login_event(home: &Path, pid: u32, action: &str) -> Vec<u16> {
+    let hash = paneflow_home::home_fingerprint(home);
+    format!(r"Global\PaneflowServer-{hash}-{action}-{pid}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn spawn_service_child(
+    executable: &Path,
+    arguments: &[OsString],
+    output: Option<io::PipeWriter>,
+) -> io::Result<(DetachedChild, io::PipeWriter)> {
+    let token = ordinary_token_if_needed()?;
+    let (input, stop) = io::pipe()?;
+    let mut arguments: Vec<_> = arguments.iter().map(OsString::as_os_str).collect();
+    arguments.extend([REDUCED_RIGHTS_FLAG, "--ready-stdout"].map(std::ffi::OsStr::new));
+    let child = spawn_as(
+        token.as_ref(),
+        executable,
+        &arguments,
+        None,
+        Some(input),
+        output,
+        &[],
+    )
+    .map_err(io::Error::other)?;
+    Ok((child, stop))
+}
+
+#[cfg(windows)]
+pub fn spawn_service(
+    executable: &Path,
+    arguments: &[OsString],
+) -> io::Result<(DetachedChild, io::PipeWriter)> {
+    let (ready, output) = io::pipe()?;
+    let (mut child, stop) = spawn_service_child(executable, arguments, Some(output))?;
+    if let Err(error) = await_ready(ready, Instant::now() + LIVE_START_WAIT) {
+        drop(stop);
+        if child.kill().is_ok() {
+            let _ = child.wait();
+        }
+        return Err(error);
+    }
+    Ok((child, stop))
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_as(
     token: Option<&std::os::windows::io::OwnedHandle>,
     executable: &Path,
     arguments: &[&std::ffi::OsStr],
     log: Option<File>,
+    input: Option<io::PipeReader>,
     output: Option<io::PipeWriter>,
     env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
@@ -1833,7 +1915,10 @@ fn spawn_as(
         executable: executable.to_path_buf(),
         source,
     };
-    let stdin = File::open("NUL").map_err(spawn_failed)?;
+    let stdin = match input {
+        Some(reader) => File::from(std::os::windows::io::OwnedHandle::from(reader)),
+        None => File::open("NUL").map_err(spawn_failed)?,
+    };
     let stdout = match output {
         Some(writer) => File::from(std::os::windows::io::OwnedHandle::from(writer)),
         None => File::create("NUL").map_err(spawn_failed)?,
@@ -1940,6 +2025,7 @@ mod tests {
     struct Service {
         answers_from_start: usize,
         starts: std::cell::Cell<usize>,
+        failure_resets: std::cell::Cell<usize>,
     }
 
     impl crate::service::ServiceManager for Service {
@@ -1985,8 +2071,15 @@ mod tests {
             Ok(None)
         }
 
-        fn start(&self, home: &Path, _: bool) -> Result<(), crate::service::ServiceError> {
+        fn start(
+            &self,
+            home: &Path,
+            after_failures: bool,
+        ) -> Result<(), crate::service::ServiceError> {
             self.starts.set(self.starts.get() + 1);
+            if after_failures {
+                self.failure_resets.set(self.failure_resets.get() + 1);
+            }
             if self.answers_from_start == 0 {
                 return Err(crate::service::ServiceError::Refused(
                     "the service gave up".into(),
@@ -2019,17 +2112,25 @@ mod tests {
         let service = Service {
             answers_from_start: 2,
             starts: Default::default(),
+            failure_resets: Default::default(),
         };
         let adopted = start_through(
             &service,
             Path::new("paneflow"),
             home.path(),
             "test",
-            &HostStart::default(),
+            &HostStart {
+                after_failures: true,
+                ..HostStart::default()
+            },
         )
         .unwrap();
         assert!(adopted.started);
         assert_eq!(service.starts.get(), 2);
+        assert_eq!(
+            service.failure_resets.get(),
+            if cfg!(windows) { 1 } else { 2 }
+        );
         stop_incompatible_host(home.path(), &host_endpoint_path(home.path()), |_| {}).unwrap();
     }
 
@@ -2039,6 +2140,7 @@ mod tests {
         let service = Service {
             answers_from_start: 0,
             starts: Default::default(),
+            failure_resets: Default::default(),
         };
         let start = |start: &HostStart| {
             start_through(&service, Path::new("paneflow"), home.path(), "test", start)
@@ -2740,6 +2842,7 @@ mod tests {
             Path::new(r"C:\Windows\System32\ping.exe"),
             &["-n", "30", "127.0.0.1"].map(std::ffi::OsStr::new),
             detached_log_file(&folder.path().join("server.log")).ok(),
+            None,
             Some(writer),
             &[],
         )

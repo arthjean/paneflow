@@ -6390,6 +6390,7 @@ dependencies = [
  "log",
  "paneflow-agent-config",
  "paneflow-api",
+ "paneflow-bootstrap",
  "paneflow-config",
  "paneflow-files",
  "paneflow-home",
