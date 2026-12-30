@@ -693,6 +693,78 @@ fn a_reconnection_closes_what_has_no_pane_here_in_its_own_workspace_only() {
     assert!(is_live(&one.near, &ours["session"]));
 }
 
+fn greeting_site() -> u16 {
+    let site = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = site.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut visitor in site.incoming().flatten() {
+            let _ = visitor.write_all(b"welcome");
+        }
+    });
+    port
+}
+
+fn visit(address: &str) -> String {
+    let mut greeting = String::new();
+    let mut site = TcpStream::connect(address).unwrap();
+    site.set_read_timeout(Some(PATIENCE)).unwrap();
+    let _ = site.read_to_string(&mut greeting);
+    greeting
+}
+
+#[test]
+fn a_forward_still_answers_after_a_reconnection_and_after_the_last_remote_pane_closes() {
+    let far = Machine::listening();
+    let mut one = Local::beside(&far.address());
+    let shell = one.create("terminal.shell");
+    let shell_there = running_there(&far).remove(0);
+    let mut there = Client::of(&far);
+    let shared = there.call("workspace.list", json!({}))["workspaces"][0]["workspace_id"].clone();
+    let port = greeting_site();
+    let mut dial = |access: Option<&str>| {
+        let mut options = json!({"port": port});
+        if let Some(access) = access {
+            options["access"] = json!(access);
+        }
+        let asked = json!({"variant": "tunnel.dial", "options": options, "detached": true,
+            "workspace_id": shared});
+        there.call("surface.create", asked)["surface_id"].clone()
+    };
+    let access = "0123456789abcdef0123456789abcdef";
+    let (end, unknown) = (dial(Some(access)), dial(None));
+    let options = json!({"port": 0, "remote_host": one.host, "remote_surface": end,
+        "access": access, "retire_remote": true});
+    let listener = one.client.call(
+        "surface.create",
+        json!({"variant": "tunnel.listen", "options": options}),
+    );
+    let asked = json!({"surface_id": listener["surface_id"], "method": "info", "args": {}});
+    let info = one.client.call("surface.call", asked);
+    let address = info["address"].as_str().unwrap();
+    assert_eq!(visit(address), "welcome");
+    let is_there = |surface: &Value| {
+        let listed = surfaces_there(&far);
+        listed.iter().any(|row| row["surface_id"] == *surface)
+    };
+
+    one.cut();
+    one.connect_again();
+    wait_for("the surface without a pane here to close", || {
+        (!is_there(&unknown)).then_some(())
+    });
+    assert_eq!(visit(address), "welcome");
+
+    one.close(&shell);
+    wait_for("the shell to end there", || {
+        (!running_there(&far).contains(&shell_there)).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(visit(address), "welcome");
+
+    one.close(&listener);
+    wait_for("the other end to close", || (!is_there(&end)).then_some(()));
+}
+
 fn comes_back_as_a_new_shell(loss: Loss, back: Return) {
     let (mut near, mut far) = (Machine::start(&[]), Machine::listening());
     let folder = tempfile::tempdir().unwrap();

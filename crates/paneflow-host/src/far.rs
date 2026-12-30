@@ -926,6 +926,22 @@ impl Machine {
                     return;
                 }
             }
+            match self.carries_a_forward(&own) {
+                Ok(false) => {}
+                Ok(true) => {
+                    *held = Some(own);
+                    return;
+                }
+                Err(error) => {
+                    *held = Some(own);
+                    log::warn!(
+                        "paneflow-host: the workspace {id} on {} stays open: {}",
+                        self.label,
+                        error.message
+                    );
+                    return;
+                }
+            }
             let op = json!({"op": "close_workspace", "workspace": id, "focus": false});
             if let Err(error) = self
                 .link

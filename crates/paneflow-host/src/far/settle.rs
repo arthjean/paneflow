@@ -365,7 +365,7 @@ impl Machine {
             }
             if self.still_has(&own)? {
                 for stranger in self.surfaces_in(&own)? {
-                    if !known.contains(&stranger.surface_id) {
+                    if !known.contains(&stranger.surface_id) && !self.ends_a_forward(&stranger)? {
                         self.close_stranger(&own, stranger)?;
                     }
                 }
@@ -375,12 +375,48 @@ impl Machine {
         Ok(())
     }
 
+    fn ends_a_forward(&self, surface: &SurfaceDetails) -> Result<bool, FarError> {
+        if surface.type_name != "tunnel" {
+            return Ok(false);
+        }
+        let asked = json!({"surface_id": surface.surface_id, "method": "info", "args": {}});
+        match self.call_while_it_starts("surface.call", asked) {
+            Ok(info) => Ok(info["provisioned"] == true),
+            Err(error) if error.code == ERR_HOST_UNREACHABLE => Err(error),
+            Err(error) => {
+                log::warn!(
+                    "paneflow-host: the tunnel {} on {} stays open: {}",
+                    surface.surface_id,
+                    self.label,
+                    error.message
+                );
+                Ok(true)
+            }
+        }
+    }
+
+    pub(super) fn carries_a_forward(&self, own: &OwnWorkspace) -> Result<bool, FarError> {
+        for surface in self.list_surfaces(own)? {
+            if self.ends_a_forward(&surface)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn list_surfaces(&self, own: &OwnWorkspace) -> Result<Vec<SurfaceDetails>, FarError> {
+        const METHOD: &str = "workspace.list_surfaces";
+        let listed = self.call(METHOD, json!({"workspace_id": own.id}))?;
+        serde_json::from_value::<SurfaceDetailsList>(listed)
+            .map(|listed| listed.surfaces)
+            .map_err(|error| {
+                FarError::not_found(format!("{} listed no surface: {error}", self.label))
+            })
+    }
+
     fn surfaces_in(&self, own: &OwnWorkspace) -> Result<Vec<SurfaceDetails>, FarError> {
-        let asked = json!({"workspace_id": own.id});
-        match self.call("workspace.list_surfaces", asked) {
-            Ok(listed) => Ok(serde_json::from_value::<SurfaceDetailsList>(listed)
-                .map(|listed| listed.surfaces)
-                .unwrap_or_default()),
+        match self.list_surfaces(own) {
+            Ok(listed) => Ok(listed),
             Err(error) if error.code == ERR_HOST_UNREACHABLE => Err(error),
             Err(error) => {
                 log::warn!(

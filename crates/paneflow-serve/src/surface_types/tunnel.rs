@@ -583,6 +583,9 @@ impl Run {
         if self.config.ssh_agent {
             answer["ssh_agent"] = json!(true);
         }
+        if self.config.access.is_some() {
+            answer["provisioned"] = json!(true);
+        }
         for (field, value) in [
             ("address", &self.address),
             ("requested_path", &self.config.requested_path),
