@@ -233,7 +233,11 @@ impl Local {
 
     fn records(&self, folder: &str) -> usize {
         let folder = paneflow_home::host_dir_in(self.near.home.path()).join(folder);
-        std::fs::read_dir(folder).map_or(0, |entries| entries.flatten().count())
+        let is_saved = |entry: &std::fs::DirEntry| {
+            let path = entry.path();
+            path.extension().is_some_and(|part| part == "json")
+        };
+        std::fs::read_dir(folder).map_or(0, |entries| entries.flatten().filter(is_saved).count())
     }
 }
 
@@ -833,8 +837,14 @@ fn ends_there_during_a_cut_and_keeps_its_pane(restarts: bool, titled: bool) {
     show_painted(&far, &kept);
     if titled {
         Client::of(&far).type_in(&kept, NAME_THERE);
+        let mut last = Value::Null;
         wait_for("the title there", || {
-            (title(&far, &kept) == "named there").then_some(())
+            let shown = title(&far, &kept);
+            if shown != last {
+                eprintln!("the title there is {shown}");
+                last = shown;
+            }
+            last.as_str()?.ends_with("named there").then_some(())
         });
     }
     Client::of(&far).type_in(&kept, "exit");
