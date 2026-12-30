@@ -212,8 +212,10 @@ gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.59", features = [
+    "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemServices",
     "Wdk_Foundation",
     "Wdk_System_SystemInformation",
 ] }

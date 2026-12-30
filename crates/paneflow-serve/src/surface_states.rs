@@ -94,7 +94,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn remove(parent: &Folder, name: &OsStr) {
     let removed = parent.kind_of(name).and_then(|kind| match kind {
-        Some(Held::Folder) => parent.delete_whole_named_on_same_mount(name),
+        Some(Held::Folder) => parent.delete_whole_named(name),
         Some(Held::Other) => parent.delete_file(name),
         None => Ok(()),
     });

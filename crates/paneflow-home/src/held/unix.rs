@@ -6,7 +6,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use super::{ANY_ROOM, FileState, Held, Names, Room, Walk, changed, failed, joined, refused};
+use super::{
+    ANY_ROOM, FileState, Held, Names, Room, Walk, cause, changed, failed, joined, refused,
+};
 
 const FILE_MODE: libc::c_uint = 0o666;
 
@@ -25,6 +27,8 @@ const ONLY_ITS_PLACE: libc::c_int = libc::O_PATH;
 const A_FOLDER: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
 const LEADS_ELSEWHERE: &str = "leads to another folder";
+
+const IS_A_MOUNT_POINT: &str = "is a mount point";
 
 const TO_CREATE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
 
@@ -116,25 +120,84 @@ impl Folder {
     }
 
     pub fn folder_on_same_mount(&self, name: &OsStr) -> io::Result<Self> {
-        let folder = self.folder(name)?;
-        self.check_same_mount(&folder)?;
-        Ok(folder)
+        self.folder_on(&self.mount()?, name, false)
     }
 
-    fn check_same_mount(&self, folder: &Self) -> io::Result<()> {
-        let same = same_mount(&self.handle, &folder.handle).map_err(|error| {
+    fn mount(&self) -> io::Result<Mount> {
+        Mount::of(&self.handle).map_err(|error| {
             failed(
-                &folder.path,
+                &self.path,
                 &io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!("mount identity is unavailable: {error}"),
                 ),
             )
-        })?;
-        if !same {
-            return Err(refused(&folder.path, "is a mount point"));
+        })
+    }
+
+    fn check_it_is_on(&self, mount: &Mount) -> io::Result<()> {
+        if self.mount()? == *mount {
+            Ok(())
+        } else {
+            Err(refused(&self.path, IS_A_MOUNT_POINT))
         }
-        Ok(())
+    }
+
+    fn folder_on(&self, mount: &Mount, name: &OsStr, unlocking: bool) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let folder = self.folder(name)?;
+        #[cfg(not(target_os = "linux"))]
+        let folder = match self.folder(name) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                self.unlock_closed(mount, name, unlocking)?;
+                self.folder(name)?
+            }
+            opened => opened?,
+        };
+        folder.check_it_is_on(mount)?;
+        if unlocking {
+            let _ = folder.unlock_opened();
+        }
+        Ok(folder)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn unlock_closed(&self, mount: &Mount, name: &OsStr, unlocking: bool) -> io::Result<()> {
+        let Some(told) = self.told_of(name)? else {
+            return Ok(());
+        };
+        if told.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Ok(());
+        }
+        let path = joined(&self.path, name);
+        if !mount.is_on(told.st_dev) {
+            return Err(refused(&path, IS_A_MOUNT_POINT));
+        }
+        if !unlocking {
+            return Ok(());
+        }
+        let named = c_name(name)?;
+        done(unsafe {
+            libc::fchmodat(
+                self.handle.as_raw_fd(),
+                named.as_ptr(),
+                PRIVATE_FOLDER_MODE,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })
+        .map_err(|error| failed(&path, &error))
+    }
+
+    fn unlock_opened(&self) -> io::Result<()> {
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        #[cfg(target_os = "linux")]
+        let unlocked = std::fs::set_permissions(
+            format!("/proc/self/fd/{}", self.handle.as_raw_fd()),
+            private,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let unlocked = self.handle.set_permissions(private);
+        unlocked.map_err(|error| failed(&self.path, &error))
     }
 
     pub fn movable_folder(&self, name: &OsStr) -> io::Result<Self> {
@@ -227,31 +290,11 @@ impl Folder {
         open(&self.handle, OsStr::new("."), A_FOLDER, 0).map_err(|error| failed(&self.path, &error))
     }
 
-    #[cfg(target_os = "linux")]
     pub fn unlock(&self, name: &OsStr) -> io::Result<()> {
-        let Ok(folder) = self.folder(name) else {
-            return Ok(());
-        };
-        let itself = format!("/proc/self/fd/{}", folder.handle.as_raw_fd());
-        std::fs::set_permissions(itself, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .map_err(|error| failed(&folder.path, &error))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub fn unlock(&self, name: &OsStr) -> io::Result<()> {
-        if self.kind_of(name)? != Some(Held::Folder) {
-            return Ok(());
+        match self.folder_on(&self.mount()?, name, true) {
+            Err(error) if is_not_a_real_folder(&error) => Ok(()),
+            opened => opened.map(drop),
         }
-        let named = c_name(name)?;
-        done(unsafe {
-            libc::fchmodat(
-                self.handle.as_raw_fd(),
-                named.as_ptr(),
-                PRIVATE_FOLDER_MODE,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        })
-        .map_err(|error| failed(&joined(&self.path, name), &error))
     }
 
     pub fn free_space(&self) -> io::Result<u64> {
@@ -375,25 +418,13 @@ impl Folder {
         self.delete_whole_named_in(name, false, ANY_ROOM)
     }
 
-    pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
-        let folder = self.folder_on_same_mount(name)?;
-        folder.walk(&mut Walk {
-            same_mount: true,
-            ..Walk::to_delete()
-        })?;
-        self.delete_emptied(&folder)
-    }
-
     pub fn delete_whole_named_in(
         &self,
         name: &OsStr,
         unlocking: bool,
         room: Room,
     ) -> io::Result<()> {
-        if unlocking {
-            let _ = self.unlock(name);
-        }
-        let folder = match self.folder(name) {
+        let folder = match self.folder_on(&self.mount()?, name, unlocking) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
@@ -520,7 +551,7 @@ impl Folder {
     }
 
     pub(super) fn folder_to_delete(&self, name: &OsStr) -> io::Result<Self> {
-        self.folder(name)
+        self.folder_on_same_mount(name)
     }
 
     pub(super) fn delete_opened_in(&self, folder: Self, walk: &mut Walk) -> io::Result<()> {
@@ -547,16 +578,12 @@ impl Folder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
-        let handle = match open(&parent.handle, name, ONLY_ITS_PLACE | A_FOLDER, 0) {
+        let folder = match parent.folder_to_delete(name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) if is_not_a_real_folder(&error) => {
                 return Err(refused(path, LEADS_ELSEWHERE));
             }
-            opened => opened.map_err(|error| failed(path, &error))?,
-        };
-        let folder = Self {
-            handle,
-            path: path.to_path_buf(),
+            opened => opened?,
         };
         parent.delete_opened_in(folder, &mut Walk::to_delete())
     }
@@ -566,6 +593,7 @@ impl Folder {
             handle: self.handle.try_clone()?,
             path: self.path.clone(),
         };
+        let mount = self.mount()?;
         let mut left = self.list_in(walk.room)?;
         let mut above: Vec<Above> = Vec::new();
         loop {
@@ -574,19 +602,13 @@ impl Folder {
                 if walk.deletes {
                     super::tests::about_to_delete(&joined(&current.path, &name));
                 }
-                if walk.unlocking {
-                    let _ = current.unlock(&name);
-                }
-                let inside = match current.folder(&name) {
+                let inside = match current.folder_on(&mount, &name, walk.unlocking) {
                     Ok(inside) => inside,
                     Err(error) => {
-                        current.pass_a_file(&name, &error, walk)?;
+                        current.pass_a_file(&name, error, walk)?;
                         continue;
                     }
                 };
-                if walk.same_mount {
-                    current.check_same_mount(&inside)?;
-                }
                 let held = current.handle.metadata()?;
                 above.push(Above {
                     device: held.dev(),
@@ -599,7 +621,7 @@ impl Folder {
             let Some(parent) = above.pop() else {
                 return Ok(());
             };
-            current = current.back_in(&parent, walk.same_mount)?;
+            current = current.back_in(&parent, &mount)?;
             if walk.deletes {
                 current.unlink(&parent.entered, libc::AT_REMOVEDIR)?;
             }
@@ -607,20 +629,17 @@ impl Folder {
         }
     }
 
-    fn pass_a_file(
-        &self,
-        name: &OsStr,
-        not_entered: &io::Error,
-        walk: &mut Walk,
-    ) -> io::Result<()> {
-        if let Some(check) = &mut walk.check {
+    fn pass_a_file(&self, name: &OsStr, not_entered: io::Error, walk: &mut Walk) -> io::Result<()> {
+        if walk.check.is_some() || !is_not_a_real_folder(&not_entered) {
             let Some(told) = self.told_of(name)? else {
                 return Ok(());
             };
             if told.st_mode & libc::S_IFMT == libc::S_IFDIR {
-                return Err(failed(&joined(&self.path, name), super::cause(not_entered)));
+                return Err(not_entered);
             }
-            check(&joined(&self.path, name), &state_of(&told))?;
+            if let Some(check) = &mut walk.check {
+                check(&joined(&self.path, name), &state_of(&told))?;
+            }
         }
         if walk.deletes {
             self.unlink(name, 0)?;
@@ -628,23 +647,27 @@ impl Folder {
         Ok(())
     }
 
-    fn back_in(mut self, parent: &Above, check_mount: bool) -> io::Result<Self> {
+    fn back_in(mut self, parent: &Above, mount: &Mount) -> io::Result<Self> {
         let flags = ONLY_ITS_PLACE | A_FOLDER;
         let handle = open(&self.handle, OsStr::new(".."), flags, 0)
             .map_err(|error| failed(&self.path, &error))?;
-        let found = handle.metadata()?;
-        if (found.dev(), found.ino()) != (parent.device, parent.inode) {
-            return Err(changed(&self.path));
-        }
         self.path.pop();
         let above = Self {
             handle,
             path: self.path,
         };
-        if check_mount && !same_mount(&self.handle, &above.handle)? {
-            return Err(changed(&above.path));
+        above.check_it_is_on(mount)?;
+        let found = above.handle.metadata()?;
+        if (found.dev(), found.ino()) != (parent.device, parent.inode) {
+            return Err(changed(&above.path.join(&parent.entered)));
         }
         Ok(above)
+    }
+
+    fn is_mounted_over(&self, name: &OsStr) -> bool {
+        open(&self.handle, name, ONLY_ITS_PLACE | libc::O_NONBLOCK, 0)
+            .and_then(|mounted| Ok(Mount::of(&mounted)? != Mount::of(&self.handle)?))
+            .unwrap_or(false)
     }
 
     fn unlink(&self, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
@@ -652,6 +675,9 @@ impl Folder {
         let gone = unsafe { libc::unlinkat(self.handle.as_raw_fd(), named.as_ptr(), flags) };
         if gone != 0 {
             let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EBUSY) && self.is_mounted_over(name) {
+                return Err(refused(&joined(&self.path, name), IS_A_MOUNT_POINT));
+            }
             if error.kind() != io::ErrorKind::NotFound {
                 return Err(failed(&joined(&self.path, name), &error));
             }
@@ -709,41 +735,73 @@ fn done(result: libc::c_int) -> io::Result<()> {
 }
 
 fn is_not_a_real_folder(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+    matches!(
+        cause(error).raw_os_error(),
+        Some(libc::ELOOP | libc::ENOTDIR)
+    )
 }
 
 #[cfg(target_os = "linux")]
-fn same_mount(first: &File, second: &File) -> io::Result<bool> {
-    fn mount_id(file: &File) -> io::Result<u64> {
-        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
-        info.lines()
+#[derive(PartialEq, Eq)]
+struct Mount(u64);
+
+#[cfg(target_os = "linux")]
+impl Mount {
+    fn of(file: &File) -> io::Result<Self> {
+        let told = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+        #[cfg(test)]
+        let told = super::tests::told_by_this_kernel(told);
+        told.lines()
             .find_map(|line| line.strip_prefix("mnt_id:"))
             .and_then(|id| id.trim().parse().ok())
+            .map(Self)
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::Unsupported, "mount identity is unavailable")
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "this kernel does not tell on which mount a folder is",
+                )
             })
     }
-    Ok(mount_id(first)? == mount_id(second)?)
 }
 
 #[cfg(target_os = "macos")]
-fn same_mount(first: &File, second: &File) -> io::Result<bool> {
-    fn mounted_at(file: &File) -> io::Result<[libc::c_char; 1024]> {
-        let mut info = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-        done(unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) })?;
-        Ok(unsafe { info.assume_init() }.f_mntonname)
+#[derive(PartialEq, Eq)]
+struct Mount {
+    device: libc::dev_t,
+    at: [libc::c_char; 1024],
+}
+
+#[cfg(target_os = "macos")]
+impl Mount {
+    fn of(file: &File) -> io::Result<Self> {
+        let mut told = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        done(unsafe { libc::fstat(file.as_raw_fd(), told.as_mut_ptr()) })?;
+        let mut mounted = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        done(unsafe { libc::fstatfs(file.as_raw_fd(), mounted.as_mut_ptr()) })?;
+        Ok(Self {
+            device: unsafe { told.assume_init() }.st_dev,
+            at: unsafe { mounted.assume_init() }.f_mntonname,
+        })
     }
 
-    Ok(first.metadata()?.dev() == second.metadata()?.dev()
-        && mounted_at(first)? == mounted_at(second)?)
+    fn is_on(&self, device: libc::dev_t) -> bool {
+        self.device == device
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn same_mount(_: &File, _: &File) -> io::Result<bool> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "mount identity is unavailable",
-    ))
+#[derive(PartialEq, Eq)]
+struct Mount;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl Mount {
+    fn of(_: &File) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn is_on(&self, _: libc::dev_t) -> bool {
+        false
+    }
 }
 
 fn c_name(name: &OsStr) -> io::Result<CString> {

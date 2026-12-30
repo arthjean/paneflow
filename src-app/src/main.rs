@@ -55,6 +55,9 @@ mod layout_ids;
 mod limits;
 mod login_shell_env;
 mod markdown;
+#[cfg(test)]
+#[path = "../../crates/test_support/mounted_folder.rs"]
+mod mounted_folder;
 mod pane;
 mod pane_drag;
 mod pane_group;

@@ -7,6 +7,9 @@ mod administrator_files;
 mod endpoint;
 pub mod held;
 pub mod links;
+#[cfg(test)]
+#[path = "../../test_support/mounted_folder.rs"]
+mod mounted_folder;
 mod pane;
 mod places;
 mod read;

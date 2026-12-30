@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::fixture;
+use crate::mounted_folder::{Outside, where_folders_can_be_mounted};
 use crate::worktree::{
     self, Snapshot,
     test_support::{RootGuard, scoped_root},
@@ -2104,4 +2105,32 @@ fn a_worktree_is_saved_and_removed_even_when_every_git_call_starts_slowly() {
 
     let saved = format!("{}:a.txt", snapshot.commit);
     assert_eq!(fixture::run(&bench.repo, &["show", &saved]), "work\n");
+}
+
+#[test]
+fn a_worktree_that_holds_a_mounted_folder_is_kept_whole_and_names_it() {
+    const TEST: &str =
+        "saved_files::tests::a_worktree_that_holds_a_mounted_folder_is_kept_whole_and_names_it";
+    where_folders_can_be_mounted(TEST, || {
+        let bench = Bench::with(&[(".gitignore", "data/\n"), ("a.txt", "a\n")]);
+        let checkout = bench.checkout();
+        let place = Path::new("data").join("shared");
+        let mounted = checkout.join(&place);
+        std::fs::create_dir_all(&mounted).unwrap();
+        write(&checkout, "data/kept.txt", "kept\n");
+        let mut outside = Outside::in_folder(bench.dir.path());
+        outside.mount(&mounted, 0o755);
+
+        let removed = worktree::snapshot_and_remove(&bench.repo, &checkout);
+
+        outside.check_it_is_whole();
+        let refused = removed.unwrap_err();
+        let reason = format!("{} is a mount point", place.display());
+        assert!(refused.contains(&reason), "{refused}");
+        for file in ["a.txt", "data/kept.txt"] {
+            assert!(checkout.join(file).is_file(), "{file}");
+        }
+        outside.unmount();
+        bench.remove(&checkout);
+    });
 }

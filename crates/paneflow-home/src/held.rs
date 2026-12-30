@@ -286,6 +286,7 @@ mod tests {
 
     use super::*;
     use crate::links::{link_directory, unlink_directory};
+    use crate::mounted_folder::{Outside, where_folders_can_be_mounted};
 
     type Act = Box<dyn FnMut(&Path)>;
 
@@ -306,6 +307,20 @@ mod tests {
         let deleted = delete();
         BEFORE_EACH_DELETION.set(None);
         deleted
+    }
+
+    #[cfg(target_os = "linux")]
+    thread_local! {
+        static KERNEL_TELLS_MOUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn told_by_this_kernel(told: String) -> String {
+        if KERNEL_TELLS_MOUNTS.get() {
+            return told;
+        }
+        let kept = told.lines().filter(|line| !line.starts_with("mnt_id:"));
+        kept.collect::<Vec<_>>().join("\n")
     }
 
     const FILES: [&str; 6] = [
@@ -967,5 +982,222 @@ mod tests {
         }
 
         assert!(outside.join("named").exists());
+    }
+
+    fn names_the_mounted(folder: &Path, error: &io::Error) -> bool {
+        error.kind() == io::ErrorKind::PermissionDenied
+            && error.to_string().replace('\\', "/")
+                == format!("{} is a mount point", folder.display()).replace('\\', "/")
+    }
+
+    #[test]
+    fn a_mounted_folder_is_named_and_keeps_its_files_and_rights_whatever_deletes() {
+        type Deletion = fn(&Path, &FolderIdentity) -> io::Result<()>;
+        const DELETIONS: [Deletion; 4] = [
+            |real, _| Folder::delete_whole_at(&real.join("tree")),
+            |real, _| Folder::at(real)?.delete_whole_named("tree".as_ref()),
+            |real, _| Folder::at(real)?.delete_whole_named_in("tree".as_ref(), true, ANY_ROOM),
+            |real, known| {
+                let files = KnownFiles::default();
+                Folder::at(real)?.delete_whole_among("tree".as_ref(), known, &files, "tree")
+            },
+        ];
+        const TEST: &str = "held::tests::a_mounted_folder_is_named_and_keeps_its_files_and_rights_whatever_deletes";
+        where_folders_can_be_mounted(TEST, || {
+            let (_dir, real) = real_folder();
+            let mut outside = Outside::in_folder(&real);
+            let tree = real.join("tree");
+            for (at, delete) in DELETIONS.into_iter().enumerate() {
+                for (place, rights) in [
+                    ("tree/above/mounted", 0o755),
+                    ("tree/above/mounted", 0),
+                    ("tree", 0o755),
+                    ("tree", 0),
+                ] {
+                    let mounted = real.join(place);
+                    std::fs::create_dir_all(&mounted).unwrap();
+                    let known = FolderIdentity::of(&tree).unwrap();
+                    outside.mount(&mounted, rights);
+
+                    let deleted = delete(&real, &known);
+
+                    outside.check_it_is_whole();
+                    let error = deleted.unwrap_err();
+                    let case = format!("deletion {at} of {place} with {rights:o}: {error}");
+                    assert!(names_the_mounted(&mounted, &error), "{case}");
+                    outside.unmount();
+                    let _ = std::fs::create_dir_all(&mounted);
+                    delete(&real, &FolderIdentity::of(&tree).unwrap()).unwrap();
+                    assert!(!tree.exists(), "{case}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_folder_mounted_during_a_deletion_is_named_and_keeps_its_files() {
+        const TEST: &str =
+            "held::tests::a_folder_mounted_during_a_deletion_is_named_and_keeps_its_files";
+        const INSIDE: &str = "tree/above/mounted/inside";
+        let every_moment = [
+            ("tree/above/mounted", "tree/above/mounted"),
+            ("tree/above/mounted", INSIDE),
+            ("tree/above", INSIDE),
+            ("tree", INSIDE),
+        ];
+        let moments = if cfg!(windows) {
+            &every_moment[..1]
+        } else {
+            &every_moment[..]
+        };
+        where_folders_can_be_mounted(TEST, || {
+            let (_dir, real) = real_folder();
+            let outside = std::rc::Rc::new(RefCell::new(Outside::in_folder(&real)));
+            for (place, moment) in moments {
+                let (mounted, moment) = (real.join(place), real.join(moment));
+                let inside = if cfg!(windows) { *place } else { INSIDE };
+                std::fs::create_dir_all(real.join(inside)).unwrap();
+                let act = {
+                    let (outside, mounted) = (std::rc::Rc::clone(&outside), mounted.clone());
+                    move |path: &Path| {
+                        if path == moment {
+                            outside.borrow_mut().mount(&mounted, 0o755);
+                        }
+                    }
+                };
+
+                let deleted = while_deleting(act, || Folder::delete_whole_at(&real.join("tree")));
+
+                let mut outside = outside.borrow_mut();
+                assert!(outside.is_mounted(), "{place}: {deleted:?}");
+                outside.check_it_is_whole();
+                let error = deleted.unwrap_err();
+                assert!(names_the_mounted(&mounted, &error), "{place}: {error}");
+                outside.unmount();
+                Folder::delete_whole_at(&real.join("tree")).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn files_are_not_listed_for_a_deletion_across_a_mounted_folder() {
+        const TEST: &str =
+            "held::tests::files_are_not_listed_for_a_deletion_across_a_mounted_folder";
+        where_folders_can_be_mounted(TEST, || {
+            let (_dir, real) = real_folder();
+            let mut outside = Outside::in_folder(&real);
+            let mounted = real.join("tree/mounted");
+            std::fs::create_dir_all(&mounted).unwrap();
+            let tree = Folder::at(&real.join("tree")).unwrap();
+            for rights in [0o755, 0] {
+                outside.mount(&mounted, rights);
+
+                let mut files = KnownFiles::default();
+                let added = files.add_files_in(&tree, "tree").unwrap_err();
+                let checked = files.first_unknown_in(&tree, "tree").unwrap_err();
+
+                assert!(names_the_mounted(&mounted, &added), "{added}");
+                assert!(names_the_mounted(&mounted, &checked), "{checked}");
+                outside.check_it_is_whole();
+                outside.unmount();
+                let _ = std::fs::create_dir(&mounted);
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mounted_file_is_named_and_kept() {
+        const TEST: &str = "held::tests::a_mounted_file_is_named_and_kept";
+        where_folders_can_be_mounted(TEST, || {
+            let (_dir, real) = real_folder();
+            let (outside, mounted) = (real.join("outside"), real.join("tree/mounted"));
+            std::fs::create_dir(real.join("tree")).unwrap();
+            std::fs::write(&outside, "kept").unwrap();
+            std::fs::write(&mounted, "").unwrap();
+            let run = |program: &str, args: &[&OsStr]| {
+                let done = std::process::Command::new(program).args(args).status();
+                assert!(done.unwrap().success());
+            };
+            run(
+                "mount",
+                &["--bind".as_ref(), outside.as_ref(), mounted.as_ref()],
+            );
+
+            let deleted = Folder::delete_whole_at(&real.join("tree"));
+
+            assert_eq!(std::fs::read(&outside).unwrap(), b"kept");
+            let error = deleted.unwrap_err();
+            assert!(names_the_mounted(&mounted, &error), "{error}");
+            run("umount", &[mounted.as_ref()]);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kernel_that_tells_no_mount_gets_no_deletion_and_the_reason_is_told() {
+        let (_dir, real) = real_folder();
+        plant_files_in(&real);
+        KERNEL_TELLS_MOUNTS.set(false);
+
+        let error = Folder::delete_whole_at(&real.join("top")).unwrap_err();
+
+        KERNEL_TELLS_MOUNTS.set(true);
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+        let told = error.to_string();
+        assert!(told.contains(real.to_str().unwrap()), "{told}");
+        assert!(told.contains("this kernel does not tell"), "{told}");
+        for file in FILES {
+            assert!(real.join(file).exists(), "{file}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locked_folders_are_unlocked_and_deleted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for rights in [0, 0o100, 0o200, 0o300, 0o400, 0o500] {
+            let (_dir, real) = real_folder();
+            plant_files_in(&real);
+            for folder in [
+                "top/above/folder/sub/deep",
+                "top/above/folder/sub",
+                "top/above",
+                "top",
+            ] {
+                let locked = std::fs::Permissions::from_mode(rights);
+                std::fs::set_permissions(real.join(folder), locked).unwrap();
+            }
+
+            let deleted =
+                Folder::at(&real)
+                    .unwrap()
+                    .delete_whole_named_in(OsStr::new("top"), true, ANY_ROOM);
+
+            assert!(deleted.is_ok(), "{rights:o}: {deleted:?}");
+            assert!(is_empty(&real), "{rights:o}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_link_to_the_top_of_a_volume_mounts_it() {
+        const VOLUME: &str = "olume{11111111-2222-3333-4444-555555555555}";
+        for mounts in [
+            format!(r"\??\V{VOLUME}\"),
+            format!(r"\??\v{VOLUME}"),
+            format!(r"\\?\V{VOLUME}\"),
+        ] {
+            assert!(windows::is_a_volume(&mounts), "{mounts}");
+        }
+        for links in [
+            format!(r"\??\V{VOLUME}\folder"),
+            r"\??\C:\folder".into(),
+            r"\??\C:\".into(),
+            r"\??\Volume{1}\".into(),
+            r"folder".into(),
+        ] {
+            assert!(!windows::is_a_volume(&links), "{links}");
+        }
     }
 }

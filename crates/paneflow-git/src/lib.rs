@@ -14,6 +14,9 @@ pub mod directory_env;
 pub mod fixture;
 #[cfg(test)]
 mod moments;
+#[cfg(test)]
+#[path = "../../test_support/mounted_folder.rs"]
+mod mounted_folder;
 mod paths;
 mod pointers;
 mod raw_diff;

@@ -26,8 +26,6 @@ pub(super) struct FileState {
 pub(super) struct Walk<'a> {
     pub(super) unlocking: bool,
     pub(super) room: Room<'a>,
-    #[cfg(unix)]
-    pub(super) same_mount: bool,
     pub(super) deletes: bool,
     pub(super) check: Option<FileCheck<'a>>,
 }
@@ -37,8 +35,6 @@ impl Walk<'_> {
         Self {
             unlocking: false,
             room: ANY_ROOM,
-            #[cfg(unix)]
-            same_mount: false,
             deletes: true,
             check: None,
         }

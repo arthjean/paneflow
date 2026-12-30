@@ -33,10 +33,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileFullDirectoryRestartInfo, FileStandardInfo, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
 };
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
-use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
 use windows_sys::Win32::System::Kernel::OBJ_DONT_REPARSE;
-use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_SYMLINK;
+use windows_sys::Win32::System::SystemServices::{
+    IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+};
 
 use crate::places::{are_the_same_name, file_id_of};
 
@@ -175,7 +177,12 @@ impl Folder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
-        let folder = opened.ok_or_else(|| refused(path, LEADS_ELSEWHERE))?;
+        let Some(folder) = opened else {
+            let itself = open_itself(path, FILE_READ_ATTRIBUTES, SHARED_WITH_ALL)
+                .map_err(|error| failed(path, &error))?;
+            refuse_a_mounted_volume(&itself, path)?;
+            return Err(refused(path, LEADS_ELSEWHERE));
+        };
         folder.walk_to_the_end(&mut Walk::to_delete())
     }
 
@@ -382,10 +389,6 @@ impl Folder {
         self.delete_whole_named_in(name, false, super::ANY_ROOM)
     }
 
-    pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
-        self.delete_whole_named(name)
-    }
-
     pub fn delete_whole_named_in(
         &self,
         name: &OsStr,
@@ -421,6 +424,7 @@ impl Folder {
         let path = joined(&self.path, name);
         let handle = self.open(name, opening)?;
         if !is_a_real_folder(&handle, &path)? {
+            refuse_a_mounted_volume(&handle, &path)?;
             return Err(refused(&path, "is a link or a file, not a folder"));
         }
         Ok(Self { handle, path })
@@ -658,6 +662,7 @@ impl Folder {
                 current.folder.path = PathBuf::new();
                 above.push(std::mem::replace(&mut current, Emptied { folder, left }));
             } else {
+                refuse_a_mounted_volume(&handle, &path)?;
                 if let Some(check) = &mut walk.check {
                     check(&path, &state_of(&handle, &path)?)?;
                 }
@@ -960,6 +965,59 @@ fn is_a_real_folder(handle: &File, path: &Path) -> io::Result<bool> {
         attributes & FILE_ATTRIBUTE_DIRECTORY != 0
             && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
     )
+}
+
+fn refuse_a_mounted_volume(handle: &File, path: &Path) -> io::Result<()> {
+    let told: FILE_ATTRIBUTE_TAG_INFO = told_by(handle, path, FileAttributeTagInfo)?;
+    let leads_to = told.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && told.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT;
+    if leads_to && is_a_volume(&target_of_a_mount_point(handle, path)?) {
+        return Err(refused(path, "is a mount point"));
+    }
+    Ok(())
+}
+
+fn target_of_a_mount_point(handle: &File, path: &Path) -> io::Result<String> {
+    const LARGEST_IN_UNITS: usize = LARGEST_REPARSE_POINT / size_of::<u16>();
+    let unit = |offset: usize| offset / size_of::<u16>();
+    let mut point = vec![0_u32; LARGEST_REPARSE_POINT / size_of::<u32>()];
+    let mut returned = 0;
+    let read = unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            point.as_mut_ptr().cast(),
+            u32::try_from(LARGEST_REPARSE_POINT).unwrap_or_default(),
+            &raw mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if read == 0 {
+        return Err(failed(path, &io::Error::last_os_error()));
+    }
+    let units =
+        unsafe { std::slice::from_raw_parts(point.as_ptr().cast::<u16>(), LARGEST_IN_UNITS) };
+    let lengths = unit(std::mem::offset_of!(REPARSE_DATA_BUFFER, Anonymous));
+    let names = lengths + size_of::<[u16; 4]>() / size_of::<u16>();
+    let start = names + unit(units[lengths].into());
+    units
+        .get(start..start + unit(units[lengths + 1].into()))
+        .map(String::from_utf16_lossy)
+        .ok_or_else(|| failed(path, &io::ErrorKind::InvalidData.into()))
+}
+
+pub(super) fn is_a_volume(target: &str) -> bool {
+    const IDENTIFIER: usize = "11111111-2222-3333-4444-555555555555".len();
+    let name = target
+        .strip_prefix(r"\??\")
+        .or_else(|| target.strip_prefix(r"\\?\"))
+        .map(str::to_ascii_lowercase);
+    name.as_deref()
+        .and_then(|name| name.strip_prefix("volume{"))
+        .and_then(|name| name.get(IDENTIFIER..))
+        .is_some_and(|rest| matches!(rest, "}" | r"}\"))
 }
 
 fn delete(handle: &File, path: &Path) -> io::Result<()> {
