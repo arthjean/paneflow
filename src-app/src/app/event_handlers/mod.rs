@@ -175,8 +175,10 @@ impl PaneFlowApp {
                     return;
                 }
                 let (cwd, beside) = self.new_surface_place(&pane, ws_id, cx);
+                let folder = cwd.clone().filter(|_| beside.is_none());
                 let added = self.add_surface_through_model(
                     &pane,
+                    folder,
                     None,
                     Box::new(move |_, ws_id, cx| {
                         let start = crate::terminal::view::SurfaceStart {
@@ -248,8 +250,10 @@ impl PaneFlowApp {
                     }
                 };
                 let (cwd, beside) = self.new_surface_place(&pane, ws_id, cx);
+                let folder = cwd.clone().filter(|_| beside.is_none());
                 let added = self.add_surface_through_model(
                     &pane,
+                    folder,
                     shell.clone(),
                     Box::new(move |_, ws_id, cx| {
                         let start = crate::terminal::view::SurfaceStart {

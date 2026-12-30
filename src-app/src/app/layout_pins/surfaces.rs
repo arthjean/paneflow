@@ -64,7 +64,7 @@ fn pin_a_pane_opened_beside_another_server_starts_in_the_folder_it_announced(
         generation: live.manifest.generation,
         host_instance: live.manifest.host_instance.clone(),
     };
-    let (opened, saved) = rig.act(|app, _, cx| {
+    let (opened, recorded, saved) = rig.act(|app, _, cx| {
         terminal.update(cx, |view, _| {
             view.terminal.on_another_host = true;
             view.terminal
@@ -96,10 +96,22 @@ fn pin_a_pane_opened_beside_another_server_starts_in_the_folder_it_announced(
         let beside_a_local_pane = app
             .split_pane_through_model(&pane, SplitDirection::Vertical, normal, given, cx)
             .expect("a split in a given folder");
+        app.adopt_layout(cx);
+        let state = app.layout.model().state();
+        let recorded = [&split, &floating, &tab, &beside_a_local_pane].map(|terminal| {
+            let id = paneflow_layout::SurfaceId(terminal.read(cx).surface_id());
+            state
+                .surface(id)
+                .expect("its record")
+                .definition
+                .cwd
+                .clone()
+        });
         let opened = [split, floating, tab, beside_a_local_pane]
             .map(|terminal| terminal.read(cx).opens_in_for_test());
-        (opened, app.build_session_state(cx))
+        (opened, recorded, app.build_session_state(cx))
     });
+    assert_eq!(recorded, [None, None, None, Some(here.clone())]);
     let beside = (dirs::home_dir(), Some(session));
     let given = (Some(here.into()), None);
     assert_eq!(opened, [beside.clone(), beside.clone(), beside, given]);

@@ -16,8 +16,14 @@ pub(crate) fn model_direction(direction: SplitDirection) -> Direction {
     }
 }
 
-fn terminal_definition_in(shell: Option<String>) -> SurfaceDefinition {
+fn terminal_definition_in(
+    folder: Option<std::path::PathBuf>,
+    shell: Option<String>,
+) -> SurfaceDefinition {
     SurfaceDefinition {
+        cwd: folder
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .map(|folder| folder.display().to_string()),
         shell,
         ..terminal_definition()
     }
@@ -136,6 +142,7 @@ impl PaneFlowApp {
         if beside.is_some() {
             spawn.cwd = dirs::home_dir();
         }
+        let folder = spawn.recorded_folder().filter(|_| beside.is_none());
         let start = crate::terminal::view::SurfaceStart {
             env: launch.env,
             shell: launch.shell,
@@ -143,7 +150,7 @@ impl PaneFlowApp {
             ..Default::default()
         };
         self.layout.reserve_pane(
-            terminal_definition_in(start.shell.clone()),
+            terminal_definition_in(folder, start.shell.clone()),
             Box::new(move |_, ws_id, cx| {
                 super::subscribed_terminal(
                     cx.new(|cx| TerminalView::spawned(ws_id, spawn, start, profile, cx)),
@@ -458,6 +465,7 @@ impl PaneFlowApp {
     pub(crate) fn add_surface_through_model(
         &mut self,
         pane: &Entity<PaneGroup>,
+        folder: Option<std::path::PathBuf>,
         shell: Option<String>,
         spawner: super::Spawner,
         cx: &mut Context<Self>,
@@ -466,7 +474,7 @@ impl PaneFlowApp {
         let pane = self.layout.pane_id(pane)?;
         let surface = self
             .layout
-            .reserve_surface(terminal_definition_in(shell), spawner);
+            .reserve_surface(terminal_definition_in(folder, shell), spawner);
         let id = surface.id;
         self.apply_layout_op(
             Op::AddSurface {

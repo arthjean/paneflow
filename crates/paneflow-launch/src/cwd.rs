@@ -109,6 +109,22 @@ impl SpawnCwd {
         }
     }
 
+    pub fn recorded_folder(&self) -> Option<PathBuf> {
+        let cwd = self
+            .cwd
+            .as_deref()
+            .filter(|cwd| !cwd.as_os_str().is_empty());
+        let Some(worktree) = self.confine_to.as_deref() else {
+            return cwd.map(Path::to_path_buf);
+        };
+        let climbs = |cwd: &Path| {
+            cwd.components()
+                .any(|part| part == std::path::Component::ParentDir)
+        };
+        let kept = cwd.filter(|cwd| cwd.starts_with(worktree) && !climbs(cwd));
+        Some(kept.unwrap_or(worktree).to_path_buf())
+    }
+
     pub fn needs_resolving(&self) -> bool {
         self.confine_to.is_some() || self.fallback.is_some()
     }
@@ -182,6 +198,30 @@ mod tests {
         );
         assert_eq!(reported_folder(""), None);
         assert_eq!(reported_folder("relative"), None);
+    }
+
+    #[test]
+    fn a_pane_of_a_worktree_is_never_recorded_outside_it() {
+        let root = platform_root();
+        let worktree = root.join("worktree");
+        let recorded =
+            |cwd: PathBuf| SpawnCwd::within(Some(&worktree), Some(cwd)).recorded_folder();
+        let inside = worktree.join("src");
+        assert_eq!(recorded(inside.clone()), Some(inside));
+        assert_eq!(recorded(root.join("elsewhere")), Some(worktree.clone()));
+        assert_eq!(
+            recorded(worktree.join("..").join("elsewhere")),
+            Some(worktree.clone())
+        );
+        let elsewhere = root.join("elsewhere");
+        assert_eq!(
+            SpawnCwd::within(None, Some(elsewhere.clone())).recorded_folder(),
+            Some(elsewhere)
+        );
+        assert_eq!(
+            SpawnCwd::within(None, Some(PathBuf::new())).recorded_folder(),
+            None
+        );
     }
 
     #[test]

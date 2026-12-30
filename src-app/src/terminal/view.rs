@@ -1059,7 +1059,10 @@ impl TerminalView {
     }
 
     pub(crate) fn launch_folder(&self) -> Option<&std::path::Path> {
-        self.launch.cwd.as_deref()
+        self.launch
+            .cwd
+            .as_deref()
+            .filter(|_| self.launch.beside.is_none())
     }
 
     pub(crate) fn inherited_cwd(&self) -> Option<std::path::PathBuf> {
