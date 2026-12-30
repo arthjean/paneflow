@@ -316,14 +316,6 @@ under MIT or Apache-2.0; both texts are in
 [vendor/cosmic-text/LICENSE-MIT](vendor/cosmic-text/LICENSE-MIT) and
 [vendor/cosmic-text/LICENSE-APACHE](vendor/cosmic-text/LICENSE-APACHE).
 
-## zbus
-
-`vendor/zbus/` is zbus 5.19.0 by Zeeshan Ali Khan, as published on crates.io
-from https://github.com/z-galaxy/zbus. Paneflow changed `src/message/` to
-ignore the header fields and flags that zbus does not know, and left out the
-README and the published tests, benches, examples and dev-dependencies. It is
-MIT licensed; the full text is in [vendor/zbus/LICENSE](vendor/zbus/LICENSE).
-
 ## Pierre highlights lexers, the wasm2c runtime and SIMDe
 
 `crates/paneflow-highlights/c/` is written by

@@ -1,7 +1,3 @@
 [advisories]
 unmaintained = "workspace"
 unused-ignored-advisory = "deny"
-
-[[advisories.ignore]]
-id = "RUSTSEC-2026-0724"
-reason = "vendor/zbus carries the fix on 5.19.0. Remove this exception together with that copy, once every dependency is on zbus 6.9.0 or later."
