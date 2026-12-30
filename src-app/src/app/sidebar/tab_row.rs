@@ -146,9 +146,7 @@ impl PaneFlowApp {
             .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
         let notifications = self.cached_config.notifications;
         let mut tab_state = crate::pane_state::PaneState::Idle;
-        let mut fan_panes = Vec::with_capacity(panes.len());
         for pane in &panes {
-            let id = pane.entity_id();
             let pane = pane.read(cx);
             let state = if notifications.tab_activity_enabled() {
                 crate::pane_state::of_pane(pane, cx)
@@ -156,21 +154,20 @@ impl PaneFlowApp {
                 crate::pane_state::PaneState::Idle
             };
             tab_state = tab_state.max(state);
-            let alert = match state {
-                crate::pane_state::PaneState::Blocked => Some(pane_fan::FanAlert::NeedsInput),
-                crate::pane_state::PaneState::Error => Some(pane_fan::FanAlert::Errored),
-                crate::pane_state::PaneState::Done => Some(pane_fan::FanAlert::Finished),
-                crate::pane_state::PaneState::Working | crate::pane_state::PaneState::Idle => None,
-            };
-            fan_panes.push(pane_fan::FanPane {
-                key: id.as_u64(),
-                agent: pane.active_terminal_opt().and_then(|terminal| {
+        }
+        let ids: Vec<_> = panes.iter().map(gpui::Entity::entity_id).collect();
+        let fan_panes: Vec<_> = tab
+            .panes_by_last_use(focused_pane, &ids)
+            .into_iter()
+            .take(pane_fan::FAN_MAX_TILES)
+            .filter_map(|id| panes.iter().find(|pane| pane.entity_id() == id))
+            .map(|pane| pane_fan::FanPane {
+                key: pane.entity_id().as_u64(),
+                agent: pane.read(cx).active_terminal_opt().and_then(|terminal| {
                     crate::pane_text::program_of_terminal(&terminal.read(cx).terminal)
                 }),
-                focused: focused_pane == Some(id),
-                alert,
-            });
-        }
+            })
+            .collect();
         let light = ui.background.l > 0.5;
         let compact = sidebar_is_compact(self.sidebar_width());
         let tab_logo = (self.cached_config.sidebar_show.agent_icons_enabled()
@@ -179,8 +176,8 @@ impl PaneFlowApp {
             pane_fan::render_pane_fan(
                 tab_id,
                 &fan_panes,
+                pane_fan::FanAlert::of(tab_state),
                 pane_fan::FanStyle {
-                    compact,
                     light,
                     needs_input: crate::app::constants::status_blocked_color(),
                     errored: ui.danger_color,

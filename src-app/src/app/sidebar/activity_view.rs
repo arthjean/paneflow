@@ -138,12 +138,7 @@ impl PaneFlowApp {
             .sidebar_show
             .agent_icons_enabled()
             .then(|| {
-                let alert = match row.state {
-                    PaneState::Blocked => Some(pane_fan::FanAlert::NeedsInput),
-                    PaneState::Error => Some(pane_fan::FanAlert::Errored),
-                    PaneState::Done => Some(pane_fan::FanAlert::Finished),
-                    _ => None,
-                };
+                let alert = pane_fan::FanAlert::of(row.state);
                 let light = ui.background.l > 0.5;
                 let slot = div()
                     .flex_none()
@@ -163,11 +158,9 @@ impl PaneFlowApp {
                     &[pane_fan::FanPane {
                         key: surface_id,
                         agent: row.agent,
-                        focused: row.focused,
-                        alert,
                     }],
+                    alert,
                     pane_fan::FanStyle {
-                        compact: false,
                         light,
                         needs_input: crate::app::constants::status_blocked_color(),
                         errored: ui.danger_color,

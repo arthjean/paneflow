@@ -1,4 +1,6 @@
-use gpui::{App, Entity, Focusable as _, Window};
+use std::cell::RefCell;
+
+use gpui::{App, Entity, EntityId, Focusable as _, Window};
 
 use crate::layout::LayoutTree;
 use crate::pane_group::PaneGroup;
@@ -27,6 +29,7 @@ pub struct Tab {
     pub files_sidebar_open: bool,
     pub restored_dock: Option<paneflow_config::schema::DockSession>,
     pub muted: bool,
+    last_used: RefCell<Vec<EntityId>>,
 }
 
 impl Tab {
@@ -43,7 +46,24 @@ impl Tab {
             files_sidebar_open: false,
             restored_dock: None,
             muted: false,
+            last_used: RefCell::default(),
         }
+    }
+
+    pub(crate) fn panes_by_last_use(
+        &self,
+        focused: Option<EntityId>,
+        panes: &[EntityId],
+    ) -> Vec<EntityId> {
+        let mut last_used = self.last_used.borrow_mut();
+        let mut order = Vec::with_capacity(panes.len());
+        for pane in focused.iter().chain(last_used.iter()).chain(panes) {
+            if panes.contains(pane) && !order.contains(pane) {
+                order.push(*pane);
+            }
+        }
+        last_used.clone_from(&order);
+        order
     }
 
     pub fn restored(
@@ -221,6 +241,27 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panes_are_ordered_by_last_use_and_the_ones_never_used_keep_the_layout_order() {
+        let ids = |ids: &[u64]| ids.iter().copied().map(EntityId::from).collect::<Vec<_>>();
+        let tab = Tab::empty();
+        let used = |focused: u64, panes: &[u64]| {
+            tab.panes_by_last_use(Some(EntityId::from(focused)), &ids(panes))
+        };
+        assert_eq!(used(3, &[1, 2, 3, 4]), ids(&[3, 1, 2, 4]));
+        assert_eq!(used(4, &[1, 2, 3, 4]), ids(&[4, 3, 1, 2]));
+        assert_eq!(used(4, &[4, 5, 3, 2, 1]), ids(&[4, 3, 1, 2, 5]));
+        assert_eq!(
+            used(2, &[1, 2, 5]),
+            ids(&[2, 1, 5]),
+            "a closed pane is gone"
+        );
+        assert_eq!(
+            tab.panes_by_last_use(None, &ids(&[1, 2, 5])),
+            ids(&[2, 1, 5])
+        );
+    }
 
     #[test]
     fn a_tab_is_named_only_by_a_non_blank_explicit_name() {

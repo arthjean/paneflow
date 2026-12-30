@@ -1131,8 +1131,37 @@ fn pin_a_row_stacks_the_program_icons_of_its_panes(cx: &mut TestAppContext) {
         .cx
         .debug_bounds("sidebar-pane-fan")
         .expect("the row draws its icon");
-    assert_eq!(fan.size.width, px(36.), "three overlapping cards");
-    assert_eq!(fan.size.height, single.size.height);
+    assert_eq!(fan, single, "a stack takes the room of one icon");
+    shown.split();
+    shown.split();
+    shown.draw();
+    assert_eq!(shown.cx.debug_bounds("sidebar-pane-fan"), Some(fan));
+    assert!(shown.cx.debug_bounds("sidebar-pane-fan-card-2").is_some());
+    assert!(
+        shown.cx.debug_bounds("sidebar-pane-fan-card-3").is_none(),
+        "five panes show three cards"
+    );
+    for pane in 0..5 {
+        let terminal = shown.terminal(0, pane);
+        shown.report(
+            &terminal,
+            json!({"program_records": [record("", "blocked", 1)]}),
+        );
+        assert!(
+            shown
+                .cx
+                .debug_bounds("sidebar-pane-fan-needs-input-dot")
+                .is_some(),
+            "pane {pane} flags the row with or without a card"
+        );
+        shown.report(&terminal, json!({"program_records": []}));
+        assert!(
+            shown
+                .cx
+                .debug_bounds("sidebar-pane-fan-needs-input-dot")
+                .is_none()
+        );
+    }
     let title = shown
         .cx
         .debug_bounds("sidebar-tab-title")
