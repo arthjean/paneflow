@@ -925,6 +925,64 @@ fn pin_the_new_tab_action_opens_a_shell_without_the_launcher(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn pin_split_by_key_follows_the_focused_shell_after_cd(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_split_by_key_follows_the_focused_shell_after_cd) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let source = rig.terminal("a");
+    rig.act(|_, _, cx| {
+        source.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(first.path().display().to_string());
+            view.terminal.pane_facts.foreground = Some(
+                serde_json::from_value(json!({
+                    "pid": 42, "name": "shell", "cwd": second.path()
+                }))
+                .unwrap(),
+            );
+        });
+    });
+    split_v(&mut rig);
+    let b = rig.terminal("b");
+    rig.act(|_, _, cx| {
+        assert!(b.read(cx).launched_under(first.path()));
+        source.update(cx, |view, _| view.terminal.reported_cwd = None);
+    });
+    rig.focus("a");
+    rig.act(|app, window, cx| app.handle_split_h(&SplitHorizontally, window, cx));
+    let c = rig.terminal("c");
+    rig.act(|_, _, cx| assert!(c.read(cx).launched_under(second.path())));
+}
+
+#[gpui::test]
+fn pin_header_split_starts_in_the_shells_current_directory(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_header_split_starts_in_the_shells_current_directory) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    let ws = rig.workspace("alpha");
+    let folder = tempfile::tempdir().unwrap();
+    let source = rig.terminal("a");
+    rig.act(|app, _, cx| {
+        app.workspaces[ws].cwd = std::env::temp_dir().display().to_string();
+        source.update(cx, |view, _| {
+            view.terminal.current_cwd = Some(folder.path().display().to_string());
+        });
+    });
+    rig.emit(
+        "a",
+        PaneEvent::Split(crate::layout::SplitDirection::Vertical),
+    );
+    let split = rig.terminal("b");
+    let opened = rig.act(|_, _, cx| split.read(cx).opens_in_for_test());
+    assert_eq!(opened, (Some(folder.path().to_owned()), None));
+}
+
+#[gpui::test]
 fn pin_the_pane_header_split_opens_a_shell_without_the_launcher(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_the_pane_header_split_opens_a_shell_without_the_launcher) {
         return;

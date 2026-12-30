@@ -135,7 +135,7 @@ impl PaneFlowApp {
             source?
                 .read(cx)
                 .active_terminal_opt()
-                .and_then(|tv| tv.read(cx).terminal.cwd_now())
+                .and_then(|tv| tv.read(cx).inherited_cwd())
         });
         let mut spawn = self.new_terminal_cwd(source_cwd);
         let beside = beside.filter(|_| spawn.confine_to.is_none());
