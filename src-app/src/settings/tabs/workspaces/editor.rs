@@ -137,7 +137,7 @@ impl PaneFlowApp {
             .px(px(PICKER_PADDING_X))
             .rounded(px(PICKER_RADIUS))
             .cursor(CursorStyle::Arrow)
-            .hover(move |style| style.bg(ink.well))
+            .child(crate::ui_primitives::button_hover())
             .active(move |style| style.bg(ink.well_hover))
             .accessible_control(gpui::accesskit::Role::Button, "Choose the project folder")
             .keyboard_stop(px(PICKER_RADIUS))
@@ -417,7 +417,6 @@ impl PaneFlowApp {
             let selected = *value == current;
             let next = (*value).to_string();
             let glyph_ink = if selected { ink.primary } else { ink.tertiary };
-            let hover = if selected { ink.well_hover } else { ink.hover };
             group = group.child(
                 div()
                     .id(("workspace-layout-preset", i))
@@ -428,7 +427,7 @@ impl PaneFlowApp {
                     .justify_center()
                     .rounded_full()
                     .when(selected, |pill| pill.bg(ink.well))
-                    .hover(move |style| style.bg(hover))
+                    .child(crate::ui_primitives::button_hover())
                     .cursor_default()
                     .role(gpui::accesskit::Role::RadioButton)
                     .aria_label(*label)
@@ -559,7 +558,6 @@ impl PaneFlowApp {
         ] {
             let selected = kind == current;
             let label_ink = if selected { ink.primary } else { ink.secondary };
-            let hover = if selected { ink.well_hover } else { ink.hover };
             group = group.child(
                 div()
                     .id(SharedString::from(format!("workspace-pane-kind-{label}")))
@@ -572,7 +570,7 @@ impl PaneFlowApp {
                     .gap(px(6.))
                     .rounded_full()
                     .when(selected, |pill| pill.bg(ink.well))
-                    .hover(move |style| style.bg(hover))
+                    .child(crate::ui_primitives::button_hover())
                     .cursor_default()
                     .text_size(px(kit::SIZE_SM))
                     .font_weight(gpui::FontWeight::MEDIUM)

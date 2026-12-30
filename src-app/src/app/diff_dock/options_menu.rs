@@ -44,7 +44,6 @@ pub(super) fn render_diff_options_button(
             .id("diff-dock-options")
             .debug_selector(|| "diff-dock-options".into()),
         gpui::size(px(24.), px(24.)),
-        crate::app::constants::icon_button_background(),
         open,
     )
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

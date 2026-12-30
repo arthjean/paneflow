@@ -666,6 +666,72 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn pin_buttons_share_the_new_session_hover_in_both_styles(cx: &mut TestAppContext) {
+    use crate::ui_primitives::interface_style::set_interface_style;
+    use crate::ui_primitives::squircle::take_continuous_fills;
+    use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+
+    if super::ran_in_its_own_home(pin_buttons_share_the_new_session_hover_in_both_styles) {
+        return;
+    }
+    let mut rig = super::Rig::mount_rendered(cx);
+    rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+    rig.workspace("alpha");
+    rig.focus("a");
+    let mut buttons = vec![
+        "sidebar-new-session",
+        "sidebar-new-tab",
+        "title-bar-app-icon",
+        "title-bar-main-menu-trigger",
+        "pane-btn-split-v",
+        "toggle-diff-dock",
+    ];
+    if draw_the_window_controls_in_the_app() {
+        buttons.extend(["wc-minimize-r", "wc-maximize-r", "wc-close-r"]);
+    }
+    for style in [Classic, Rounded] {
+        rig.act(|app, _, cx| {
+            app.cached_config.interface_style = Some(style);
+            set_interface_style(style, cx);
+            cx.notify();
+        });
+        for &id in &buttons {
+            let button = rig
+                .cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{style:?} {id}"));
+            let side = button.size.width.min(button.size.height);
+            let area = button.inset(((side - px(28.)) / 2.).clamp(px(0.), px(4.)));
+            for hover in [true, false] {
+                let at = if hover {
+                    button.center()
+                } else {
+                    point(px(0.), px(0.))
+                };
+                rig.cx
+                    .simulate_mouse_move(at, None, gpui::Modifiers::none());
+                rig.cx.run_until_parked();
+                rig.cx.update(|window, cx| {
+                    window.refresh();
+                    take_continuous_fills();
+                    window.draw(cx).clear(cx);
+                });
+                let fill = crate::app::constants::icon_button_background();
+                assert_eq!(
+                    take_continuous_fills()
+                        .iter()
+                        .any(|(bounds, corners, color)| *bounds == area
+                            && *corners == gpui::Corners::all(px(8.))
+                            && *color == fill.into()),
+                    hover && !id.starts_with("wc-"),
+                    "{style:?} {id} {area:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn pin_footer_controls_share_the_new_session_hover(cx: &mut TestAppContext) {
     use crate::app::usage::model::InventoryEntry;
     use crate::ui_primitives::interface_style::set_interface_style;

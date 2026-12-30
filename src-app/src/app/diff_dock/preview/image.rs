@@ -485,7 +485,6 @@ impl ImageView {
             icon,
             enabled,
         } = button;
-        let hover = crate::app::constants::icon_button_background();
         let button = div().id(id);
         #[cfg(test)]
         let button = button.debug_selector(|| id.to_string());
@@ -499,7 +498,7 @@ impl ImageView {
             .accessible_control(gpui::accesskit::Role::Button, label)
             .when(enabled, |button| {
                 button
-                    .hover(move |style| style.bg(hover))
+                    .child(crate::ui_primitives::button_hover())
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
             })
             .child(

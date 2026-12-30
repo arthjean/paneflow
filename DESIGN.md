@@ -322,17 +322,16 @@ theme load until it clears APCA Lc 45 against the selection background.
 | Rounded pane tab hover | `text_color` at 0.08 on the tab's own capsule, faded in over 80 ms ease-out cubic, on every tab, active included; the tab's icon gives way to Lucide `move` at 13 px in `text_color` while the pointer rests on it | same | `rounded_tab_hover_fill`, `move_glyph_on_hover` |
 | Tab icon card | title bar color blended with the active tint, then darkened 0.10 | darkened 0.05 | `sidebar_tab_icon_card_background` |
 | Menu item selected | `overlay_tint_color` at 0.10 | same | `select_item` |
-| Menu item hover | `overlay_tint_color` at 0.05 | same | `select_item` |
+| Menu item hover | `overlay_tint_color` at 0.05 | same | `menu_row` |
 | Menu surface | `surface_color` lifted by 0.035 lightness | `chrome_color` | `select_menu_surface` |
 | Menu border | `text_color` at 0.12 | same | `menu_surface`, on the surface shape of 4.9 |
-| Control hover | `surface_hover_color` moved 6 percent toward `text_color` | same | `select_trigger`, `secondary_button` |
-| Settings row and button tints | hover `text_color` at 0.05, pressed 0.09, well 0.08; never `surface_hover_color`, which several themes paint at the card's own value | hover 0.04, pressed 0.07, well 0.05 | `kit::Ink` |
+| Button hover | `overlay_tint_color` at 0.04, as on New session. On a colored button the tint sits over its resting fill. | same | `button_hover`, `button_hover_on_fill` |
+| Settings row tints | hover `text_color` at 0.05, pressed 0.09, well 0.08; never `surface_hover_color`, which several themes paint at the card's own value | hover 0.04, pressed 0.07, well 0.05 | `kit::Ink` |
 | Settings text inks | secondary `text_color` at 0.6, tertiary 0.42 | 0.64, 0.45 | `kit::Ink` |
 | Hairline | `text_color` at 0.04 | `text_color` at 0.09 | `kit::rule` |
 | Unfocused pane dim | Blend cell colors toward the terminal background | same | `unfocused_pane_opacity`, default 0.65 |
 | Attention border | `conflict_color` at 0.7 | same | `pane_group.rs` |
-| Icon button hover | the caller's hover color from 0 to 1 | same | `icon_button_sm`, `icon_button_md` |
-| Icon button fill | `text` at 0.04 under the pointer and while the button's menu, mode or toggle is on: over the shell (`icon_button_background`), as a wash on a card, dialog or settings page (`icon_button_wash`). Its glyph sits on whole pixels, the button's sides minus the glyph's being even. A button inside a tab, a row or a field keeps its own tint and concentric radius, since a 0.04 fill disappears on a lit row: the pane tab close, the sidebar row actions, the filter clear, the stepper, the diff layout segments, and the window controls, which follow the OS | same | `ui_primitives::icon_button_frame` |
+| Icon button | A lit button keeps its fill while its menu, mode or toggle is on. The glyph sits on whole pixels. | same | `ui_primitives::icon_button_frame` |
 
 Fixed values that deliberately do not follow the theme. They read as OS
 controls or as system semantics rather than as brand, and are **Contextual**
@@ -348,8 +347,8 @@ to the surfaces named:
 | `#fbbf24`, light `#92400e` | Workspace row and Agents section `Need you` badge | Amber request signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
 | `#83c3ff`, light `#0369a1` | Workspace row and Agents section `Done` badge | Light blue completion signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
 | `#408fff` (`STATUS_DONE_RGBA`, 0.25 0.56 1.0) and `#f27a29` (`STATUS_BLOCKED_RGBA`, 0.95 0.48 0.16) | Tab row icon badge of a Done and of a Blocked tab, and the activity view's `Done` and `Blocked` headings | Fixed status hues, identical in every theme and appearance; Error uses `danger_color` |
-| `#1a6ff6` | Title bar update pill when a release is known or staged for restart | Solid update blue with a white glyph and label, no border, identical in every theme; white text holds 4.52:1 at rest, and hover darkens the lightness by 0.05 like `solid_button` (5.3:1) instead of lightening |
-| `#3553e2` at rest, `#1b48d5` on hover | Sidebar star banner | Solid blue in both themes. White dots fade near the white label to keep the letters clear. |
+| `#1a6ff6` | Title bar update pill when a release is known or staged for restart | White glyph and label in every theme, with the shared button hover |
+| `#3553e2` | Sidebar star banner | Solid blue in both themes. White dots fade near the white label to keep the letters clear. |
 | `hsl(40 85% 55%)` | Callout warning, plan usage `Warn` level | Severity hue independent of theme |
 | `#D97757` | Claude Code logo in the usage capsule, bubble, and Settings card | Brand mark color, identical in every theme |
 
@@ -384,13 +383,13 @@ reporting no limits draws the bare track and never tints the capsule.
 | Primary sidebar workspace rows | 9 in Rounded, 8 in Classic | the fill and keyboard focus ring follow the Settings navigation corners | adjacent selections share a straight edge |
 | Primary sidebar tabs | Classic uses the 14 px design radius of **Star on GitHub** | Rounded uses capsules in Projects and Agents and 16 px corners in Activity | Hover, selection, and Glass follow the same contour |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
-| Primary sidebar New session button | 8 | continuous corner approximation | The 36 px square target centers a 28 px square hover fill in both interface styles |
-| Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears at the right edge on heading hover. When the workspace has tabs, the fold chevron appears to its left in either fold state. Their slots keep the title in place. |
+| Button hover, except window controls | 8, capped at half the shorter side | continuous corners in Classic and Rounded | New session centers a 28 px fill inside a 36 px target. The inset shrinks from 4 px to zero as the shorter side shrinks from 36 to 28 px. Smaller buttons use the full target. |
+| Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears at the right edge on heading hover. When the workspace has tabs, the fold chevron appears to its left in either fold state. Their slots keep the title in place. |
 | Primary sidebar filter | 8 | continuous corner approximation | 36 px target, 28 px fill, 16 px glyph |
 | Primary sidebar usage capsule | 8 | continuous corner approximation | 36 px target, 28 px fill, wider when it shows a percentage |
 | Usage ring | full | stroked circle, round caps | 14 px diameter, 2 px stroke, track in `text_color` at 0.13 |
-| Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
-| Sidebar row glyphs revealed on hover (tab close) | 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
+| Primary sidebar inline hover actions | 8 | continuous corner approximation | no border |
+| Sidebar row glyphs revealed on hover (tab close) | 8 | a 20 px target around the 11 px glyph, with the shared button hover, 6 px from the row's top, bottom and trailing edge; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
 | Tab icon cards, shared row skin, secondary button, title bar update pill, sidebar update banner | 14 | squircle | tab icon card, 1 px `divider_color` |
 | Tooltip | 4 | round | 1 px `tooltip_border_color` |
 | Theme tile | 16 | squircle in both interface styles | 1 px `divider_color` of the active theme; when selected, a 3 px `accent_color` ring of the active theme around it, 2 px off, concentric at 21 |
@@ -399,7 +398,7 @@ reporting no limits draws the bare track and never tints the capsule.
 | Drop overlay, drop placeholder | 8 | round | drop overlay 2 px blue |
 | Sidebar update banner `Retry` | 24 tall, concentric with the host: 7 in the sidebar banner | squircle | none |
 | Toolbar pill, sidebar branch chip, branch prompt field | 6 | round | none |
-| Icon button (`icon_button_frame`, `icon_button_radius`): the sidebar header, the title bar toggles and menu, the pane header actions and new tab, the dock header and toolbars, the editor, find, files and image toolbars, terminal find, settings `kit::icon_button`, `dismiss_button`, dialog and modal close buttons; branch prompt primary button | 5, through the interface style's corner scale | round | none |
+| Icon button frame at rest | 5, through the interface style’s corner scale | round | `icon_button_frame`, `icon_button_radius` |
 | Scrollbar thumb, header chip, filter clear | 3 | round | none |
 
 Squircle means `squircle_fill` and `squircle_border` from
@@ -538,7 +537,7 @@ changes nothing. It sits in the sidebar capsule at 14 px.
 
 | Motion | Duration | Easing | Notes |
 | --- | --- | --- | --- |
-| Hover on any control | 120 ms, scaled by the distance left to travel | ease-out quint | `animated_hover`, retargets mid-flight, pauses during a drag; the settings button skins (`raised_skin`, `soft_skin`, `ghost_skin`) blend their squircle fill through `animated_squircle_skin`. Press feedback stays instant. Menu and select rows keep an instant highlight |
+| Button hover | 120 ms, scaled by the distance left to travel | ease-out quint | `animated_hover_element` fades the fill in and out, retargets mid-flight and suppresses hover while dragging. Press feedback and menu highlights stay instant. |
 | Toggle switch | 180 ms, scaled by the distance left to travel | ease-out quint | `animated_toggle`: the knob slides and the track crossfades between off and `switch_blue`; retargets mid-flight, and a switch seen for the first time rests |
 | Settings switch | Thumb: critically damped spring, stiffness 686; track: 180 ms | spring; ease-out quint | `kit::switch`: the thumb's position, size and glass share one spring that keeps its speed when retargeted; Reduce motion applies every state at once |
 | Pane header buttons | 120 ms | ease-out quint | Tint of the action buttons and the close glyph; the close slot itself toggles with the header hover |
@@ -773,7 +772,7 @@ shows the window menu where the platform has one. Left rail: the app icon,
 which fades out and gives up its 24 px as the sidebar collapses, then the menu
 trigger, lit while its menu is open, holding three square 12 by 2 px bars,
 4 px apart, always in `text_muted_color`. The trigger is a header button
-like the sidebar's (26 by 24 px, radius 5, the icon button fill of 4.3), so
+like the sidebar's (26 by 24 px, with the shared button hover), so
 both ends of the title row share one button shape. No button hides or shows
 the sidebar: `toggle_workspaces_sidebar`, the command palette and a drag from
 the window's left edge do. Once the sidebar is hidden the trigger stands 16 px
@@ -805,8 +804,8 @@ icons, and it reaches 6 px below the header. It is filled like a terminal pane c
 corner, a top-right corner that follows the window's own (9 px inside the
 window border, square when the window is maximized or tiled), and no
 padding. Its Windows caption buttons are 46 by 43 and fill the card up to
-that border, square-edged, so a hover fill reaches the card's edges; the
-close button takes the card's top-right corner. The header under that row reserves
+that border. Minimize and Maximize use the sidebar tab hover tint. Close turns
+red with a white glyph and follows the card's top-right corner. The header under that row reserves
 room for the toggle and the card together. The card is not drawn when it would hold
 nothing, as on macOS with no workspace shown. On Windows, when the caption glyphs are visible, a
 centered 1 px by 16 px `divider_color` divider follows it after an 8 px gap; with no
@@ -897,7 +896,7 @@ button is 26 by 24 px at radius 5, the buttons touch, and each centers its
 13.33 px glyph (`SIDEBAR_HEADER_ICON_SIZE`, 20 device px at 150%). At rest a glyph is
 `text_muted_color` at 0.66 (`SIDEBAR_HEADER_ICON_OPACITY`), except the plus, at full
 `text_muted_color`; under the pointer or while lit it is `text_color`. The fill under
-the pointer, and while the button's menu or mode is on, is `text_color` at 0.04
+the pointer and while the button's menu or mode is on uses `overlay_tint_color` at 0.04
 (`icon_button_background`). The space picker is one of them, holding
 the Lucide `gallery-vertical-end` glyph; the active space's mark stays in the menu. The space's name
 moves to its tooltip (`<name> · Switch space`) and its spoken label. It is lit while
@@ -1807,7 +1806,7 @@ sentence on a second line at 0.7 of that ink (`While a pane has focus.`), then
 `kit::rule` from edge to edge; sections are 24 px apart and they never fold.
 A row is the action at 12 px Medium in `text_color`, truncated with its full text in
 a tooltip and never narrower than 96 px, and its control 16 px after it: a
-24 px recorder button filled with `text_color` at 0.06 and 0.12 on hover, the
+24 px recorder button filled with `text_color` at 0.06, the
 fill of `soft_skin` so it reads on any card surface,
 showing the chord as one run of 12 px Medium text, alternate chords separated
 by a regular `or` in `text_muted_color`, or a muted `None` when unassigned. A key
@@ -1892,7 +1891,7 @@ blue, green, and magenta plates at 36 px, each in a 3 px ring of the card
 surface and overlapping by 12 px, then `Keep your contexts apart` at 14
 Semibold, one 12 px muted sentence capped at 380 px and centered, and preset
 chips (`Work` blue, `Personal` green, `Client` magenta, then `Custom` with the
-add glyph). A chip is a squircle 14 of `text_color` at 0.06, 0.1 on hover, holding a
+add glyph). A chip is a squircle 14 of `text_color` at 0.06, holding a
 14 px mark and a 12 Medium label, its mark side 2 px tighter than its text side.
 A preset creates that space with its color and opens it; `Custom` creates the
 next `Space {n}` and focuses its name. Once a space exists, the heading carries
@@ -1950,7 +1949,7 @@ sets that tool's account, and carries `Turn off {KEY} here`, which adds the key
 with an empty value. The last card holds `Delete
 space` over the fate of its workspaces and a `Delete` ghost in `deleted_color`;
 the confirmation asks `Delete {name}?` beside `Cancel` and the red `Delete
-space`. Buttons inside a card are squircle 14 of `text_color` at 0.06, 0.1 on hover,
+space`. Buttons inside a card are squircle 14 of `text_color` at 0.06,
 because `surface_hover_color` vanishes on the dark card. Errors read in `deleted_color` and
 warnings in `text_color` after an amber glyph, because the fixed red and
 `modified_color` fall under 4.5:1 as text on the light card.
@@ -2248,8 +2247,8 @@ Toasts appear one at a time at the bottom right. The 12.5 px message wraps
 beside the actions. In Rounded, the fill and Glass edge follow the same
 capsule as a selected sidebar tab, even when the message spans several lines.
 The toast grows on both sides to keep the first and last lines clear of the
-curved ends. Rounded action labels use 12 px Medium on `text_color` at 0.08,
-rising to 0.12 on hover.
+curved ends. Rounded action labels use 12 px Medium on `text_color` at 0.08
+with the shared button hover.
 A success toast carries no icon; error messages are detected
 and get the 15 px error icon. The release toast is an ordinary toast: the line
 `Updated to Paneflow x.y.z` and a `View release notes` action that opens
@@ -2498,7 +2497,7 @@ Before a UI change is ready for review, confirm on a real build:
    of the themes and which platforms you actually ran.
 
 Shared primitives to reach for first, in `src-app/src/ui_primitives.rs`:
-`AnimatedHoverExt`, `squircle_skin`, `icon_button_sm`, `icon_button_md`,
+`AnimatedHoverExt`, `squircle_skin`, `icon_button_frame`, `button_hover`,
 `toolbar_pill`, `filter_pill`, `filter_field`, `highlight_matches`,
 `section_eyebrow`, `panel_empty_state`, `text_tooltip`, `delayed_tooltip`.
 In `src-app/src/settings/search.rs`: `SettingCopy`, `SearchCard`, `Block`. In `src-app/src/settings/kit.rs`, for every Settings page:

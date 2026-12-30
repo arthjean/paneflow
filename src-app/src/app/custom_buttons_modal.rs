@@ -409,10 +409,7 @@ impl PaneFlowApp {
                     .w(px(22.))
                     .h(px(22.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(22.)))
-                    .animated_hover(move |style, delta| {
-                        let wash = crate::ui_primitives::icon_button_wash(ui.text_color);
-                        style.bg(lerp_color(wash.opacity(0.0), wash, delta));
-                    })
+                    .child(crate::ui_primitives::button_hover())
                     .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.close_custom_buttons_modal(cx);
                         cx.stop_propagation();
@@ -590,10 +587,7 @@ impl PaneFlowApp {
                     .w(px(24.))
                     .h(px(24.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
-                    .animated_hover(move |style, delta| {
-                        let wash = crate::ui_primitives::icon_button_wash(ui.text_color);
-                        style.bg(lerp_color(wash.opacity(0.0), wash, delta));
-                    })
+                    .child(crate::ui_primitives::button_hover())
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.begin_edit_button(&edit_id, window, cx);
                         cx.stop_propagation();
@@ -615,10 +609,7 @@ impl PaneFlowApp {
                     .w(px(24.))
                     .h(px(24.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
-                    .animated_hover(move |style, delta| {
-                        let wash = crate::ui_primitives::icon_button_wash(ui.text_color);
-                        style.bg(lerp_color(wash.opacity(0.0), wash, delta));
-                    })
+                    .child(crate::ui_primitives::button_hover())
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.delete_button(&del_id, cx);
                         this.custom_buttons_modal_focus.focus(window, cx);
@@ -723,13 +714,7 @@ impl PaneFlowApp {
             .px(px(8.))
             .py(px(8.))
             .rounded(px(6.))
-            .animated_hover(move |style, delta| {
-                style.bg(lerp_color(
-                    ui.surface_hover_color.opacity(0.0),
-                    ui.surface_hover_color,
-                    delta,
-                ));
-            })
+            .child(crate::ui_primitives::button_hover())
             .flex()
             .flex_row()
             .items_center()
@@ -830,6 +815,10 @@ impl PaneFlowApp {
             let is_selected = path == icon;
             let path_owned = path.to_string();
             let tile = icon_tile(path, is_selected)
+                .when(is_selected, |tile| tile.bg(gpui::rgb(0x323232)))
+                .when(!is_selected, |tile| {
+                    tile.child(crate::ui_primitives::button_hover())
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -859,18 +848,6 @@ impl PaneFlowApp {
                             ui.text_muted_color
                         }),
                 );
-            let tile = if is_selected {
-                tile.bg(gpui::rgb(0x323232)).into_any_element()
-            } else {
-                tile.animated_hover(move |style, delta| {
-                    style.bg(lerp_color(
-                        ui.surface_hover_color.opacity(0.0),
-                        ui.surface_hover_color,
-                        delta,
-                    ));
-                })
-                .into_any_element()
-            };
             icon_grid = icon_grid.child(tile);
         }
 
@@ -894,14 +871,14 @@ impl PaneFlowApp {
                 this.save_form(window, cx);
                 cx.stop_propagation();
             }))
+            .when(is_valid, |button| {
+                button.child(crate::ui_primitives::button_hover_on_fill())
+            })
             .child(save_label);
         let save_button = if is_valid {
             save_button
                 .bg(ui.text_color)
                 .text_color(ui.background)
-                .animated_hover(|style, delta| {
-                    style.opacity(1.0 - 0.15 * delta);
-                })
                 .into_any_element()
         } else {
             save_button
@@ -937,18 +914,13 @@ impl PaneFlowApp {
                             .rounded(px(6.))
                             .text_size(px(12.))
                             .text_color(ui.text_muted_color)
+                            .child(crate::ui_primitives::button_hover())
                             .animated_hover(move |style, delta| {
-                                style
-                                    .bg(lerp_color(
-                                        ui.surface_hover_color.opacity(0.0),
-                                        ui.surface_hover_color,
-                                        delta,
-                                    ))
-                                    .text_color(lerp_color(
-                                        ui.text_muted_color,
-                                        ui.text_color,
-                                        delta,
-                                    ));
+                                style.text_color(lerp_color(
+                                    ui.text_muted_color,
+                                    ui.text_color,
+                                    delta,
+                                ));
                             })
                             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.cancel_form(window, cx);

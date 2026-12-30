@@ -550,6 +550,7 @@ pub(crate) const ICON_BUTTON_RADIUS: Pixels = px(5.);
 
 pub(crate) const FOOTER_CONTROL_RADIUS: Pixels = px(8.);
 pub(crate) const FOOTER_CONTROL_INSET: f32 = 4.;
+pub(crate) const ICON_BUTTON_FILL_OPACITY: f32 = 0.04;
 
 pub(crate) fn footer_control_fill(active: bool, hover: f32) -> AnyElement {
     let fill = if active {
@@ -557,28 +558,69 @@ pub(crate) fn footer_control_fill(active: bool, hover: f32) -> AnyElement {
     } else {
         crate::app::constants::icon_button_background().opacity(hover)
     };
-    div()
-        .absolute()
-        .inset(px(FOOTER_CONTROL_INSET))
-        .child(interface_style::with_rounded_shape(|| {
-            squircle::squircle_fill(FOOTER_CONTROL_RADIUS, fill)
-        }))
-        .into_any_element()
+    button_fill(fill)
 }
-pub(crate) const ICON_BUTTON_FILL_OPACITY: f32 = 0.04;
+
+pub(crate) fn button_hover_fill(progress: f32) -> AnyElement {
+    footer_control_fill(false, progress)
+}
+
+fn button_fill(fill: Hsla) -> AnyElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if fill.a <= f32::EPSILON {
+                return;
+            }
+            let side = bounds.size.width.min(bounds.size.height);
+            let fill_side =
+                crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_HEIGHT - 2. * FOOTER_CONTROL_INSET;
+            let inset = ((side - px(fill_side)) / 2.).clamp(px(0.), px(FOOTER_CONTROL_INSET));
+            let radius = FOOTER_CONTROL_RADIUS.min(side / 2. - inset);
+            squircle::paint_continuous_fill(
+                bounds.inset(inset),
+                gpui::Corners::all(radius),
+                fill.into(),
+                window,
+            );
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+pub(crate) fn button_hover() -> AnimatedHover {
+    animated_button_fill(crate::app::constants::icon_button_background())
+}
+
+pub(crate) fn button_hover_on_fill() -> AnimatedHover {
+    animated_button_fill(
+        crate::theme::active_palette()
+            .overlay_tint_color
+            .opacity(ICON_BUTTON_FILL_OPACITY),
+    )
+}
+
+fn animated_button_fill(color: Hsla) -> AnimatedHover {
+    div()
+        .id("button-hover")
+        .absolute()
+        .inset_0()
+        .animated_hover_element(move |layer, hover| {
+            if hover > 0. {
+                layer.extend([button_fill(color.opacity(hover))]);
+            }
+        })
+}
 
 pub(crate) fn icon_button_radius(short_side: Pixels) -> Pixels {
     interface_style::corner(ICON_BUTTON_RADIUS, short_side)
 }
 
-pub(crate) fn icon_button_wash(ink: Hsla) -> Hsla {
-    with_alpha(ink, ICON_BUTTON_FILL_OPACITY)
-}
-
 pub(crate) fn icon_button_frame(
     element: Stateful<Div>,
     size: gpui::Size<Pixels>,
-    fill: Hsla,
     lit: bool,
 ) -> Stateful<Div> {
     element
@@ -589,8 +631,10 @@ pub(crate) fn icon_button_frame(
         .items_center()
         .justify_center()
         .rounded(icon_button_radius(size.width.min(size.height)))
-        .when(lit, |button| button.bg(fill))
-        .hover(move |style| style.bg(fill))
+        .when(lit, |button| {
+            button.bg(crate::app::constants::icon_button_background())
+        })
+        .child(button_hover())
 }
 
 pub(crate) fn squircle_skin(
@@ -668,7 +712,6 @@ pub(crate) fn dismiss_button(
     icon_button_frame(
         div().id(id).group(group.clone()),
         gpui::size(DISMISS_BUTTON_SIZE, DISMISS_BUTTON_SIZE),
-        icon_button_wash(hovered_ink),
         false,
     )
     .accessible_control(gpui::accesskit::Role::Button, label)
@@ -949,14 +992,7 @@ pub(crate) fn filter_pill(
                 .accessible_control(gpui::accesskit::Role::Button, clear_label)
                 .animated_hover_element(move |button, delta| {
                     let icon_color = lerp_color(ui.text_muted_color, ui.text_color, delta);
-                    button
-                        .style()
-                        .bg(lerp_color(
-                            with_alpha(ui.overlay_tint_color, 0.0),
-                            with_alpha(ui.overlay_tint_color, 0.10),
-                            delta,
-                        ))
-                        .text_color(icon_color);
+                    button.extend([button_hover_fill(delta)]);
                     button.extend([svg()
                         .size(px(10.))
                         .flex_none()
@@ -1140,6 +1176,7 @@ pub(crate) fn filter_field(
                     .accessible_control(gpui::accesskit::Role::Button, clear_label)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(on_clear)
+                    .child(button_hover())
                     .child(
                         svg()
                             .size(px(12.))
@@ -1648,12 +1685,6 @@ mod tests {
                     gpui::black(),
                 ))
                 .child(squircle::squircle_border(px(24.), px(1.), gpui::black()))
-                .child(squircle::squircle_fill_blend(
-                    px(14.),
-                    gpui::white(),
-                    gpui::black(),
-                    Rc::new(Cell::new(0.5)),
-                ))
         }
     }
 

@@ -299,41 +299,6 @@ pub(crate) fn squircle_background_fill(radius: Pixels, background: Background) -
         .into_any_element()
 }
 
-pub(crate) fn squircle_fill_blend(
-    radius: Pixels,
-    from: Hsla,
-    to: Hsla,
-    progress: std::rc::Rc<std::cell::Cell<f32>>,
-) -> AnyElement {
-    let circular = circular();
-    let shape = shape();
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let color = crate::ui_primitives::lerp_color(from, to, progress.get());
-                    if color.a <= f32::EPSILON {
-                        return;
-                    }
-                    if circular {
-                        window.paint_quad(
-                            gpui::fill(bounds, color).corner_radii(scoped(shape, || {
-                                corners(bounds, Corners::all(radius))
-                            })),
-                        );
-                    } else if let Some(path) = squircle_path(bounds, radius) {
-                        window.paint_path(path, color);
-                    }
-                },
-            )
-            .size_full(),
-        )
-        .into_any_element()
-}
-
 const OPAQUE_BORDER_ALPHA: f32 = 1. - 1. / 512.;
 
 pub(crate) fn fill_depth_under_border(width: Pixels, border: Hsla) -> Pixels {

@@ -39,7 +39,6 @@ const METER_STACK_GAP: f32 = 4.;
 const METER_NOTE_GAP: f32 = 2.;
 const DIVIDER_MARGIN: f32 = 4.;
 const CHEVRON_SIZE: f32 = 12.;
-const OPEN_SETTINGS_GROUP: &str = "usage-open-settings-row";
 const FOCUS_RING_ALPHA: f32 = 0.35;
 const FOCUS_RING_WIDTH: f32 = 1.5;
 const OPEN_SETTINGS_LABEL: &str = "Open usage settings";
@@ -177,7 +176,6 @@ impl PaneFlowApp {
         let inner_radius = nested_row_radius();
         let open_settings = div()
             .id("usage-open-settings")
-            .group(OPEN_SETTINGS_GROUP)
             .relative()
             .flex_none()
             .h(crate::ui_primitives::action_menu::ROW_HEIGHT)
@@ -187,15 +185,7 @@ impl PaneFlowApp {
             .items_center()
             .gap(px(8.))
             .cursor_default()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(inner_radius)
-                    .bg(ink.hover)
-                    .invisible()
-                    .group_hover(OPEN_SETTINGS_GROUP, |style| style.visible()),
-            )
+            .child(crate::ui_primitives::button_hover())
             .role(Role::Button)
             .aria_label(OPEN_SETTINGS_LABEL)
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {

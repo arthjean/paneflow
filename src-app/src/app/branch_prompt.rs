@@ -53,6 +53,9 @@ fn branch_prompt_confirm_button(running: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id("branch-prompt-confirm")
         .accessible_control(Role::Button, label)
+        .when(!running, |button| {
+            button.child(crate::ui_primitives::button_hover_on_fill())
+        })
         .child(label)
 }
 

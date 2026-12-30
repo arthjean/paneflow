@@ -236,8 +236,9 @@ pub(super) fn render_diff_branch_chip(
         "diff-branch-chip-group",
         ROW_RADIUS,
         menu_open.then_some(rail_hover),
-        Some(rail_hover),
+        None,
     )
+    .child(crate::ui_primitives::button_hover())
     .accessible_control(gpui::accesskit::Role::ComboBox, format!("Branch {branch}"))
     .aria_expanded(menu_open)
     .on_press(cx.listener(move |this, _, window, cx| {

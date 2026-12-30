@@ -718,7 +718,7 @@ fn button(
         .cursor_default()
         .px_1()
         .rounded_sm()
-        .hover(|style| style.bg(crate::app::constants::sidebar_tab_hover_background()))
+        .child(crate::ui_primitives::button_hover())
         .on_activate(cx.listener(move |app, _: &ClickEvent, _, cx| {
             action(app);
             cx.notify()

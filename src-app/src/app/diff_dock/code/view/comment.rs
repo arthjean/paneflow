@@ -58,7 +58,6 @@ pub(crate) struct CommentPalette {
     on_primary: Hsla,
     placeholder: Hsla,
     hint: Hsla,
-    ghost_hover: Hsla,
     add_button: Hsla,
     add_glyph: Hsla,
 }
@@ -83,7 +82,6 @@ pub(crate) fn comment_palette() -> CommentPalette {
             on_primary: gpui::white(),
             placeholder: muted,
             hint: muted.opacity(HINT_ALPHA),
-            ghost_hover: gpui::black().opacity(0.05),
             add_button: hex(0x009eff),
             add_glyph: gpui::white(),
         }
@@ -101,7 +99,6 @@ pub(crate) fn comment_palette() -> CommentPalette {
             on_primary: gpui::white(),
             placeholder: muted,
             hint: muted.opacity(HINT_ALPHA),
-            ghost_hover: gpui::white().opacity(0.08),
             add_button: hex(0x009eff),
             add_glyph: hex(0x171717),
         }
@@ -682,6 +679,7 @@ impl CodeView {
                 .justify_center()
                 .rounded(px(COMMENT_BUTTON_RADIUS))
                 .bg(palette.add_button)
+                .child(crate::ui_primitives::button_hover_on_fill())
                 .cursor(CursorStyle::Arrow)
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(COMMENT_BUTTON_TOOLTIP)
@@ -748,7 +746,7 @@ impl CodeView {
                     .bg(palette.primary)
                     .text_color(palette.on_primary)
                     .cursor(CursorStyle::Arrow)
-                    .hover(|style| style.opacity(0.9))
+                    .child(crate::ui_primitives::button_hover_on_fill())
                     .on_activate(cx.listener(|view, _: &ClickEvent, window, cx| {
                         view.request_send_comment(window, cx);
                     }))
@@ -769,7 +767,8 @@ impl CodeView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.placeholder)
             .cursor(CursorStyle::Arrow)
-            .hover(|style| style.bg(palette.ghost_hover).text_color(ui.text_color))
+            .child(crate::ui_primitives::button_hover())
+            .hover(|style| style.text_color(ui.text_color))
             .on_activate(cx.listener(|view, _: &ClickEvent, window, cx| {
                 view.cancel_comment(window, cx);
             }))

@@ -1249,11 +1249,13 @@ fn palette_option(
             .overflow_x_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_color(muted_color)
-            .child(SharedString::from(shortcut.clone()));
+            .text_color(muted_color);
+        let shortcut = SharedString::from(shortcut.clone());
         element = if let Some((cx, name)) = edit {
             element.child(
                 keys.id(("palette-shortcut", idx))
+                    .child(crate::ui_primitives::button_hover())
+                    .child(shortcut)
                     .role(Role::Button)
                     .aria_label(format!("Edit shortcut for {}", row.label))
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1270,7 +1272,7 @@ fn palette_option(
                     })),
             )
         } else {
-            element.child(keys)
+            element.child(keys.child(shortcut))
         };
     }
 

@@ -148,6 +148,7 @@ impl PaneFlowApp {
             .text_size(BODY_EMPHASIS)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(white)
+            .child(crate::ui_primitives::button_hover_on_fill())
             .child(label);
         let banner = div()
             .id("sidebar-star-field")
@@ -160,11 +161,7 @@ impl PaneFlowApp {
             .flex()
             .items_center()
             .animated_hover_element(move |row, hover| {
-                let fill = crate::ui_primitives::lerp_color(
-                    gpui::rgb(0x3553e2).into(),
-                    gpui::rgb(0x1b48d5).into(),
-                    hover,
-                );
+                let fill = gpui::rgb(0x3553e2);
                 row.extend([
                     with_rounded_shape(|| squircle_background_fill(ROW_RADIUS, fill.into())),
                     stars,

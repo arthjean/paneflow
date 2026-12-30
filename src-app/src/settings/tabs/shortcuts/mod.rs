@@ -52,7 +52,6 @@ const EMPTY_ICON: &str = "icons/settings/keyboard.svg";
 const KEY_TOGGLE_SIZE: Pixels = px(24.);
 const KEY_TOGGLE_GLYPH: Pixels = px(14.);
 const KEY_TOGGLE_ARMED_ALPHA: f32 = 0.15;
-const KEY_TOGGLE_HOVER_ALPHA: f32 = 0.08;
 const KEY_TOGGLE_ICON: &str = "icons/settings/keyboard-keys.svg";
 
 const LISTENING_NOTE: &str = if cfg!(target_os = "macos") {
@@ -603,11 +602,6 @@ impl PaneFlowApp {
         } else {
             with_alpha(ui.overlay_tint_color, 0.)
         };
-        let toggle_hover = if armed {
-            toggle_rest
-        } else {
-            with_alpha(ui.overlay_tint_color, KEY_TOGGLE_HOVER_ALPHA)
-        };
         let style = search_field_style();
         let (toggle_inset, toggle_radius) = key_toggle_frame(style);
         let key_toggle = div()
@@ -619,7 +613,7 @@ impl PaneFlowApp {
             .justify_center()
             .rounded(toggle_radius)
             .bg(toggle_rest)
-            .hover(move |style| style.bg(toggle_hover))
+            .child(crate::ui_primitives::button_hover())
             .cursor_default()
             .accessible_control(
                 gpui::accesskit::Role::Button,
@@ -948,16 +942,11 @@ fn recorder(
     ui: crate::theme::ColorPalette,
     ink: Ink,
 ) -> Stateful<Div> {
-    let (resting, hovered, edge) = match face {
-        RecorderFace::Keys { .. } => (ink.well, Some(ink.well_hover), None),
-        RecorderFace::Listening => (
-            with_alpha(ink.accent, LISTENING_TINT),
-            None,
-            Some(ink.accent),
-        ),
+    let (resting, edge) = match face {
+        RecorderFace::Keys { .. } => (ink.well, None),
+        RecorderFace::Listening => (with_alpha(ink.accent, LISTENING_TINT), Some(ink.accent)),
         RecorderFace::Held(_) => (
             with_alpha(ui.conflict_color, HELD_TINT),
-            None,
             Some(with_alpha(ui.conflict_color, HELD_EDGE)),
         ),
     };
@@ -978,9 +967,9 @@ fn recorder(
         .border_color(edge.unwrap_or(gpui::transparent_black()))
         .bg(resting)
         .cursor_default()
-        .when_some(hovered, |button, hovered| {
+        .when(matches!(face, RecorderFace::Keys { .. }), |button| {
             button
-                .hover(move |style| style.bg(hovered))
+                .child(crate::ui_primitives::button_hover())
                 .active(move |style| style.bg(ink.well_pressed))
         })
         .text_size(CONTROL_TEXT)

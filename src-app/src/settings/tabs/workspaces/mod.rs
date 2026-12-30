@@ -618,7 +618,7 @@ fn template_chip(preset: TemplatePreset, mark: AnyElement, ink: Ink) -> gpui::St
         .rounded(px(CHIP_RADIUS))
         .bg(ink.well)
         .cursor(CursorStyle::Arrow)
-        .hover(move |style| style.bg(ink.well_hover))
+        .child(crate::ui_primitives::button_hover())
         .active(move |style| style.bg(ink.well_pressed))
         .accessible_control(
             gpui::accesskit::Role::Button,

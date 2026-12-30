@@ -1011,6 +1011,9 @@ impl PaneFlowApp {
             .aria_label(format!("{action} for space {}", space.name))
             .opaque_keyboard_stop(px(IDENTITY_MARK / 2.))
             .delayed_tooltip(text_tooltip(action))
+            .when(!busy, |button| {
+                button.child(crate::ui_primitives::button_hover())
+            })
             .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.choose_space_avatar(&id, cx);
             }))
@@ -1188,7 +1191,7 @@ impl PaneFlowApp {
                         target.border_1().border_color(ink.secondary)
                     })
                     .when(!selected, |target| {
-                        target.hover(move |style| style.bg(ink.hover))
+                        target.child(crate::ui_primitives::button_hover())
                     })
                     .role(gpui::accesskit::Role::RadioButton)
                     .aria_label(label)
@@ -1716,7 +1719,7 @@ fn preset_chip(
         .rounded(px(PRESET_RADIUS))
         .bg(ink.well)
         .cursor(CursorStyle::Arrow)
-        .hover(move |style| style.bg(ink.well_hover))
+        .child(crate::ui_primitives::button_hover())
         .active(move |style| style.bg(ink.well_pressed))
         .accessible_control(
             gpui::accesskit::Role::Button,

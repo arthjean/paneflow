@@ -628,7 +628,6 @@ impl CodeView {
         let find = self.find.as_ref()?;
         let editable = self.state.document().is_some_and(|doc| !doc.is_read_only());
         let hover = crate::app::constants::sidebar_tab_hover_background();
-        let button_hover = crate::app::constants::icon_button_background();
         let has_matches = !find.matches.is_empty() || find.go_to.is_some();
         let icon_button =
             move |id: &'static str, label: &'static str, icon: &'static str, color: Hsla| {
@@ -637,7 +636,6 @@ impl CodeView {
                         .id(id)
                         .accessible_control(gpui::accesskit::Role::Button, label),
                     gpui::size(px(FIND_CONTROL), px(FIND_CONTROL)),
-                    button_hover,
                     false,
                 )
                 .child(
@@ -671,7 +669,7 @@ impl CodeView {
                     ui.text_muted_color.opacity(0.6)
                 })
                 .when(on, |toggle| toggle.bg(hover))
-                .hover(|style| style.bg(hover))
+                .child(crate::ui_primitives::button_hover())
                 .child(glyph)
         };
         let nav = if has_matches {
@@ -793,7 +791,9 @@ impl CodeView {
                 } else {
                     ui.text_muted_color.opacity(0.5)
                 })
-                .when(enabled, |button| button.hover(|style| style.bg(hover)))
+                .when(enabled, |button| {
+                    button.child(crate::ui_primitives::button_hover())
+                })
                 .child(label)
         };
         let can_replace = !find.matches.is_empty();

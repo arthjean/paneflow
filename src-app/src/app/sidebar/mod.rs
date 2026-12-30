@@ -692,11 +692,8 @@ impl PaneFlowApp {
                     .px(px(6.))
                     .py(px(3.))
                     .text_color(ui.text_muted_color)
-                    .hover(|style| {
-                        style
-                            .bg(crate::app::constants::sidebar_tab_hover_background())
-                            .text_color(ui.text_color)
-                    })
+                    .child(crate::ui_primitives::button_hover())
+                    .hover(|style| style.text_color(ui.text_color))
                     .cursor_default()
             };
             let host = id.clone();
@@ -905,7 +902,6 @@ impl PaneFlowApp {
                 .text_color(ui.danger_color)
                 .child(label),
         );
-        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         banner = banner.child(
             squircle_skin(
                 div()
@@ -919,8 +915,9 @@ impl PaneFlowApp {
                 "worker-retry-group",
                 px(6.),
                 None,
-                Some(hover_bg),
+                None,
             )
+            .child(crate::ui_primitives::button_hover())
             .cursor_default()
             .on_activate(cx.listener(|_this, _: &ClickEvent, _window, cx| {
                 crate::worker_bootstrap::retry();

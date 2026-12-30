@@ -134,7 +134,6 @@ fn find_button(
     icon_button_frame(
         div().id(id).role(gpui::Role::Button).aria_label(label),
         gpui::size(BUTTON_SIZE, BUTTON_SIZE),
-        crate::app::constants::icon_button_background(),
         false,
     )
     .cursor(CursorStyle::Arrow)

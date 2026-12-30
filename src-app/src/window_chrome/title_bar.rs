@@ -107,21 +107,14 @@ impl TitleBar {
             ),
         };
 
-        let hovered = match &pill {
-            UpdatePill::Available(_) | UpdatePill::ReadyToRestart => Some(gpui::Hsla {
-                l: (fill.l - 0.05).max(0.0),
-                ..fill
-            }),
-            UpdatePill::CheckFailed | UpdatePill::InstallFailed => {
-                Some(ui.deleted_color.opacity(0.2))
-            }
-            UpdatePill::SystemManaged(_) => Some(ui.surface_color),
-            UpdatePill::Checking
-            | UpdatePill::UpToDate
-            | UpdatePill::Downloading
-            | UpdatePill::Installing
-            | UpdatePill::Restarting => None,
-        };
+        let interactive = matches!(
+            &pill,
+            UpdatePill::Available(_)
+                | UpdatePill::ReadyToRestart
+                | UpdatePill::CheckFailed
+                | UpdatePill::InstallFailed
+                | UpdatePill::SystemManaged(_)
+        );
         let shell = div()
             .id("update-pill")
             .ml_auto()
@@ -139,8 +132,10 @@ impl TitleBar {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         #[cfg(test)]
         let shell = shell.debug_selector(|| "update-pill".into());
-        let mut element =
-            squircle_skin(shell, "update-pill-group", ROW_RADIUS, Some(fill), hovered);
+        let mut element = squircle_skin(shell, "update-pill-group", ROW_RADIUS, Some(fill), None)
+            .when(interactive, |button| {
+                button.child(crate::ui_primitives::button_hover_on_fill())
+            });
 
         let glyph = match &pill {
             UpdatePill::Checking
@@ -333,6 +328,7 @@ impl TitleBar {
             .flex_none()
             .size(TITLE_BAR_CONTROL_SIZE)
             .debug_selector(|| "title-bar-app-icon".into())
+            .child(crate::ui_primitives::button_hover())
             .accessible_control(gpui::accesskit::Role::Button, ABOUT_LABEL)
             .on_pointer_press(|_, window, cx| {
                 window.dispatch_action(Box::new(crate::About), cx);
@@ -730,7 +726,6 @@ fn title_bar_menu_trigger(
             .debug_selector(move || id.to_string())
             .relative(),
         header_button_size(),
-        crate::app::constants::icon_button_background(),
         open,
     )
     .role(gpui::accesskit::Role::Button)
@@ -793,7 +788,6 @@ fn title_bar_toggle(
     crate::ui_primitives::icon_button_frame(
         div().id(id).debug_selector(move || id.to_string()),
         frame,
-        crate::app::constants::icon_button_background(),
         lit,
     )
     .accessible_control(gpui::accesskit::Role::Button, label)

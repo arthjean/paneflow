@@ -10,7 +10,7 @@ use super::view::CodeView;
 use crate::app::menu_icons as icon;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
-use crate::ui_primitives::{AnimatedHoverExt, TooltipDelayExt, text_tooltip};
+use crate::ui_primitives::{TooltipDelayExt, text_tooltip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorDisplay {
@@ -208,14 +208,8 @@ impl Render for EditorControls {
             .items_center()
             .justify_center()
             .rounded(crate::ui_primitives::icon_button_radius(px(28.)))
-            .animated_hover_bg(
-                if open {
-                    hover
-                } else {
-                    gpui::transparent_black()
-                },
-                hover,
-            )
+            .when(open, |button| button.bg(hover))
+            .child(crate::ui_primitives::button_hover())
             .delayed_tooltip(text_tooltip("Editor Controls"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_activate(cx.listener(move |this, _, window, cx| {

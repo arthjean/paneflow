@@ -29,7 +29,6 @@ fn tool_button(
     let button = crate::ui_primitives::icon_button_frame(
         div().id(id),
         gpui::size(px(TOOL_SIZE), px(TOOL_SIZE)),
-        crate::app::constants::icon_button_background(),
         false,
     )
     .accessible_control(gpui::accesskit::Role::Button, label)
@@ -155,7 +154,7 @@ impl FilesSidebar {
             .border_1()
             .border_color(ui.divider_color)
             .cursor(CursorStyle::Arrow)
-            .hover(|style| style.bg(ui.surface_hover_color))
+            .child(crate::ui_primitives::button_hover())
             .text_size(crate::ui_primitives::BODY)
             .text_color(ui.text_color)
             .accessible_control(gpui::accesskit::Role::Button, "Retry")

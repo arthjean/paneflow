@@ -138,6 +138,7 @@ pub(crate) fn private_text(
             gpui::accesskit::Role::Button,
             if shown { HIDE_LABEL } else { SHOW_LABEL },
         )
+        .child(crate::ui_primitives::button_hover())
         .child(content)
 }
 

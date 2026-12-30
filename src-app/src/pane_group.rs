@@ -635,7 +635,6 @@ pub(crate) fn tab_close_button(
     pill: bool,
     title: &str,
 ) -> gpui::Stateful<gpui::Div> {
-    let ui = pane_colors();
     div()
         .id(id)
         .role(gpui::accesskit::Role::Button)
@@ -652,7 +651,7 @@ pub(crate) fn tab_close_button(
                 button.rounded(px(CLASSIC_TAB_CLOSE_RADIUS))
             }
         })
-        .hover(|style| style.bg(ui.overlay_tint_color.opacity(0.12)))
+        .child(crate::ui_primitives::button_hover())
 }
 
 pub(crate) fn tab_strip_fades(scroll: gpui::ScrollHandle, fade_color: Hsla) -> AnyElement {
@@ -1260,7 +1259,6 @@ impl PaneGroup {
         let mouse_up_live_progress = live_progress.clone();
         let mouse_up_out_id = id.clone();
         let mouse_up_out_live_progress = live_progress.clone();
-        let hover_background = crate::app::constants::icon_button_background();
         let button = div()
             .id(id.clone())
             .debug_selector({
@@ -1344,7 +1342,7 @@ impl PaneGroup {
             .rounded(crate::ui_primitives::icon_button_radius(
                 size.width.min(size.height),
             ))
-            .hover(move |style| style.bg(hover_background))
+            .child(crate::ui_primitives::button_hover())
             .child(visual)
             .into_any_element()
     }
@@ -1770,7 +1768,6 @@ impl PaneGroup {
         let ui = pane_colors();
         let pane_id = cx.entity().entity_id().as_u64();
         let rail_hover = crate::app::constants::sidebar_tab_hover_background();
-        let button_hover = crate::app::constants::icon_button_background();
         let rail_active = crate::app::constants::sidebar_tab_active_background();
         let content_group = SharedString::from(format!("pane-content-{pane_id}"));
         let chip_radius = self.card_shape().tab_chip_radius();
@@ -2158,7 +2155,7 @@ impl PaneGroup {
                 .rounded(crate::ui_primitives::icon_button_radius(px(
                     ACTION_BUTTON_HEIGHT,
                 )))
-                .hover(move |style| style.bg(button_hover))
+                .child(crate::ui_primitives::button_hover())
                 .map(|button| expose_new_tab_button(button, menu_open))
                 .when(self.new_tab_menu.is_none(), |button| {
                     button.delayed_tooltip(crate::ui_primitives::text_tooltip(NEW_PANE_TAB_LABEL))

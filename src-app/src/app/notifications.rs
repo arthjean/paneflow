@@ -219,7 +219,7 @@ pub(crate) fn rounded_toast_button(
         .font_weight(gpui::FontWeight::MEDIUM)
         .rounded_full()
         .bg(with_alpha(ui.text_color, 0.08))
-        .hover(move |style| style.bg(with_alpha(ui.text_color, 0.12)))
+        .child(crate::ui_primitives::button_hover())
         .role(gpui::accesskit::Role::Button)
         .aria_label(label)
         .child(label)

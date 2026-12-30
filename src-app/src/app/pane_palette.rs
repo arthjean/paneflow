@@ -840,9 +840,7 @@ impl PaneFlowApp {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::Arrow)
-                    .hover(move |style| {
-                        style.bg(crate::ui_primitives::icon_button_wash(ui.text_color))
-                    })
+                    .child(crate::ui_primitives::button_hover())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.pane_palette_close_new_branch(window, cx);
@@ -1135,7 +1133,7 @@ impl PaneFlowApp {
             .when(base_open, |row| {
                 row.bg(with_alpha(ui.overlay_tint_color, 0.05))
             })
-            .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.05)))
+            .child(crate::ui_primitives::button_hover())
             .child(
                 div()
                     .flex_none()
@@ -1466,8 +1464,9 @@ fn palette_branch_trigger(
         "palette-branch-group",
         crate::settings::components::menu_item_radius(),
         open.then_some(fill),
-        Some(fill),
+        None,
     )
+    .child(crate::ui_primitives::button_hover())
     .role(Role::Button)
     .aria_label(SharedString::from(branch_trigger_label(&current)))
     .aria_expanded(open)
@@ -1513,7 +1512,7 @@ fn palette_worktree_switch(worktree: bool, ui: crate::theme::ColorPalette) -> St
         .items_center()
         .gap(px(6.))
         .rounded(px(6.))
-        .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.05)))
+        .child(crate::ui_primitives::button_hover())
         .cursor(CursorStyle::Arrow)
         .child(
             div()

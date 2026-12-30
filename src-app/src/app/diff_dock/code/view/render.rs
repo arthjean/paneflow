@@ -35,7 +35,7 @@ impl CodeView {
                     .border_1()
                     .border_color(ui.divider_color)
                     .cursor(CursorStyle::Arrow)
-                    .hover(|style| style.bg(ui.surface_hover_color))
+                    .child(crate::ui_primitives::button_hover())
                     .text_size(crate::ui_primitives::BODY)
                     .text_color(ui.text_color)
                     .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -536,7 +536,7 @@ pub(super) fn conflict_button(
         .bg(ui.surface_color)
         .text_color(ui.text_color)
         .cursor_default()
-        .hover(|style| style.bg(ui.chrome_color))
+        .child(crate::ui_primitives::button_hover())
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             pointer(&Press, window, cx)
         })

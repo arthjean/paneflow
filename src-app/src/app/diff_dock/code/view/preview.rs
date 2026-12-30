@@ -284,7 +284,6 @@ impl CodeView {
         } else {
             "icons/eye.svg"
         };
-        let hover = crate::app::constants::icon_button_background();
         Some(
             div()
                 .id("code-view-mode-toggle")
@@ -297,7 +296,7 @@ impl CodeView {
                 .justify_center()
                 .rounded(crate::ui_primitives::icon_button_radius(px(28.)))
                 .cursor(CursorStyle::Arrow)
-                .hover(move |style| style.bg(hover))
+                .child(crate::ui_primitives::button_hover())
                 .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {

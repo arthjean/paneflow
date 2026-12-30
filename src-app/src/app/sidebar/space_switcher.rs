@@ -287,7 +287,6 @@ impl PaneFlowApp {
             target_attention,
             all.total() - target_attention.total(),
         ));
-        let hover_bg = crate::app::constants::icon_button_background();
         let mark = render_attention_mark(all, ui)?;
         Some(
             div()
@@ -301,7 +300,7 @@ impl PaneFlowApp {
                 .rounded(crate::ui_primitives::icon_button_radius(px(
                     SIDEBAR_HEADER_BUTTON_HEIGHT,
                 )))
-                .hover(move |style| style.bg(hover_bg))
+                .child(crate::ui_primitives::button_hover())
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .delayed_tooltip(crate::ui_primitives::text_tooltip(label))

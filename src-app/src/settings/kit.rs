@@ -111,7 +111,6 @@ pub(crate) struct Ink {
     dialog_shadow: Hsla,
     pub(crate) scrim: Hsla,
     fill: Hsla,
-    fill_hover: Hsla,
     fill_pressed: Hsla,
     fill_ink: Hsla,
 }
@@ -149,11 +148,6 @@ impl Ink {
             dialog_shadow: gpui::black().opacity(if light { 0.12 } else { 0.5 }),
             scrim: gpui::black().opacity(if light { 0.18 } else { 0.35 }),
             fill,
-            fill_hover: if light {
-                lerp_color(fill, gpui::white(), 0.08)
-            } else {
-                gpui::white()
-            },
             fill_pressed: lerp_color(fill, gpui::black(), if light { 1. } else { 0.1 }),
             fill_ink: if light {
                 gpui::white()
@@ -635,7 +629,7 @@ pub(crate) fn link_row(
         .when(place.rounds_bottom(), |row| row.rounded_b(inner))
         .tab_index(0)
         .focus_visible(move |style| style.shadow(ring.clone()))
-        .hover(move |style| style.bg(ink.hover))
+        .child(crate::ui_primitives::button_hover())
         .active(move |style| style.bg(ink.pressed))
         .role(gpui::accesskit::Role::Button)
         .aria_label(label)
@@ -735,7 +729,7 @@ pub(crate) fn icon_button(
         .items_center()
         .justify_center()
         .cursor(gpui::CursorStyle::Arrow)
-        .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ink.primary)))
+        .child(crate::ui_primitives::button_hover())
         .active(move |style| style.bg(ink.pressed))
         .accessible_control(gpui::accesskit::Role::Button, label)
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -783,31 +777,17 @@ pub(crate) fn button_with(
     ink: Ink,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let (rest, hover, pressed, text, text_hover) = match tone {
-        Tone::Primary => (
-            ink.fill,
-            ink.fill_hover,
-            ink.fill_pressed,
-            ink.fill_ink,
-            ink.fill_ink,
-        ),
-        Tone::Secondary => (
-            ink.well,
-            ink.well_hover,
-            ink.well_pressed,
-            ink.primary,
-            ink.primary,
-        ),
+    let (rest, pressed, text, text_hover) = match tone {
+        Tone::Primary => (ink.fill, ink.fill_pressed, ink.fill_ink, ink.fill_ink),
+        Tone::Secondary => (ink.well, ink.well_pressed, ink.primary, ink.primary),
         Tone::Ghost => (
             with_alpha(ink.well, 0.),
-            ink.well,
             ink.well_hover,
             ink.secondary,
             ink.primary,
         ),
         Tone::Danger => (
             with_alpha(ink.danger, 0.),
-            with_alpha(ink.danger, 0.14),
             with_alpha(ink.danger, 0.22),
             ink.danger,
             ink.danger,
@@ -841,7 +821,12 @@ pub(crate) fn button_with(
         .when(interactive, move |button| {
             button
                 .cursor(gpui::CursorStyle::Arrow)
-                .hover(move |style| style.bg(hover).text_color(text_hover))
+                .child(if tone == Tone::Primary {
+                    crate::ui_primitives::button_hover_on_fill()
+                } else {
+                    crate::ui_primitives::button_hover()
+                })
+                .hover(move |style| style.text_color(text_hover))
                 .active(move |style| style.bg(pressed).text_color(text_hover))
         })
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1026,7 +1011,7 @@ pub(crate) fn step_button(
         .when(enabled, move |button| {
             button
                 .cursor(gpui::CursorStyle::Arrow)
-                .hover(move |style| style.bg(ink.well_hover))
+                .child(crate::ui_primitives::button_hover())
                 .active(move |style| style.bg(ink.well_pressed))
         })
         .child(
@@ -1069,6 +1054,81 @@ pub(crate) fn stepper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ButtonHarness;
+
+    impl gpui::Render for ButtonHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let ink = Ink::of(crate::theme::active_palette());
+            div().flex().gap(px(8.)).children(
+                [
+                    ("save", Tone::Primary, true),
+                    ("cancel", Tone::Secondary, true),
+                    ("disabled", Tone::Primary, false),
+                ]
+                .map(|(id, tone, enabled)| {
+                    button_with(id, id, tone, Size::Medium, false, enabled, ink)
+                        .debug_selector(move || id.into())
+                }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn only_enabled_buttons_paint_the_shared_hover_over_their_resting_fill(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui_primitives::squircle::take_continuous_fills;
+        use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+
+        let (_view, cx) = cx.add_window_view(|_, _| ButtonHarness);
+        for style in [Classic, Rounded] {
+            cx.update(|window, cx| {
+                crate::ui_primitives::set_reduce_motion(true, cx);
+                crate::ui_primitives::interface_style::set_interface_style(style, cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            for id in ["save", "cancel", "disabled"] {
+                let button = cx.debug_bounds(id).unwrap();
+                let fill = if id == "save" {
+                    crate::theme::active_palette()
+                        .overlay_tint_color
+                        .opacity(0.04)
+                } else {
+                    crate::app::constants::icon_button_background()
+                };
+                for hover in [true, false] {
+                    let at = if hover {
+                        button.center()
+                    } else {
+                        gpui::point(px(0.), px(80.))
+                    };
+                    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+                    cx.run_until_parked();
+                    cx.update(|window, cx| {
+                        window.refresh();
+                        take_continuous_fills();
+                        window.draw(cx).clear(cx);
+                    });
+                    let painted = take_continuous_fills()
+                        .into_iter()
+                        .find(|(area, _, _)| *area == button.inset(px(2.)))
+                        .map(|(_, corners, color)| (corners, color));
+                    assert_eq!(
+                        painted,
+                        (hover && id != "disabled")
+                            .then_some((gpui::Corners::all(px(8.)), fill.into())),
+                        "{style:?} {id}"
+                    );
+                }
+            }
+        }
+    }
 
     struct RowHarness;
 

@@ -751,6 +751,7 @@ fn render_agents_header(
                 .debug_selector(|| "agents-toggle".into())
                 .role(Role::Button)
                 .aria_label("Agents")
+                .child(crate::ui_primitives::button_hover())
                 .aria_expanded(!collapsed)
                 .on_activate(move |_, window, cx| toggle_from_row(window, cx))
                 .animated_hover_element(move |row, reveal| {

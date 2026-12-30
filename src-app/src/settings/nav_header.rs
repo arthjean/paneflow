@@ -16,8 +16,6 @@ impl PaneFlowApp {
         ui: ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover_background = crate::app::constants::sidebar_tab_hover_background();
-
         div()
             .flex_none()
             .h(px(36.))
@@ -42,8 +40,9 @@ impl PaneFlowApp {
                     "settings-back-group",
                     crate::app::constants::rail_row_radius(),
                     None,
-                    Some(hover_background),
+                    None,
                 )
+                .child(crate::ui_primitives::button_hover())
                 .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                     this.close_settings(cx);
                     cx.notify();

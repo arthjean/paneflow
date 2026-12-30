@@ -121,33 +121,28 @@ fn about_update_control(
             .aria_label(label.clone())
             .child(label);
     }
-    let (resting, hovered, ink) = if button.emphasized {
-        let blue = gpui::Hsla::from(gpui::rgb(
-            crate::window_chrome::title_bar::UPDATE_AVAILABLE_BLUE,
-        ));
-        let hovered = gpui::Hsla {
-            l: (blue.l - 0.05).max(0.0),
-            ..blue
-        };
-        (blue, hovered, gpui::white())
-    } else {
+    let (resting, ink) = if button.emphasized {
         (
-            ui.surface_hover_color,
-            crate::ui_primitives::lerp_color(
-                ui.surface_hover_color,
-                ui.text_color,
-                crate::settings::components::CONTROL_HOVER_TOWARD_TEXT,
-            ),
-            ui.text_color,
+            gpui::Hsla::from(gpui::rgb(
+                crate::window_chrome::title_bar::UPDATE_AVAILABLE_BLUE,
+            )),
+            gpui::white(),
         )
+    } else {
+        (ui.surface_hover_color, ui.text_color)
     };
     crate::ui_primitives::squircle_skin(
         shell.cursor(gpui::CursorStyle::Arrow).text_color(ink),
         "about-check-updates-squircle",
         crate::ui_primitives::ROW_RADIUS,
         Some(resting),
-        Some(hovered),
+        None,
     )
+    .child(if button.emphasized {
+        crate::ui_primitives::button_hover_on_fill()
+    } else {
+        crate::ui_primitives::button_hover()
+    })
     .accessible_control(Role::Button, label.clone())
     .child(label)
     .on_activate(on_click)
@@ -229,7 +224,7 @@ impl PaneFlowApp {
             .items_center()
             .justify_center()
             .rounded(crate::ui_primitives::icon_button_radius(CLOSE_SIZE))
-            .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text_color)))
+            .child(crate::ui_primitives::button_hover())
             .accessible_control(Role::Button, "Close")
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_about_dialog(window, cx);

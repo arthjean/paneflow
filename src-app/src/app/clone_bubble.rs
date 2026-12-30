@@ -375,16 +375,14 @@ fn capsule_button(
     destructive: bool,
     ui: crate::theme::ColorPalette,
 ) -> Stateful<gpui::Div> {
-    let (fill, hover, text) = if primary {
+    let (fill, text) = if primary {
         (
             accent(),
-            accent().opacity(0.88),
             crate::theme::active_palette().selection_foreground,
         )
     } else {
         (
             with_alpha(ui.text_color, 0.08),
-            with_alpha(ui.text_color, 0.14),
             if destructive {
                 gpui::rgb(FAILED_RED).into()
             } else {
@@ -400,7 +398,7 @@ fn capsule_button(
         .items_center()
         .rounded_full()
         .bg(fill)
-        .hover(move |style| style.bg(hover))
+        .child(crate::ui_primitives::button_hover_on_fill())
         .cursor_default()
         .text_size(px(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
@@ -681,7 +679,7 @@ impl PaneFlowApp {
                 .justify_center()
                 .rounded_full()
                 .cursor_default()
-                .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.08)))
+                .child(crate::ui_primitives::button_hover())
                 .role(gpui::accesskit::Role::Button)
                 .aria_label("Cancel clone")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -765,6 +763,7 @@ impl PaneFlowApp {
             .gap(px(10.))
             .opacity(opacity)
             .cursor_default()
+            .child(crate::ui_primitives::button_hover())
             .role(gpui::accesskit::Role::Button)
             .aria_label("Show clone details")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -850,9 +849,7 @@ impl PaneFlowApp {
                     .justify_center()
                     .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .cursor_default()
-                    .hover(move |style| {
-                        style.bg(crate::ui_primitives::icon_button_wash(ui.text_color))
-                    })
+                    .child(crate::ui_primitives::button_hover())
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Minimize")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

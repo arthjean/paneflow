@@ -60,13 +60,15 @@ fn action_button(
         } else {
             ui.text_muted_color.opacity(0.6)
         })
+        .when(enabled, |button| {
+            button.child(crate::ui_primitives::button_hover())
+        })
         .child(label);
     #[cfg(test)]
     let button = button.debug_selector(|| id.to_string());
     match on_click {
         Some(on_click) => button
             .cursor(CursorStyle::Arrow)
-            .hover(|style| style.bg(ui.surface_hover_color))
             .on_activate(move |event, window, cx| on_click(event, window, cx))
             .into_any_element(),
         None => button.into_any_element(),

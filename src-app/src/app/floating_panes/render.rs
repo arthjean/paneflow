@@ -451,7 +451,7 @@ impl PaneFlowApp {
             format!("Show {title}")
         }
         .into();
-        let raised = floating.hovered_capsule == Some(id) || floating.taskbar.leads(id);
+        let raised = floating.taskbar.leads(id);
         let (offset, blur, alpha) = if raised {
             (5., 12., 0.26)
         } else {
@@ -476,6 +476,7 @@ impl PaneFlowApp {
             .border_1()
             .border_color(ui.divider_color)
             .bg(fill.alpha(1.))
+            .child(crate::ui_primitives::button_hover())
             .shadow(shadow(offset, blur, alpha))
             .cursor(CursorStyle::Arrow)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -546,7 +547,7 @@ impl PaneFlowApp {
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .hover(|style| style.bg(ui.text_color.opacity(BADGE_FILL_ALPHA)))
+                            .child(crate::ui_primitives::button_hover())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_activate(cx.listener(
                                 move |this, _: &gpui::ClickEvent, window, cx| {

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -121,14 +122,8 @@ pub(super) fn render_tree_toggle(
                 "Show file tree"
             },
         )
-        .animated_hover_bg(
-            if open {
-                hover
-            } else {
-                gpui::transparent_black()
-            },
-            hover,
-        )
+        .when(open, |button| button.bg(hover))
+        .child(crate::ui_primitives::button_hover())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.handle_toggle_files_sidebar(&crate::ToggleFilesSidebar, window, cx);
@@ -190,14 +185,10 @@ pub(super) fn render_file_breadcrumbs(
                     .justify_center()
                     .rounded(crate::ui_primitives::icon_button_radius(px(18.)))
                     .accessible_control(gpui::accesskit::Role::Button, "Show folder contents")
-                    .animated_hover_bg(
-                        if open {
-                            crate::app::constants::icon_button_background()
-                        } else {
-                            gpui::transparent_black()
-                        },
-                        crate::app::constants::icon_button_background(),
-                    )
+                    .when(open, |button| {
+                        button.bg(crate::app::constants::icon_button_background())
+                    })
+                    .child(crate::ui_primitives::button_hover())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         let position = event.position();

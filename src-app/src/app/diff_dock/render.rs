@@ -199,7 +199,6 @@ fn new_tab_trigger(open: bool) -> gpui::Stateful<gpui::Div> {
             .debug_selector(|| "diff-dock-tab-new".into())
             .cursor(CursorStyle::Arrow),
         gpui::size(px(DOCK_ACTION_SIZE), px(DOCK_ACTION_SIZE)),
-        crate::app::constants::icon_button_background(),
         open,
     )
     .role(gpui::accesskit::Role::Button)
@@ -482,7 +481,6 @@ pub(crate) fn render_diff_header_icon_button(
     crate::ui_primitives::icon_button_frame(
         div().id(id).debug_selector(move || id.to_string()),
         gpui::size(px(DOCK_ACTION_SIZE), px(DOCK_ACTION_SIZE)),
-        crate::app::constants::icon_button_background(),
         false,
     )
     .accessible_control(gpui::accesskit::Role::Button, label)
@@ -556,13 +554,13 @@ fn toolbar_control(
             SharedString::from(format!("{id}-group")),
             ROW_RADIUS,
             pressed.then_some(hover),
-            Some(hover),
+            None,
         )
+        .child(crate::ui_primitives::button_hover())
     } else {
         crate::ui_primitives::icon_button_frame(
             div().id(id),
             gpui::size(px(TOOLBAR_CONTROL), px(height)),
-            crate::app::constants::icon_button_background(),
             pressed,
         )
     };
