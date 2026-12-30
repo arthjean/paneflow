@@ -12,8 +12,7 @@ use crate::ui_primitives::interface_style::{
     with_surface_shape,
 };
 use crate::ui_primitives::{
-    AccessibleControlExt, AnimatedHoverExt, ROW_RADIUS, ease_out_cubic, highlight_matches,
-    lerp_color, reduce_motion, squircle,
+    AccessibleControlExt, ROW_RADIUS, ease_out_cubic, lerp_color, reduce_motion, squircle,
     squircle::{squircle_border, squircle_fill},
     squircle_skin,
 };
@@ -77,7 +76,6 @@ pub fn card_color() -> Hsla {
     crate::theme::active_palette().card_color
 }
 
-const TOGGLE_FOCUS_RADIUS: Pixels = px(11.);
 const FOCUS_HALO_ALPHA: f32 = 0.24;
 const FOCUS_HALO_SPREAD: Pixels = px(4.);
 const FOCUS_EDGE_SPREAD: Pixels = px(1.);
@@ -114,108 +112,6 @@ pub(crate) trait KeyboardStopExt: InteractiveElement + Sized {
 }
 
 impl<E: InteractiveElement> KeyboardStopExt for E {}
-
-pub fn toggle_switch(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    on: bool,
-    ui: crate::theme::ColorPalette,
-) -> Stateful<Div> {
-    let id: ElementId = id.into();
-    div()
-        .id(id.clone())
-        .flex_shrink_0()
-        .focusable()
-        .accessible_control(gpui::accesskit::Role::Switch, label)
-        .keyboard_stop(TOGGLE_FOCUS_RADIUS)
-        .aria_toggled(if on {
-            gpui::accesskit::Toggled::True
-        } else {
-            gpui::accesskit::Toggled::False
-        })
-        .child(toggle_pill((id, "pill").into(), on, ui, SETTINGS_PILL))
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PillSize {
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-    pub(crate) knob: f32,
-    pub(crate) inset: f32,
-}
-
-const SETTINGS_PILL: PillSize = PillSize {
-    width: 36.,
-    height: 22.,
-    knob: 18.,
-    inset: 2.,
-};
-
-pub(crate) fn toggle_pill(
-    id: ElementId,
-    on: bool,
-    ui: crate::theme::ColorPalette,
-    size: PillSize,
-) -> impl IntoElement {
-    let track_on = switch_blue();
-    let track_off = with_alpha(ui.text_muted_color, 0.30);
-    let travel = size.width - size.knob - 2. * size.inset;
-
-    let track = div()
-        .id(id)
-        .relative()
-        .w(px(size.width))
-        .h(px(size.height))
-        .rounded_full()
-        .animated_toggle(on, move |track, delta| {
-            track.style().bg(lerp_color(track_off, track_on, delta));
-            track.extend([div()
-                .absolute()
-                .top(px(size.inset))
-                .left(px(size.inset + travel * delta))
-                .size(px(size.knob))
-                .rounded_full()
-                .bg(gpui::white())
-                .into_any_element()]);
-        });
-
-    div().flex_shrink_0().child(track)
-}
-
-pub fn setting_text(
-    ui: crate::theme::ColorPalette,
-    title: &'static str,
-    description: &'static str,
-) -> impl IntoElement {
-    let query = crate::settings::search::active_query();
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-            div()
-                .text_size(crate::ui_primitives::BODY)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(ui.text_color)
-                .child(highlight_matches(title.to_string(), &query)),
-        )
-        .child(setting_description(
-            ui,
-            highlight_matches(description.to_string(), &query),
-        ))
-}
-
-pub(crate) fn setting_description(
-    ui: crate::theme::ColorPalette,
-    text: gpui::StyledText,
-) -> gpui::Div {
-    div()
-        .text_size(crate::ui_primitives::LABEL_SM)
-        .text_color(ui.text_muted_color)
-        .child(text)
-}
 
 pub(crate) fn input_surface<E: ParentElement + Styled>(
     element: E,

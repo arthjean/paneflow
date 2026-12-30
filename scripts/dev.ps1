@@ -18,6 +18,12 @@ if ($PSBoundParameters.ContainsKey('Tag')) {
 }
 & (Join-Path $PSScriptRoot 'fetch-conpty.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$icons = @(Get-ChildItem $HOME -Directory -Force -Filter '.paneflow-dev*' |
+    ForEach-Object { Join-Path $_.FullName 'tray.json' } | Where-Object { Test-Path $_ })
+if ($icons) {
+    Remove-Item $icons -Force
+    Start-Sleep -Seconds 2
+}
 $profileArgs = @()
 $profileDir = 'debug'
 if ($Release) {

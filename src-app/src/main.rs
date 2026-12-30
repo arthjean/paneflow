@@ -94,6 +94,7 @@ mod test_server;
 #[cfg(test)]
 mod text_wrap_probe;
 pub mod theme;
+mod tray;
 use paneflow_host::tmux_compat;
 mod ui_primitives;
 mod update;
@@ -307,7 +308,6 @@ struct PaneFlowApp {
     key_modes: app::key_modes::KeyModes,
     pending_settings: std::collections::HashMap<String, crate::app::settings::PendingSetting>,
     background_style_save_sequence: u64,
-    quit_choice_write: Option<gpui::Task<bool>>,
     worker_boot_watch: Option<gpui::Task<()>>,
     stopping_everything: Option<terminal::host_link::StoppingEverything>,
     shortcut_conflict: Option<crate::settings::tabs::shortcuts::ShortcutConflict>,

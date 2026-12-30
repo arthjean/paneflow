@@ -7,6 +7,7 @@ use paneflow_host::process::ProcessIdentity;
 
 use super::Rig;
 use super::worker::Running;
+use crate::app::quit_dialog::TrayQuit;
 use crate::terminal::TerminalView;
 use crate::terminal::host_link::HostLinkState;
 use crate::terminal::view::DisplayOnlyTerminals;
@@ -170,9 +171,119 @@ fn pin_a_window_waiting_with_a_pane_still_draws_and_quits(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn pin_a_waiting_window_with_a_live_session_still_asks_before_it_quits(cx: &mut TestAppContext) {
+fn pin_a_quit_from_the_tray_asks_about_unsaved_files_first(cx: &mut TestAppContext) {
+    use crate::app::diff_dock::{DiffDockTab, code::view::CodeView};
+    use gpui::{AppContext as _, EntityInputHandler as _};
+
+    if super::ran_in_its_own_home(pin_a_quit_from_the_tray_asks_about_unsaved_files_first) {
+        return;
+    }
+    let (home, mut rig) = window(cx);
+    let mut server = Running::open(&home);
+    server.tell_to_stop();
+    start_waiting(&mut rig);
+    open_a_pane(&mut rig, true);
+    await_text(&mut rig, STOPPING);
+    rig.act(|app, window, cx| {
+        let dirty = cx.new(|cx| CodeView::ready_for_test(home.join("draft.txt"), "draft", cx));
+        dirty.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "edited ", window, cx);
+        });
+        app.diff_dock.diff_tabs.push(DiffDockTab::File(dirty));
+        app.request_quit_from_the_tray(TrayQuit::StopsTheServer, cx);
+        assert!(app.unsaved_dialog.is_some());
+        assert!(!app.session_exit_pending, "the edit would be lost");
+        app.close_unsaved_dialog(window, cx);
+        app.diff_dock.diff_tabs.pop();
+        app.request_quit_from_the_tray(TrayQuit::StopsTheServer, cx);
+        assert!(app.quit_dialog.is_none(), "nothing is lost, yet it asks");
+        assert!(app.session_exit_pending, "the quit never starts");
+    });
+    await_the_end_of_the_quit(&mut rig);
+    server.shut();
+    await_the_end_of_the_wait(&mut rig);
+}
+
+#[gpui::test]
+fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_quit_that_stops_a_working_agent_asks_first) {
+        return;
+    }
+    let (home, mut rig) = window(cx);
+    let mut server = Running::open(&home);
+    let pane = open_a_pane(&mut rig, false);
+    rig.act(|app, _, cx| {
+        pane.update(cx, |view, _| {
+            view.terminal.hosted = Some(crate::app::fake_host::hosted_session());
+            view.terminal.host_link = HostLinkState::Attached;
+        });
+        app.workspaces[0].agent_sessions.insert(
+            1,
+            crate::ai_types::AgentSession::new(
+                crate::agent_launcher::TerminalAgent::ClaudeCode,
+                crate::ai_types::AgentState::Thinking,
+            ),
+        );
+        app.cached_config.on_quit = Some(OnQuit::Stop);
+        for from_the_tray in [false, true] {
+            app.quit_dialog = None;
+            if from_the_tray {
+                app.request_quit_from_the_tray(TrayQuit::StopsTheServer, cx);
+            } else {
+                app.request_quit(cx);
+            }
+            assert!(!app.session_exit_pending, "the agent is stopped unasked");
+            assert!(app.asks_before_it_quits());
+        }
+        cx.notify();
+    });
+    next_frame(&mut rig);
+    for shown in [
+        "1 session is running. 1 agent is working.",
+        "quit-dialog-stop",
+        "quit-dialog-cancel",
+        "quit-dialog-keep",
+    ] {
+        assert!(on_screen(&mut rig, shown), "{shown}");
+    }
+    rig.act(|app, window, cx| {
+        app.close_quit_dialog(window, cx);
+        app.cached_config.on_quit = None;
+    });
+    for from_the_tray in [false, true] {
+        rig.act(|app, _, cx| {
+            if from_the_tray {
+                app.request_quit_from_the_tray(TrayQuit::LeavesTheServer, cx);
+            } else {
+                app.request_quit(cx);
+            }
+            assert!(app.quit_dialog.is_none(), "nothing stops, yet it asks");
+            assert!(app.session_exit_pending, "the quit never starts");
+        });
+        await_the_end_of_the_quit(&mut rig);
+        rig.act(|app, _, _| assert!(app.stopping_everything.is_none(), "the agent is stopped"));
+    }
+    rig.act(|app, _, cx| {
+        pane.update(cx, |view, _| view.terminal.hosted = None);
+        assert_ne!(app.busy_agent_counts(), (0, 0));
+        app.request_quit_from_the_tray(TrayQuit::StopsTheServer, cx);
+        assert!(app.session_exit_pending, "the quit never starts");
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while !server.is_told_to_stop() {
+        rig.act(|app, _, _| assert!(!app.asks_before_it_quits(), "the icon's Quit asks"));
+        assert!(Instant::now() < deadline, "the server is never stopped");
+        next_frame(&mut rig);
+    }
+    server.shut();
+}
+
+#[gpui::test]
+fn pin_a_waiting_window_with_a_live_session_quits_without_asking_or_stopping_it(
+    cx: &mut TestAppContext,
+) {
     if super::ran_in_its_own_home(
-        pin_a_waiting_window_with_a_live_session_still_asks_before_it_quits,
+        pin_a_waiting_window_with_a_live_session_quits_without_asking_or_stopping_it,
     ) {
         return;
     }
@@ -190,10 +301,13 @@ fn pin_a_waiting_window_with_a_live_session_still_asks_before_it_quits(cx: &mut 
     await_text(&mut rig, STOPPING);
     rig.act(|app, _, cx| {
         app.request_quit(cx);
-        assert!(!app.session_exit_pending, "the window quits without asking");
+        assert!(app.session_exit_pending, "the quit never starts");
     });
-    assert!(on_screen(&mut rig, "quit-dialog-stop"));
-    assert!(on_screen(&mut rig, "quit-dialog-keep"));
+    await_the_end_of_the_quit(&mut rig);
+    rig.act(|app, _, _| {
+        assert!(app.quit_dialog.is_none(), "the window asks before it quits");
+        assert!(app.stopping_everything.is_none(), "the session is stopped");
+    });
     server.shut();
     await_the_end_of_the_wait(&mut rig);
 }
@@ -229,7 +343,6 @@ fn pin_a_window_that_cannot_stop_everything_yet_says_so_before_it_quits(cx: &mut
     });
     assert!(on_screen(&mut rig, PROGRAMS_KEEP_RUNNING));
     assert!(!on_screen(&mut rig, "quit-dialog-stop"));
-    assert!(!on_screen(&mut rig, "quit-dialog-remember"));
 
     let app = rig.app.clone();
     rig.cx.update(|window, cx| {

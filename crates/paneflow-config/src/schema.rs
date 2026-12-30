@@ -145,6 +145,8 @@ mod tests {
             external_editor: Some("auto".to_string()),
             claude_code_bypass_permissions: Some(false),
             on_quit: Some(OnQuit::Stop),
+            show_tray_icon: Some(false),
+            keep_tray_icon_on_quit: Some(false),
             agent_prompts: Some(AgentPrompts::Paneflow),
             agent_button_visibility: [
                 "claude_code_button_visible",

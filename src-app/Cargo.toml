@@ -65,6 +65,7 @@ paneflow-api.workspace = true
 paneflow-files.workspace = true
 paneflow-wire.workspace = true
 notify = "8.2.2"
+interprocess.workspace = true
 
 parking_lot = "0.12"
 
@@ -127,6 +128,7 @@ minisign-verify = "0.2.5"
 paneflow-http.workspace = true
 paneflow-minisign.workspace = true
 paneflow-sound.workspace = true
+paneflow-tray.workspace = true
 
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 memchr = "2.8"
@@ -229,7 +231,6 @@ paneflow-git = { workspace = true, features = ["test-support"] }
 paneflow-host = { workspace = true, features = ["test-support"] }
 paneflow-process = { workspace = true, features = ["test-support"] }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", features = ["test-support", "profiler"] }
-interprocess = { workspace = true }
 minisign = "0.9.1"
 tracing-test = "0.2"
 unicode-linebreak = "0.1.5"

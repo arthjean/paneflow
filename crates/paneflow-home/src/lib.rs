@@ -430,6 +430,24 @@ pub fn host_endpoint_path(home: &Path) -> PathBuf {
     ))
 }
 
+const WINDOW_ENDPOINT_PREFIX: &str = "paneflow-window-";
+
+#[cfg(windows)]
+pub fn window_endpoint_path(home: &Path) -> PathBuf {
+    PathBuf::from(format!(
+        r"\\.\pipe\{WINDOW_ENDPOINT_PREFIX}{}",
+        home_fingerprint(home)
+    ))
+}
+
+#[cfg(unix)]
+pub fn window_endpoint_path(home: &Path) -> PathBuf {
+    runtime_dir().join(format!(
+        "{WINDOW_ENDPOINT_PREFIX}{}.sock",
+        home_fingerprint(home)
+    ))
+}
+
 pub fn host_endpoint_path_for_current_home() -> Option<PathBuf> {
     paneflow_home().map(|home| host_endpoint_path(&home))
 }
@@ -457,6 +475,22 @@ pub const WINDOW_LOCK_FILE_NAME: &str = "window.lock";
 
 pub fn window_lock_path_in(home: &Path) -> PathBuf {
     home.join(WINDOW_LOCK_FILE_NAME)
+}
+
+pub fn tray_lock_path_in(home: &Path) -> PathBuf {
+    home.join("tray.lock")
+}
+
+pub fn tray_owner_path_in(home: &Path) -> PathBuf {
+    home.join("tray.json")
+}
+
+pub fn tray_log_path_in(home: &Path) -> PathBuf {
+    home.join("tray.log")
+}
+
+pub fn last_update_check_path_in(home: &Path) -> PathBuf {
+    home.join("last-update-check.json")
 }
 
 pub const SERVE_DIR_NAME: &str = "serve";

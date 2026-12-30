@@ -29,6 +29,9 @@ allow = [
 ]
 exceptions = [
     { crate = "async_io_stream", allow = ["Unlicense"] },
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
+    { crate = "ksni", allow = ["Unlicense"] },
     { crate = "pharos", allow = ["Unlicense"] },
     { crate = "ws_stream_wasm", allow = ["Unlicense"] },
 ]

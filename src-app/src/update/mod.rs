@@ -1,6 +1,7 @@
 pub mod checker;
 pub mod error;
 pub mod install_method;
+pub(crate) mod last_check;
 pub mod linux;
 pub mod macos;
 pub mod release_notes;

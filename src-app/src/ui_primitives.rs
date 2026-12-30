@@ -1416,14 +1416,6 @@ mod tests {
     fn shared_interactive_helpers() -> Vec<HelperCheck> {
         use crate::settings::components as c;
         vec![
-            ("toggle_switch", |label| {
-                labeled_control(&c::toggle_switch(
-                    "t",
-                    label,
-                    true,
-                    crate::theme::active_palette(),
-                ))
-            }),
             ("select_trigger", |label| {
                 labeled_control(&c::select_trigger(
                     "s",

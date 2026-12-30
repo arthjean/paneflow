@@ -304,28 +304,47 @@ fn pin_the_window_names_the_programs_of_a_layout_set_aside(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn pin_quitting_counts_a_detached_terminal_when_no_tab_runs_anything(cx: &mut TestAppContext) {
+fn pin_quitting_leaves_the_server_and_a_detached_terminal_running(cx: &mut TestAppContext) {
     if super::super::ran_in_its_own_home(
-        pin_quitting_counts_a_detached_terminal_when_no_tab_runs_anything,
+        pin_quitting_leaves_the_server_and_a_detached_terminal_running,
     ) {
         return;
     }
     let (home, mut rig, server, b) = mount_with_two_panes(cx);
     detach(&mut rig, &home, b);
     leave_no_pane_to_stop(&mut rig);
+    let (shell, args) = long_lived_program();
+    let program = server
+        .host
+        .as_ref()
+        .unwrap()
+        .create(paneflow_host::CreateSession {
+            shell: Some(shell.into()),
+            args,
+            cwd: Some(home.display().to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+        .manifest;
     rig.act(|app, _, cx| {
         app.owned_sessions = Default::default();
-        app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Ask);
+        assert_eq!(app.cached_config.on_quit, None);
         app.request_quit_checked(cx);
     });
-    assert!(
-        painted(
-            &mut rig,
-            "1 detached session is running outside any tab.".to_string()
-        )
-        .is_some(),
-        "the window asks before it ends the detached program"
-    );
-    rig.act(|app, window, cx| app.close_quit_dialog(window, cx));
+    pump(&mut rig, "the end of the quit", |app| {
+        assert!(app.quit_dialog.is_none(), "the window asks before it quits");
+        !app.session_exit_pending
+    });
+    let status = call(&home, "server.status", json!({}));
+    assert_eq!(status["session_count"], 1, "{status}");
+    let kept = server
+        .host
+        .as_ref()
+        .unwrap()
+        .list(None)
+        .into_iter()
+        .find(|summary| summary.manifest.session == program.session)
+        .expect("the program's session is kept");
+    assert!(kept.live, "the program was stopped");
     finish(&mut rig, server);
 }

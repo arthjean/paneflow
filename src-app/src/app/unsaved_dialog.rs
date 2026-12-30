@@ -6,6 +6,7 @@ use gpui::{
 use crate::PaneFlowApp;
 use crate::app::close_policy::{CloseTarget, STALE_CLOSE_MESSAGE, close_target_tabs};
 use crate::app::diff_dock::code::view::CodeView;
+use crate::app::quit_dialog::TrayQuit;
 use crate::settings::components::{
     ModalKey, confirmation_list, confirmation_warning, modal_backdrop, modal_card, modal_footer,
     modal_header, modal_key, secondary_button, solid_button, switch_blue,
@@ -21,6 +22,7 @@ pub(crate) enum UnsavedContinuation {
     Close(CloseTarget),
     CloseSelection(Vec<crate::app::sidebar::SidebarPick>),
     Quit,
+    QuitFromTheTray(TrayQuit),
     UpdateRestart,
 }
 
@@ -30,7 +32,7 @@ impl UnsavedContinuation {
             Self::Close(CloseTarget::Workspace(_)) => "Save changes before closing this workspace?",
             Self::Close(_) => "Save changes before closing this tab?",
             Self::CloseSelection(_) => "Save changes before closing the selection?",
-            Self::Quit => "Save changes before quitting?",
+            Self::Quit | Self::QuitFromTheTray(_) => "Save changes before quitting?",
             Self::UpdateRestart => "Save changes before restarting to update?",
         }
     }
@@ -168,6 +170,9 @@ impl PaneFlowApp {
                 self.close_sidebar_picks_checked(picks, discard, window, cx)
             }
             UnsavedContinuation::Quit => self.request_quit_checked(cx),
+            UnsavedContinuation::QuitFromTheTray(quit) => {
+                self.request_quit_from_the_tray_checked(quit, cx)
+            }
             UnsavedContinuation::UpdateRestart => self.request_update_restart_checked(cx),
         }
     }

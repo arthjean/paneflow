@@ -24,8 +24,30 @@ pub(crate) const DEFAULT_SHELL: SettingCopy = SettingCopy {
                   until restarted.",
 };
 pub(crate) const ON_QUIT: SettingCopy = SettingCopy {
-    title: "When quitting with sessions running",
-    description: "Keep sessions running so they are back next time, or stop everything and end their processes.",
+    title: "Keep agents and terminals running after closing the window",
+    description: "The server and your sessions keep working in the background after the window closes. Turn this off to end them and stop the server.",
+};
+pub(crate) const SHOW_TRAY_ICON: SettingCopy = SettingCopy {
+    title: if cfg!(target_os = "macos") {
+        "Show menu bar icon"
+    } else {
+        "Show tray icon"
+    },
+    description: if cfg!(target_os = "windows") {
+        "Show Paneflow in the notification area while the server is running."
+    } else if cfg!(target_os = "macos") {
+        "Show Paneflow in the menu bar while the server is running."
+    } else {
+        "Show Paneflow in the desktop's status tray while the server is running."
+    },
+};
+pub(crate) const KEEP_TRAY_ICON: SettingCopy = SettingCopy {
+    title: if cfg!(target_os = "macos") {
+        "Keep menu bar icon after closing the window"
+    } else {
+        "Keep tray icon after closing the window"
+    },
+    description: "Keep the icon after the window closes, for as long as the server is running.",
 };
 pub(crate) const FLOATING_TASKBAR_CORNER: SettingCopy = SettingCopy {
     title: "Floating taskbar corner",
@@ -301,6 +323,8 @@ const NOTIFICATIONS_HEADERS: &[&str] = &["General", "Program Status", "System No
 const GENERAL_COPIES: &[&SettingCopy] = &[
     &DEFAULT_EDITOR,
     &ON_QUIT,
+    &SHOW_TRAY_ICON,
+    &KEEP_TRAY_ICON,
     &FLOATING_TASKBAR_CORNER,
     &APP_ICON,
 ];

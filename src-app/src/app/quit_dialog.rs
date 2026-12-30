@@ -5,15 +5,13 @@ use gpui::{
     KeyDownEvent, ParentElement, Pixels, Styled, Window, div, prelude::*, px, svg,
 };
 use paneflow_config::schema::OnQuit;
-use serde_json::Value;
 
 use crate::PaneFlowApp;
 use crate::ai_types::AgentState;
 use crate::app::unsaved_dialog::UnsavedContinuation;
 use crate::settings::components::{
     MODAL_PADDING, destructive_button, menu_panel, modal_backdrop, modal_card, modal_footer,
-    modal_header, secondary_button, setting_text, solid_button, switch_blue, toggle_switch,
-    with_alpha,
+    modal_header, secondary_button, solid_button, switch_blue,
 };
 use crate::terminal::host_link::{self, HostLinkState, StopAllOutcome};
 use crate::ui_primitives::AccessibleControlExt as _;
@@ -22,29 +20,13 @@ use crate::update;
 
 const PROGRAMS_KEEP_RUNNING: &str = "Paneflow cannot stop everything before it reaches the server. \
                                      If you quit now, your programs keep running.";
+const STOPPING_ENDS_ALL: &str = "This ends every agent, terminal, and process. If you keep them \
+                                 running, you find them again when you reopen Paneflow.";
 const DIALOG_WIDTH: Pixels = px(460.);
 const QUIET_STOP: std::time::Duration = std::time::Duration::from_secs(1);
 const CARD_RADIUS: Pixels = crate::app::constants::PANE_CARD_RADIUS;
 
 pub(crate) use crate::app::hosted_sessions::StopTarget;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuitPlan {
-    QuitNow,
-    StopEverything,
-    Ask,
-}
-
-pub(crate) fn quit_plan(policy: OnQuit, live_sessions: usize) -> QuitPlan {
-    if live_sessions == 0 {
-        return QuitPlan::StopEverything;
-    }
-    match policy {
-        OnQuit::Ask => QuitPlan::Ask,
-        OnQuit::Keep => QuitPlan::QuitNow,
-        OnQuit::Stop => QuitPlan::StopEverything,
-    }
-}
 
 fn busy_agent_counts<'a>(
     agents: impl Iterator<Item = &'a crate::ai_types::AgentSession>,
@@ -110,7 +92,6 @@ pub(crate) struct QuitDialog {
     running: Running,
     working: usize,
     waiting: usize,
-    remember: bool,
     stopping: bool,
     stop_step: Option<String>,
     focused: bool,
@@ -131,7 +112,6 @@ enum QuitFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuitAction {
-    ToggleRemember,
     ToggleDetails,
     Cancel,
     KeepSessions,
@@ -180,10 +160,8 @@ impl QuitFooter {
 
 fn quit_action_label(action: QuitAction, failure: QuitFailure) -> &'static str {
     match (action, failure) {
-        (QuitAction::ToggleRemember, _) => "Remember my choice",
         (QuitAction::ToggleDetails, _) => "Show details",
         (QuitAction::Cancel, _) => "Cancel",
-        (QuitAction::KeepSessions, QuitFailure::None) => "Keep sessions running",
         (QuitAction::KeepSessions, QuitFailure::OutOfReach) => "Quit anyway",
         (QuitAction::KeepSessions, _) => "Keep running and quit",
         (QuitAction::StopEverything, QuitFailure::None) => "Stop everything and quit",
@@ -191,6 +169,12 @@ fn quit_action_label(action: QuitAction, failure: QuitFailure) -> &'static str {
         (QuitAction::RetrySave, _) => "Retry save",
         (QuitAction::QuitUnsaved, _) => "Quit anyway",
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayQuit {
+    StopsTheServer,
+    LeavesTheServer,
 }
 
 impl PaneFlowApp {
@@ -209,21 +193,68 @@ impl PaneFlowApp {
         if self.quit_dialog.is_some() || self.session_exit_pending {
             return;
         }
-        let policy = self.cached_config.resolved_on_quit();
+        if self.cached_config.resolved_on_quit() == OnQuit::Keep {
+            self.quit_keeping_sessions(cx);
+        } else {
+            self.request_stopping_everything(cx);
+        }
+    }
+
+    fn request_stopping_everything(&mut self, cx: &mut Context<Self>) {
         let running = self.running_sessions(&self.live_session_targets(cx));
-        let sessions = running.sessions;
-        if sessions == 0 && crate::worker_bootstrap::server_is_out_of_reach() {
+        if running.sessions == 0 && crate::worker_bootstrap::server_is_out_of_reach() {
             match crate::worker_bootstrap::step_of_a_server_not_stopping() {
-                Some(step) if policy == OnQuit::Stop => self.warn_of_programs_left(step, cx),
-                _ => self.quit_keeping_sessions(cx),
+                Some(step) => self.warn_of_programs_left(step, cx),
+                None => self.quit_keeping_sessions(cx),
             }
             return;
         }
-        match quit_plan(policy, sessions) {
-            QuitPlan::QuitNow => self.quit_keeping_sessions(cx),
-            QuitPlan::StopEverything => self.exit_stopping_everything(cx),
-            QuitPlan::Ask => self.open_exit_dialog(running, cx),
+        let asks = self.cached_config.resolved_on_quit() == OnQuit::Stop
+            && self.busy_agent_counts() != (0, 0);
+        if !asks {
+            self.exit_stopping_everything(cx);
+        } else {
+            self.open_exit_dialog(running, cx);
         }
+    }
+
+    pub(crate) fn request_quit_from_the_tray(&mut self, quit: TrayQuit, cx: &mut Context<Self>) {
+        if self.quit_dialog.is_some() || self.session_exit_pending {
+            return;
+        }
+        let unsaved = self.all_unsaved_views(cx);
+        if self.ask_about_unsaved(unsaved, UnsavedContinuation::QuitFromTheTray(quit), cx) {
+            return;
+        }
+        self.request_quit_from_the_tray_checked(quit, cx);
+    }
+
+    pub(crate) fn request_quit_from_the_tray_checked(
+        &mut self,
+        quit: TrayQuit,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quit_dialog.is_some() || self.session_exit_pending {
+            return;
+        }
+        match quit {
+            TrayQuit::StopsTheServer => self.request_stopping_everything(cx),
+            TrayQuit::LeavesTheServer => {
+                crate::tray::dismiss();
+                self.quit_keeping_sessions(cx);
+            }
+        }
+    }
+
+    pub(crate) fn confirm_stopping_everything(&mut self, cx: &mut Context<Self>) {
+        if self.quit_dialog.is_none() && !self.session_exit_pending {
+            let running = self.running_sessions(&self.live_session_targets(cx));
+            self.open_exit_dialog(running, cx);
+        }
+    }
+
+    pub(crate) fn asks_before_it_quits(&self) -> bool {
+        self.quit_dialog.is_some() || self.unsaved_dialog.is_some()
     }
 
     pub(crate) fn request_update_restart(&mut self, cx: &mut Context<Self>) {
@@ -253,7 +284,6 @@ impl PaneFlowApp {
             running,
             working,
             waiting,
-            remember: false,
             stopping: false,
             stop_step: None,
             focused: false,
@@ -315,21 +345,16 @@ impl PaneFlowApp {
         self.stopping_everything = None;
         let running = self.running_sessions(&self.live_session_targets(cx));
         let (working, waiting) = self.busy_agent_counts();
-        let (remember, details_open, return_focus) = self.quit_dialog.as_ref().map_or(
-            (false, false, crate::FocusReturn::default()),
-            |dialog| {
-                (
-                    dialog.remember,
-                    dialog.details_open,
-                    dialog.return_focus.clone(),
-                )
-            },
-        );
+        let (details_open, return_focus) = self
+            .quit_dialog
+            .as_ref()
+            .map_or((false, crate::FocusReturn::default()), |dialog| {
+                (dialog.details_open, dialog.return_focus.clone())
+            });
         self.quit_dialog = Some(QuitDialog {
             running,
             working,
             waiting,
-            remember,
             stopping: false,
             stop_step: None,
             focused: false,
@@ -358,6 +383,7 @@ impl PaneFlowApp {
     }
 
     fn finish_update_restart(&mut self, cx: &mut Context<Self>) {
+        crate::tray::dismiss();
         match self.self_update.staged_msi.clone() {
             Some(staged) => {
                 let executor = cx.background_executor().clone();
@@ -402,7 +428,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn busy_agent_counts(&self) -> (usize, usize) {
+    pub(super) fn busy_agent_counts(&self) -> (usize, usize) {
         busy_agent_counts(
             self.workspaces
                 .iter()
@@ -462,28 +488,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn remember_quit_choice(&mut self, choice: OnQuit, cx: &mut Context<Self>) {
-        let Some(dialog) = self.quit_dialog.as_ref() else {
-            return;
-        };
-        if !dialog.remember {
-            return;
-        }
-        let value = Value::String(choice.wire_str().to_string());
-        let Ok(next) =
-            crate::config_writer::with_field(&self.cached_config, false, "on_quit", value.clone())
-        else {
-            return;
-        };
-        self.cached_config = next;
-        crate::config_snapshot::publish(&self.cached_config, cx);
-        self.quit_choice_write = Some(cx.background_spawn(smol::unblock(move || {
-            crate::config_writer::save_config_value_checked("on_quit", value)
-        })));
-    }
-
     fn quit_keeping_sessions(&mut self, cx: &mut Context<Self>) {
-        self.remember_quit_choice(OnQuit::Keep, cx);
         let held = self.release_undo_window_sessions();
         if held.is_empty() {
             self.quit_now(cx);
@@ -504,7 +509,6 @@ impl PaneFlowApp {
     }
 
     fn exit_stopping_everything(&mut self, cx: &mut Context<Self>) {
-        self.remember_quit_choice(OnQuit::Stop, cx);
         self.save_session_before_exit(cx, move |app, cx| {
             let mut targets = app.live_session_targets(cx);
             let running = app.running_sessions(&targets);
@@ -553,15 +557,8 @@ impl PaneFlowApp {
     }
 
     fn finish_quit(&mut self, cx: &mut Context<Self>) {
-        if let Some(write) = self.quit_choice_write.take() {
-            cx.spawn(async move |this, cx| {
-                if !write.await {
-                    log::warn!("quit: the remembered choice could not be saved");
-                }
-                let _ = this.update(cx, |app, cx| app.finish_quit(cx));
-            })
-            .detach();
-            return;
+        if self.stopping_everything.is_some() || !self.cached_config.tray_icon_kept_on_quit() {
+            crate::tray::dismiss();
         }
         self.emit_app_exited_and_flush();
         if let Some(stopping) = self.stopping_everything.take() {
@@ -634,13 +631,6 @@ impl PaneFlowApp {
             return;
         };
         match action {
-            QuitAction::ToggleRemember => {
-                if let Some(dialog) = self.quit_dialog.as_mut() {
-                    dialog.remember = !dialog.remember;
-                    dialog.selected = Some(QuitAction::ToggleRemember);
-                    cx.notify();
-                }
-            }
             QuitAction::ToggleDetails => {
                 if let Some(dialog) = self.quit_dialog.as_mut() {
                     dialog.details_open = !dialog.details_open;
@@ -668,8 +658,15 @@ impl PaneFlowApp {
             dialog.return_focus.capture_once(window, cx);
             self.quit_dialog_focus.focus(window, cx);
         }
+        let shown_now = self.running_sessions(&self.live_session_targets(cx));
+        let agents_now = self.busy_agent_counts();
         let Some(dialog) = self.quit_dialog.as_ref() else {
             return div().into_any_element();
+        };
+        let (running, (working, waiting)) = if dialog.failure.is_none() {
+            (shown_now, agents_now)
+        } else {
+            (dialog.running, (dialog.working, dialog.waiting))
         };
         let ui = crate::theme::active_palette();
         let stopping = dialog.stopping;
@@ -685,12 +682,7 @@ impl PaneFlowApp {
             None if dialog.server_step.is_some() => {
                 ("Quit Paneflow?", PROGRAMS_KEEP_RUNNING.to_string())
             }
-            None => (
-                "Quit Paneflow?",
-                "Kept sessions come back the next time Paneflow opens. \
-                 Stopping ends them and every process they started."
-                    .to_string(),
-            ),
+            None => ("Stop everything and quit?", STOPPING_ENDS_ALL.to_string()),
             Some(outcome) if durability_only => (
                 "Unable to save session state",
                 format!("{} Retry, or quit anyway.", outcome.summary()),
@@ -714,8 +706,10 @@ impl PaneFlowApp {
             "All sessions stopped.".to_string()
         } else if let Some(step) = dialog.server_step {
             step.to_string()
+        } else if failure.is_none() && running.sessions == 0 {
+            "Programs are still running.".to_string()
         } else {
-            quit_summary(dialog.running, dialog.working, dialog.waiting)
+            quit_summary(running, working, waiting)
         };
 
         let header =
@@ -730,45 +724,10 @@ impl PaneFlowApp {
             .debug_selector(|| explanation_text.clone())
             .child(explanation_text);
 
-        let remember = dialog.remember;
         let failure_state = quit_failure(dialog);
-        let remember_shown = quit_remember_shown(dialog);
         let Some((footer_actions, _, selected)) = self.quit_dialog_footer_state() else {
             return div().into_any_element();
         };
-        let remember_row = div()
-            .id("quit-dialog-remember")
-            .debug_selector(|| "quit-dialog-remember".to_string())
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .mx(MODAL_PADDING)
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(QUIT_REMEMBER_RADIUS))
-            .bg(with_alpha(ui.surface_hover_color, 0.5))
-            .cursor(CursorStyle::Arrow)
-            .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.activate_quit_action(QuitAction::ToggleRemember, window, cx);
-                cx.stop_propagation();
-            }))
-            .child(setting_text(
-                ui,
-                quit_action_label(QuitAction::ToggleRemember, failure_state),
-                "Change it in Settings > General.",
-            ))
-            .child(toggle_switch(
-                "quit-dialog-remember-switch",
-                quit_action_label(QuitAction::ToggleRemember, failure_state),
-                remember,
-                ui,
-            ))
-            .when(selected == QuitAction::ToggleRemember, |row| {
-                row.child(quit_focus_ring(px(QUIT_REMEMBER_RADIUS), ui))
-            });
-
         let details_open = dialog.details_open;
         let details = failure
             .as_ref()
@@ -882,7 +841,6 @@ impl PaneFlowApp {
                 .child(header)
                 .child(explanation)
                 .children(details)
-                .when(remember_shown, |body| body.child(remember_row))
                 .child(footer),
         )
         .track_focus(&self.quit_dialog_focus)
@@ -899,7 +857,6 @@ impl PaneFlowApp {
 }
 
 const QUIT_FOCUS_RING_GAP: f32 = 3.;
-const QUIT_REMEMBER_RADIUS: f32 = 8.;
 const QUIT_DETAILS_TRIGGER_RADIUS: f32 = 4.;
 const QUIT_DETAILS_MAX_HEIGHT: Pixels = px(160.);
 const QUIT_DETAILS_LINE_HEIGHT: Pixels = px(16.);
@@ -914,27 +871,16 @@ fn quit_failure(dialog: &QuitDialog) -> QuitFailure {
     }
 }
 
-fn quit_remember_shown(dialog: &QuitDialog) -> bool {
-    !dialog.stopping && dialog.failure.is_none() && dialog.server_step.is_none()
-}
-
 fn quit_details_shown(dialog: &QuitDialog) -> bool {
     !dialog.stopping && dialog.failure.is_some()
 }
 
 fn quit_body_toggle(dialog: &QuitDialog) -> Option<QuitAction> {
-    if quit_remember_shown(dialog) {
-        Some(QuitAction::ToggleRemember)
-    } else if quit_details_shown(dialog) {
-        Some(QuitAction::ToggleDetails)
-    } else {
-        None
-    }
+    quit_details_shown(dialog).then_some(QuitAction::ToggleDetails)
 }
 
 fn quit_action_id(action: QuitAction) -> &'static str {
     match action {
-        QuitAction::ToggleRemember => "quit-dialog-remember",
         QuitAction::ToggleDetails => "quit-dialog-details",
         QuitAction::Cancel => "quit-dialog-cancel",
         QuitAction::KeepSessions => "quit-dialog-keep",
@@ -986,20 +932,6 @@ mod tests {
     }
 
     #[test]
-    fn no_live_session_shuts_the_idle_host_down_without_asking_whatever_the_policy() {
-        for policy in [OnQuit::Ask, OnQuit::Keep, OnQuit::Stop] {
-            assert_eq!(quit_plan(policy, 0), QuitPlan::StopEverything);
-        }
-    }
-
-    #[test]
-    fn live_sessions_follow_the_remembered_policy() {
-        assert_eq!(quit_plan(OnQuit::Ask, 2), QuitPlan::Ask);
-        assert_eq!(quit_plan(OnQuit::Keep, 2), QuitPlan::QuitNow);
-        assert_eq!(quit_plan(OnQuit::Stop, 1), QuitPlan::StopEverything);
-    }
-
-    #[test]
     fn summary_counts_sessions_and_agents_in_plain_words() {
         assert_eq!(quit_summary(running(1, 0), 0, 0), "1 session is running.");
         assert_eq!(
@@ -1023,13 +955,13 @@ mod tests {
     #[test]
     fn the_enter_default_is_the_emphasized_action_and_the_destructive_one_stands_apart() {
         use QuitAction::*;
-        let quit = QuitFooter::for_exit(QuitFailure::None);
+        let quit = QuitFooter::for_exit(QuitFailure::Unresolved);
         assert_eq!(quit.leading, Some(StopEverything));
         assert_eq!(quit.trailing, [Cancel, KeepSessions]);
         assert_eq!(quit.default, KeepSessions);
         assert_eq!(
-            quit.focus_order(Some(ToggleRemember)),
-            vec![ToggleRemember, StopEverything, Cancel, KeepSessions]
+            quit.focus_order(Some(ToggleDetails)),
+            vec![ToggleDetails, StopEverything, Cancel, KeepSessions]
         );
 
         let unsaved = QuitFooter::for_exit(QuitFailure::DurabilityOnly);
@@ -1038,19 +970,14 @@ mod tests {
             unsaved.focus_order(Some(ToggleDetails)),
             vec![ToggleDetails, QuitUnsaved, Cancel, RetrySave]
         );
-        assert_eq!(
-            QuitFooter::for_exit(QuitFailure::Unresolved).default,
-            KeepSessions
-        );
     }
 
     #[test]
-    fn a_failure_offers_collapsed_details_while_the_first_question_offers_remember() {
+    fn only_a_failure_offers_details_and_they_start_collapsed() {
         let dialog = |stopping, failure: Option<StopAllOutcome>| QuitDialog {
             running: running(1, 0),
             working: 0,
             waiting: 0,
-            remember: false,
             stopping,
             stop_step: None,
             focused: false,
@@ -1067,10 +994,7 @@ mod tests {
             )],
             ..StopAllOutcome::default()
         };
-        assert_eq!(
-            quit_body_toggle(&dialog(false, None)),
-            Some(QuitAction::ToggleRemember)
-        );
+        assert_eq!(quit_body_toggle(&dialog(false, None)), None);
 
         let failed = dialog(false, Some(unsaved.clone()));
         assert_eq!(quit_body_toggle(&failed), Some(QuitAction::ToggleDetails));

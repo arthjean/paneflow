@@ -417,7 +417,6 @@ impl PaneFlowApp {
             key_modes: Default::default(),
             pending_settings: std::collections::HashMap::new(),
             background_style_save_sequence: 0,
-            quit_choice_write: None,
             worker_boot_watch: None,
             stopping_everything: None,
             shortcut_conflict: None,
@@ -627,6 +626,8 @@ impl PaneFlowApp {
             app.start_usage_auto_refresh(cx);
 
             app.emit_app_started(is_first_run_for_telemetry);
+            Self::obey_the_tray(cx);
+            crate::tray::start_following(&app.cached_config);
         }
         #[cfg(test)]
         if startup == Startup::ConformanceWithServer {

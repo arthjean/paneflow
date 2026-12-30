@@ -68,6 +68,7 @@ pub mod telemetry_events;
 pub(crate) mod terminal_links;
 pub mod theme_selection;
 pub mod title_bar_menus;
+mod tray_commands;
 pub mod unsaved_dialog;
 pub(crate) mod usage;
 pub(crate) mod wake;

@@ -87,39 +87,6 @@ impl PaneFlowApp {
             cx,
         );
 
-        let on_quit = config.resolved_on_quit();
-        let quit_opts: Vec<SelectOption> = [
-            (OnQuit::Ask, "Ask every time"),
-            (OnQuit::Keep, "Keep sessions running"),
-            (OnQuit::Stop, "Stop everything"),
-        ]
-        .into_iter()
-        .map(|(choice, label)| {
-            (
-                label.to_string(),
-                None,
-                Value::String(choice.wire_str().to_string()),
-                choice == on_quit,
-            )
-        })
-        .collect();
-        let quit_label = quit_opts
-            .iter()
-            .find(|(_, _, _, selected)| *selected)
-            .map(|(label, _, _, _)| label.clone())
-            .unwrap_or_default();
-        let quit_row = self.general_select_row(
-            GeneralDropdown::OnQuit,
-            &search::ON_QUIT,
-            quit_label,
-            None,
-            quit_opts,
-            "on_quit",
-            ink,
-            ui,
-            cx,
-        );
-
         let corner = config.floating_taskbar_corner.unwrap_or_default();
         let corner_opts: Vec<SelectOption> = TaskbarCorner::ALL
             .into_iter()
@@ -146,7 +113,6 @@ impl PaneFlowApp {
 
         let (matched, rows) = SearchCard::new()
             .row(&search::DEFAULT_EDITOR, editor_row)
-            .row(&search::ON_QUIT, quit_row)
             .row(&search::FLOATING_TASKBAR_CORNER, corner_row)
             .into_rows();
         let defaults_section = Block::new("Defaults")
@@ -164,6 +130,29 @@ impl PaneFlowApp {
             .row(
                 &search::APP_ICON,
                 self.render_app_icon_row(window, ink, ui, cx),
+            )
+            .row(&search::ON_QUIT, self.keep_programs_row(ink, cx))
+            .row(
+                &search::SHOW_TRAY_ICON,
+                self.appearance_toggle_row(
+                    "show-tray-icon-toggle",
+                    &search::SHOW_TRAY_ICON,
+                    config.tray_icon_shown(),
+                    "show_tray_icon",
+                    ink,
+                    cx,
+                ),
+            )
+            .row(
+                &search::KEEP_TRAY_ICON,
+                self.appearance_toggle_row(
+                    "keep-tray-icon-toggle",
+                    &search::KEEP_TRAY_ICON,
+                    config.tray_icon_kept_on_quit(),
+                    "keep_tray_icon_on_quit",
+                    ink,
+                    cx,
+                ),
             )
             .into_rows();
         let app_section = Block::new("App")
@@ -184,6 +173,33 @@ impl PaneFlowApp {
             .child(self.render_update_section(ink, cx))
             .child(app_section)
             .child(defaults_section)
+    }
+
+    pub(crate) fn keeps_programs_on_quit(&self) -> bool {
+        self.cached_config.resolved_on_quit() == OnQuit::Keep
+    }
+
+    pub(crate) fn set_keeps_programs_on_quit(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let choice = if keep { OnQuit::Keep } else { OnQuit::Stop };
+        self.persist_setting(false, "on_quit", Value::from(choice.wire_str()), cx);
+    }
+
+    fn keep_programs_row(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.keeps_programs_on_quit();
+        let title = search::ON_QUIT.title;
+        kit::row(
+            ink,
+            None,
+            Text::new(title),
+            Some(
+                kit::switch("keep-programs-toggle", title, on, ink)
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.set_keeps_programs_on_quit(!on, cx);
+                    }))
+                    .into_any_element(),
+            ),
+        )
+        .into_any_element()
     }
 
     fn render_installation_section(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {

@@ -41,6 +41,7 @@ members = [
     "crates/paneflow-telemetry",
     "crates/paneflow-terminal-ghostty",
     "crates/paneflow-textdiff",
+    "crates/paneflow-tray",
     "crates/paneflow-wire",
     "src-app",
 ]
@@ -114,6 +115,7 @@ paneflow-scroll = { path = "crates/paneflow-scroll" }
 paneflow-sound = { path = "crates/paneflow-sound" }
 paneflow-telemetry = { path = "crates/paneflow-telemetry" }
 paneflow-textdiff = { path = "crates/paneflow-textdiff" }
+paneflow-tray = { path = "crates/paneflow-tray" }
 paneflow-wire = { path = "crates/paneflow-wire" }
 
 [workspace.lints.clippy]

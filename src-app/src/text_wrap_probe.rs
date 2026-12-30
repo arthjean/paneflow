@@ -123,9 +123,7 @@ mod tests {
     use gpui::{SharedString, TestAppContext};
 
     use super::*;
-    use crate::ui_primitives::{
-        LABEL_SM, TOOLTIP_INSET_X, TOOLTIP_TEXT, single_line_label, tooltip_shell,
-    };
+    use crate::ui_primitives::{TOOLTIP_INSET_X, TOOLTIP_TEXT, single_line_label, tooltip_shell};
 
     fn tooltip_pad_x() -> Pixels {
         TOOLTIP_INSET_X * 2.
@@ -137,21 +135,6 @@ mod tests {
         assert_wrap_cases(cx, TOOLTIP_TEXT, tooltip_pad_x(), StyledText::new, |text| {
             tooltip_shell().child(text).into_any_element()
         });
-    }
-
-    #[gpui::test]
-    fn a_settings_description_breaks_paths_branches_and_urls_after_their_separators(
-        cx: &mut TestAppContext,
-    ) {
-        let cx = cx.add_empty_window();
-        let ui = crate::theme::active_palette();
-        assert_wrap_cases(
-            cx,
-            LABEL_SM,
-            px(0.),
-            |text| crate::ui_primitives::highlight_matches(text.to_string(), ""),
-            |text| crate::settings::components::setting_description(ui, text).into_any_element(),
-        );
     }
 
     #[gpui::test]

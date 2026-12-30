@@ -70,6 +70,8 @@ fn test_serialization_roundtrip() {
         submit_paste_delay_ms: None,
         claude_code_bypass_permissions: None,
         on_quit: None,
+        show_tray_icon: Some(false),
+        keep_tray_icon_on_quit: Some(true),
         agent_prompts: Some(crate::schema::AgentPrompts::Paneflow),
         agent_button_visibility: BTreeMap::new(),
         telemetry: None,

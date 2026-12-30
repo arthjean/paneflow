@@ -86,10 +86,6 @@ fn write_config_checked(path: &PathBuf, value: &serde_json::Value) -> bool {
     saved
 }
 
-pub fn save_config_value_checked(key: &str, value: serde_json::Value) -> bool {
-    save_config_values_checked([(key, value)])
-}
-
 pub fn save_config_values_checked<const N: usize>(values: [(&str, serde_json::Value); N]) -> bool {
     let Some(path) = paneflow_config::loader::config_path() else {
         log::warn!("config: cannot determine config path, not saving");

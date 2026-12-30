@@ -112,6 +112,10 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub on_quit: Option<OnQuit>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub show_tray_icon: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub keep_tray_icon_on_quit: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub agent_prompts: Option<AgentPrompts>,
     #[serde(flatten, deserialize_with = "agent_button_visibility")]
     pub agent_button_visibility: BTreeMap<String, bool>,
@@ -599,6 +603,14 @@ impl PaneFlowConfig {
         self.on_quit.unwrap_or_default()
     }
 
+    pub fn tray_icon_shown(&self) -> bool {
+        self.show_tray_icon.unwrap_or(true)
+    }
+
+    pub fn tray_icon_kept_on_quit(&self) -> bool {
+        self.keep_tray_icon_on_quit.unwrap_or(true)
+    }
+
     pub fn space(&self, id: &SpaceId) -> Option<&SpaceConfig> {
         self.spaces.iter().find(|space| &space.id == id)
     }
@@ -705,7 +717,6 @@ where
 #[serde(rename_all = "lowercase")]
 pub enum OnQuit {
     #[default]
-    Ask,
     Keep,
     Stop,
 }
@@ -713,7 +724,6 @@ pub enum OnQuit {
 impl OnQuit {
     pub fn wire_str(self) -> &'static str {
         match self {
-            Self::Ask => "ask",
             Self::Keep => "keep",
             Self::Stop => "stop",
         }
@@ -1019,15 +1029,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn on_quit_defaults_to_ask_and_tolerates_garbage() {
-        let config: PaneFlowConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.resolved_on_quit(), OnQuit::Ask);
-        let config: PaneFlowConfig = serde_json::from_str(r#"{"on_quit": "stop"}"#).unwrap();
-        assert_eq!(config.resolved_on_quit(), OnQuit::Stop);
-        let config: PaneFlowConfig = serde_json::from_str(r#"{"on_quit": "later"}"#).unwrap();
-        assert_eq!(config.resolved_on_quit(), OnQuit::Ask);
-        let config: PaneFlowConfig = serde_json::from_str(r#"{"on_quit": 3}"#).unwrap();
-        assert_eq!(config.resolved_on_quit(), OnQuit::Ask);
+    fn the_tray_icon_shows_and_stays_unless_the_config_says_otherwise() {
+        for (json, shown, kept) in [
+            ("{}", true, true),
+            (r#"{"show_tray_icon": false}"#, false, true),
+            (r#"{"keep_tray_icon_on_quit": false}"#, true, false),
+            (
+                r#"{"show_tray_icon": "no", "keep_tray_icon_on_quit": 0}"#,
+                true,
+                true,
+            ),
+        ] {
+            let config: PaneFlowConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(config.tray_icon_shown(), shown, "{json}");
+            assert_eq!(config.tray_icon_kept_on_quit(), kept, "{json}");
+        }
+    }
+
+    #[test]
+    fn quitting_keeps_programs_running_unless_the_config_says_stop() {
+        for (json, expected) in [
+            ("{}", OnQuit::Keep),
+            (r#"{"on_quit": "stop"}"#, OnQuit::Stop),
+            (r#"{"on_quit": "keep"}"#, OnQuit::Keep),
+            (r#"{"on_quit": "ask"}"#, OnQuit::Keep),
+            (r#"{"on_quit": 3}"#, OnQuit::Keep),
+        ] {
+            let config: PaneFlowConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(config.resolved_on_quit(), expected, "{json}");
+        }
     }
 
     #[test]

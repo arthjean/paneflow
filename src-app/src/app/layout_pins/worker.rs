@@ -93,6 +93,12 @@ impl Running {
             .expect("the server is told to stop");
     }
 
+    pub(super) fn is_told_to_stop(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.is_shutting_down())
+    }
+
     pub(super) fn open(home: &Path) -> Self {
         Self::open_at(home, home)
     }
@@ -3854,22 +3860,16 @@ fn pin_quitting_after_stopping_everything_starts_no_server_until_the_quit_ends(
     let mut server = open_alpha(&home);
     attach(&mut rig);
     leave_no_pane_to_stop(&mut rig);
-    let (settings_saved, saving) = smol::channel::bounded::<()>(1);
-    rig.act(|app, _, cx| {
-        app.quit_choice_write =
-            Some(cx.background_spawn(async move { saving.recv().await.is_ok() }));
-    });
     stop_everything_and_quit(&mut rig);
-    pump(&mut rig, "the quit waiting for its last write", |app| {
+    pump(&mut rig, "the start of the stop", |app| {
+        app.stopping_everything.is_some()
+    });
+    pump(&mut rig, "the end of the quit", |app| {
         assert!(!quit_was_given_up(app), "the stop failed");
-        app.quit_choice_write.is_none()
+        app.stopping_everything.is_none()
     });
     server.shut();
-    let while_saving = a_reconnecting_pane_starts_a_server();
-    settings_saved.send_blocking(()).unwrap();
-    rig.cx.run_until_parked();
-    let once_quit = a_reconnecting_pane_starts_a_server();
-    assert_eq!((while_saving, once_quit), (false, false));
+    assert!(!a_reconnecting_pane_starts_a_server());
 }
 
 #[gpui::test]

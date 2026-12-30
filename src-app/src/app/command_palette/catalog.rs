@@ -50,7 +50,6 @@ pub(crate) enum Scope {
     DefaultShell,
     ListedShell,
     DefaultEditor,
-    OnQuit,
     Activity,
     TerminalHost,
     SurfaceType,
@@ -215,7 +214,6 @@ impl Scope {
             Scope::MinimumContrast => "Minimum contrast",
             Scope::DefaultShell | Scope::ListedShell => "Shell",
             Scope::DefaultEditor => "Editor",
-            Scope::OnQuit => "On quit",
             Scope::Activity => "Activity",
             Scope::TerminalHost => "Machine",
             Scope::SurfaceType => "Pane type",
@@ -287,7 +285,6 @@ impl Scope {
             Scope::DefaultShell => shell_values(app),
             Scope::ListedShell => listed_shell_values(app),
             Scope::DefaultEditor => editor_values(app),
-            Scope::OnQuit => on_quit_values(app),
             Scope::Activity => activity_values(app, cx),
         }
     }
@@ -715,27 +712,6 @@ fn editor_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
             },
         })
         .collect()
-}
-
-fn on_quit_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
-    use paneflow_config::schema::OnQuit;
-    let current = app.cached_config.resolved_on_quit();
-    [
-        (OnQuit::Ask, "Ask every time"),
-        (OnQuit::Keep, "Keep sessions running"),
-        (OnQuit::Stop, "Stop everything"),
-    ]
-    .into_iter()
-    .map(|(choice, label)| ScopeValue {
-        label: label.to_string(),
-        current: choice == current,
-        apply: Apply::Setting {
-            key: "on_quit",
-            nested: false,
-            value: json!(choice.wire_str()),
-        },
-    })
-    .collect()
 }
 
 fn terminal_bool(
@@ -1587,12 +1563,15 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Scope(Scope::DefaultShell),
     },
     Command {
-        label: "When quitting with sessions running",
+        label: "Keep agents and terminals running after closing the window",
         icon: Some("icons/palette/logout-square-01.svg"),
-        keywords: "exit ask keep stop",
+        keywords: "exit close sessions server background stop",
         needs: Needs::Always,
         section: Section::Paneflow,
-        kind: Kind::Scope(Scope::OnQuit),
+        kind: Kind::Toggle {
+            read: PaneFlowApp::keeps_programs_on_quit,
+            write: PaneFlowApp::set_keeps_programs_on_quit,
+        },
     },
     Command {
         label: "Show system notifications",
@@ -1892,7 +1871,6 @@ mod tests {
             Scope::MinimumContrast,
             Scope::DefaultShell,
             Scope::DefaultEditor,
-            Scope::OnQuit,
             Scope::Activity,
         ];
         for scope in scopes {

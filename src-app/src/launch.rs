@@ -205,7 +205,12 @@ fn open_main_window<V: Render + 'static>(
 }
 
 pub(crate) fn run() {
+    #[cfg(windows)]
+    crate::tray::start_beside_a_login_server();
     cli_launch::enter();
+    if let Some(code) = crate::tray::run_if_asked() {
+        std::process::exit(code);
+    }
     startup_trace::begin();
     let args: Vec<String> = std::env::args().collect();
     if let Err(refused) = cli_launch::open_home(&args) {

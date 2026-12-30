@@ -382,6 +382,9 @@ impl PaneFlowApp {
                 cx,
             );
         }
+        if !nested && key == "show_tray_icon" {
+            crate::tray::follow_setting(&self.cached_config);
+        }
         if !nested && key == "app_icon" {
             crate::app_icon::apply(self.cached_config.resolved_app_icon(), cx);
         }
@@ -711,6 +714,7 @@ impl PaneFlowApp {
                 cx,
             );
             crate::app_icon::apply(self.cached_config.resolved_app_icon(), cx);
+            crate::tray::follow_setting(&self.cached_config);
             self.apply_editor_display(cx);
             if default_shell_changed {
                 self.handle_default_shell_changed(cx);

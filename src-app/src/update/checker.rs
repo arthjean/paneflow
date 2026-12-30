@@ -313,6 +313,9 @@ pub fn spawn_check(
         loop {
             crate::app::telemetry_events::emit_update_check_started(&telemetry, CURRENT_VERSION);
             let status = check_github_release(&telemetry);
+            if status != UpdateStatus::Failed {
+                super::last_check::record();
+            }
             let next_check = recheck_delay(&status);
             *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
             wake.notify();
