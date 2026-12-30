@@ -508,7 +508,7 @@ The glyph box itself sits on whole device pixels (see the icon button fill).
 | --- | --- |
 | 10 | Filter clear glyph |
 | 10.7 | Menu row glyph (Lucide at 8 pt) |
-| 11 | Sidebar agent state glyphs (bell, error, pull request) and the thinking matrix |
+| 11 | Sidebar agent state glyphs (bell, error, pull request) and the Matrix loader |
 | 12 | Small icon button, select chevron, drag ghost, menu check mark |
 | 13 | Medium icon button, filter search, preset logo |
 | 14 | Title bar sidebar and diff dock toggles, editor logos, sidebar footer banners and usage ring |
@@ -559,7 +559,8 @@ changes nothing. It sits in the sidebar capsule at 14 px.
 | Toast | 180 ms in, 1440 ms hold, 180 ms out | ease-in-out | 8 px lift on entry, 8 px drop on exit |
 | Status spinner | 1 s loop | linear rotate | Empty states (`panel_empty_state`). Static under reduced motion |
 | Comet spinner | 700 ms loop | linear rotate | `comet_spinner` on `icons/comet.svg`: a ring stroked at 0.12 of its size whose opacity ramps linearly from 0 to 1 clockwise from the top, with a round head at the top; every busy state of the title bar update pill. Static under reduced motion |
-| Sidebar thinking matrix | 720 ms cycle | stepped | 3 by 3 dots of 3 px, gap 1, trailing opacities 0.81, 0.49, 0.26 over a 0.06 base |
+| Sidebar loader | 0.7 to 5.2 s cycle, by style | per style | `sidebar_loader` (Settings, Interface, **Loader**): `infinity`, `wave`, `elastic`, `helix`, `waltz` (default), `droplet`, `rain`, `pulse`, `cube`, `globe`, `saturn`, `tornado`, `parade`, `halo` and `crown`, drawn as vector paths in a 14 px box and sampled every 30 ms by the shared sidebar clock. Reduce motion holds one pose |
+| Three dots and Matrix loaders | 1200 and 720 ms cycles | stepped every 90 ms | `dots`: three 3.5 px dots on a 5.5 px pitch, fading between 0.30 and 0.85, 0.2 s apart. `matrix`: 3 by 3 dots of 3 px, gap 1, trailing opacities 0.81, 0.49, 0.26 over a 0.06 base |
 | Startup splash | 2600 ms shimmer, 900 ms minimum on screen | linear | Letters at 0.54 alpha, shimmer to 0.82 |
 | Tooltip | 500 ms delay from the moment the pointer enters, unchanged by movement over the trigger | none | `delayed_tooltip`. `accessible_control` already calls it with the control's label, and GPUI panics in a debug build on a second tooltip for one element: a control built with `accessible_control` takes no other tooltip, and a test that builds the element catches the mistake (`every_app_icon_tile_builds_with_a_single_tooltip`) |
 
@@ -570,7 +571,7 @@ the retained scene on each frame, so a spinner never rebuilds its view
 phase is app-wide, not per element: every rotation is locked to the app's
 shared animation clock, so two spinners of the same period always point the
 same way, and one that appears mid-turn joins the others instead of starting
-from the top. The sidebar thinking matrix keeps its stepped `SpinnerClock`,
+from the top. The sidebar loaders keep their own `SpinnerClock`,
 which already shares one clock across the sidebar.
 
 `reduce_motion` (Settings, Interface) sets both
@@ -581,7 +582,7 @@ toggles without the slide, stops at its resize limits without the nudge and
 snaps onto its default-width detent without the settle,
 the Workspaces rows fold and filter without
 motion, `menu_reveal` mounts menus at rest, toasts and the empty-state and
-comet spinners hold still, and the sidebar thinking matrix holds its first
+comet spinners hold still, and the sidebar loader holds its first
 frame. The terminal scrolls in whole rows with no animation: a wheel notch
 moves its rows in one frame, a touchpad stroke moves whole rows with a painted
 shift of 0, nothing glides, resamples or flings, and no frame is requested
@@ -628,6 +629,13 @@ and context menus, select popups, the sidebar usage bubble, and settings
 cards. Workspace headings share `rail_row_radius()` with Settings navigation.
 Their backgrounds, selection fills, and keyboard focus rings use continuous
 9 px corners in Rounded and circular 8 px corners in Classic.
+In Settings, Interface, **Sidebar loader** groups **Loader**, a select that
+previews each animation, and **Tint loader** (`sidebar_loader_tint`), off by
+default. Both apply to Projects, Agents and **Show activity**. Off, a loader
+takes the neutral ink of its row. On, it takes the working agent's accent, and
+stays neutral when the runtime declares none or when several runtimes work in
+the row.
+
 In Settings, Interface, **Sidebar tabs** controls the tabs in Projects and
 Agents. **Activity tabs** controls the rows in **Show activity**. Both default
 to **Follow interface**. Choosing Classic or Rounded overrides the shape for
@@ -936,13 +944,11 @@ the title's current opacity. Filter matches keep their highlight. Custom
 titles and titles rewritten for display keep a single text color.
 Each alert marks its own card. Done uses `STATUS_DONE_RGBA` (0.25, 0.56, 1.0), Blocked in `STATUS_BLOCKED_RGBA`
 (0.95, 0.48, 0.16), both fixed in every theme, Error in `danger_color`. A
-Working tab shows three dots in the trailing slot, 3.5 px wide on a 5.5 px
-pitch, in the row's text color, each fading between 0.30 and 0.85 on a
-1.2 s cycle, offset 0.2 s per dot and sampled on the 90 ms animation clock;
-under the pointer they fade out as the close button fades in, over the row's
-150 ms hover. Any other tab leaves the slot empty at rest, or shows the
+Working tab shows the chosen loader of 4.8 in the trailing slot, in the row's
+text color unless **Tint loader** is on; under the pointer it fades out as the
+close button fades in, over the row's 150 ms hover. Any other tab leaves the slot empty at rest, or shows the
 `volume-x` glyph when it is muted. A tab row has no status word, no lane, no
-title shimmer and no spinner. A record turns seen while its pane sits in the
+title shimmer. A record turns seen while its pane sits in the
 selected tab of an active window; the receipt (`seen.json`, 1024 at most) keeps
 it seen across restarts until the program reports it again, and the tab's
 `Mark as Unread` menu item holds it unseen until the user leaves and comes
@@ -951,9 +957,9 @@ failed, or finished shows a status badge and no glyph: `Need you` in amber,
 `Error` in `danger_color`, and `Done` in light blue with the unseen count, each
 in 12 px Medium on its own color at 0.16 (0.08 on a light theme), 18 px tall
 with 6 px of padding, in a radius 6 squircle sitting on the whole pixel below
-the line center. While it thinks, the dot matrix stands alone in the agent's
-accent when every working agent of the row shares one runtime that declares
-one, and `text_muted_color` otherwise. A tab's pull request never takes the slot: it
+the line center. While it thinks, the loader stands alone in `text_muted_color`,
+or in the agent's accent when **Tint loader** is on and every working agent of
+the row shares one runtime that declares one. A tab's pull request never takes the slot: it
 replaces the branch glyph in front of the branch, in GitHub's state color, with
 the merge glyph once merged and the pull request glyph otherwise, and the state
 lives in the branch tooltip. A folded workspace with no agent to report shows
@@ -972,7 +978,7 @@ with the Agents section below), `Agent list`, which shows the Agents section
 (`sidebar_show.agents`, on by default), and `Usage`, the usage capsule;
 while the activity view is open, the Agents section is hidden.
 `Badge` sits behind the `activity-01` glyph (`sidebar_show.status`, on by
-default); turned off, workspace rows lose their lane, its badge, matrix and
+default); turned off, workspace rows lose their lane, its badge, loader and
 status tooltip, and a folded workspace's pull request takes the trailing slot
 by the same rule as a row with no agent. Off means the status shows once, not
 never: while the Agents section is folded or hidden (`sidebar_show.agents:
@@ -1071,8 +1077,8 @@ name when the title is empty) followed by ` · ` and the workspace name at
 gap between ranks exists any more. A title and workspace wider than the row
 end in an ellipsis on one line, shared by the tree's title and label rule, and the
 tooltip of a long name gives `title · workspace` in full. The status is the tree's
-`Need you`, `Error` or `Done` badge; for `Working`, the matrix in the
-runtime's tint with the title shimmering as a tab's does, `text_muted_color` under a
+`Need you`, `Error` or `Done` badge; for `Working`, the loader in
+`text_muted_color`, or in the runtime's tint with **Tint loader** on, with the title shimmering as a tab's does, `text_muted_color` under a
 white band, both holding still under `reduce_motion` and the title keeping
 `text_color` when `sidebar_show.agent_shimmer` is off; for `Idle`, nothing. A finished row moves from `Done` to
 `Idle` once its tab has been seen. No field an OSC 7501 report declares
@@ -2507,5 +2513,5 @@ already need the same behavior.
 - The Wayland blur probe runs once per process: a compositor that gains or
   loses its blur protocol while Paneflow runs is not followed.
 - `reduce_motion` stops hover interpolation, the toggle slide, the sidebar slide, the resize edge
-  nudge, the resize detent settle, the Workspaces row motion, menu reveals, the empty-state and comet spinners, and the thinking matrix only; the other animations
+  nudge, the resize detent settle, the Workspaces row motion, menu reveals, the empty-state and comet spinners, and the sidebar loader only; the other animations
   listed in 4.8 ignore it.

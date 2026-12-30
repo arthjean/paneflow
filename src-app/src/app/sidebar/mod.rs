@@ -7,6 +7,7 @@ pub(crate) mod detached;
 mod drop;
 pub(crate) mod keyboard;
 mod lane;
+pub(crate) mod loader;
 mod meta;
 mod pane_fan;
 mod pull_request;

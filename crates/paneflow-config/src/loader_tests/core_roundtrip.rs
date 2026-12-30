@@ -39,6 +39,8 @@ fn test_serialization_roundtrip() {
         interface_style: None,
         sidebar_tab_style: None,
         activity_tab_style: None,
+        sidebar_loader: None,
+        sidebar_loader_tint: None,
         glass_panes: Some(true),
         app_icon: None,
         pane_buttons: PaneButtonsConfig {

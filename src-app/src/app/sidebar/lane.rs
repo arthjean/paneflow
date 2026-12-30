@@ -3,12 +3,13 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Task, div, prelude::FluentBuilder, px, rgb, svg,
+    StatefulInteractiveElement, Styled, Task, div, prelude::FluentBuilder, px, svg,
 };
 
 use crate::app::pull_request::{PrState, PullRequest};
 use crate::ui_primitives::{TooltipDelayExt, animation_clock};
 
+use super::loader::{LoaderLook, loader_height, render_loader};
 use super::{SIDEBAR_LANE_GLYPH_SIZE, SidebarAgentState, SidebarAgentSummary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +76,11 @@ pub(super) fn pull_request_tooltip(pr: PullRequest) -> SharedString {
     format!("Pull request #{} {state}", pr.number).into()
 }
 
-pub(super) fn lane_visual(lane: Lane, ui: crate::theme::ColorPalette) -> (gpui::Hsla, AnyElement) {
+pub(super) fn lane_visual(
+    lane: Lane,
+    loader: LoaderLook,
+    ui: crate::theme::ColorPalette,
+) -> (gpui::Hsla, AnyElement) {
     let icon = |path: &'static str, color: gpui::Hsla| {
         svg()
             .size(px(SIDEBAR_LANE_GLYPH_SIZE))
@@ -94,10 +99,8 @@ pub(super) fn lane_visual(lane: Lane, ui: crate::theme::ColorPalette) -> (gpui::
                 (ui.danger_color, icon("icons/x_circle.svg", ui.danger_color))
             }
             SidebarAgentState::Thinking => {
-                let color = summary
-                    .tint
-                    .map_or(ui.text_muted_color, |tint| rgb(tint).into());
-                (color, render_comet_trail_loader(color))
+                let color = loader.color(summary.tint, ui.text_muted_color);
+                (color, render_loader(loader.style, color))
             }
             SidebarAgentState::Finished => {
                 let color = crate::app::constants::sidebar_finished_color();
@@ -125,9 +128,16 @@ pub(super) fn render_lane(
     lane: Lane,
     row_key: &str,
     tooltip: SharedString,
+    loader: LoaderLook,
     ui: crate::theme::ColorPalette,
 ) -> AnyElement {
-    let (color, glyph) = lane_visual(lane, ui);
+    let (color, glyph) = lane_visual(lane, loader, ui);
+    let glyph_top = match lane {
+        Lane::Agent(summary) if summary.state == SidebarAgentState::Thinking => {
+            super::sidebar_glyph_top(loader_height(loader.style))
+        }
+        _ => super::sidebar_lane_glyph_top(),
+    };
     let slot = div()
         .id(SharedString::from(format!("lane-{row_key}")))
         .flex_none()
@@ -150,24 +160,21 @@ pub(super) fn render_lane(
             .child(render_status_badge(lane.label(), row_key, color))
             .into_any_element();
     }
-    slot.child(
-        div()
-            .flex_none()
-            .mt(px(super::sidebar_lane_glyph_top()))
-            .child(glyph),
-    )
-    .when(!lane.label().is_empty(), |slot| {
-        let ink_height_em = if lane.word().is_empty() {
-            super::GEIST_CAP_HEIGHT_EM
-        } else {
-            super::GEIST_X_HEIGHT_EM
-        };
-        let label_axis =
-            super::sidebar_text_ink_axis(crate::ui_primitives::LABEL_XS.as_f32(), ink_height_em);
-        let drop = (super::sidebar_lane_glyph_center() - label_axis).round();
-        slot.child(div().relative().top(px(drop)).child(lane.label()))
-    })
-    .into_any_element()
+    slot.child(div().flex_none().mt(px(glyph_top)).child(glyph))
+        .when(!lane.label().is_empty(), |slot| {
+            let ink_height_em = if lane.word().is_empty() {
+                super::GEIST_CAP_HEIGHT_EM
+            } else {
+                super::GEIST_X_HEIGHT_EM
+            };
+            let label_axis = super::sidebar_text_ink_axis(
+                crate::ui_primitives::LABEL_XS.as_f32(),
+                ink_height_em,
+            );
+            let drop = (super::sidebar_lane_glyph_center() - label_axis).round();
+            slot.child(div().relative().top(px(drop)).child(lane.label()))
+        })
+        .into_any_element()
 }
 
 pub(super) fn render_status_badge(label: String, key: &str, color: gpui::Hsla) -> AnyElement {
@@ -207,6 +214,7 @@ pub(super) fn render_lane_slot(
     lane: Option<Lane>,
     row_key: &str,
     tooltip: impl FnOnce(SidebarAgentSummary) -> SharedString,
+    loader: LoaderLook,
     ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     match lane {
@@ -217,7 +225,7 @@ pub(super) fn render_lane_slot(
             };
             div()
                 .flex_none()
-                .child(render_lane(lane, row_key, tooltip, ui))
+                .child(render_lane(lane, row_key, tooltip, loader, ui))
                 .into_any_element()
         }
         None => div().flex_none().into_any_element(),
@@ -238,7 +246,7 @@ const SPINNER_STEP_MS: u64 = animation_clock::ANIMATION_STEP_MS;
 const SPINNER_CYCLE_MS: u64 = SPINNER_STEP_MS * SPINNER_STEPS;
 
 thread_local! {
-    static SPINNER_DRAWN: Cell<bool> = const { Cell::new(false) };
+    static SPINNER_STEP: Cell<Option<Duration>> = const { Cell::new(None) };
     static SHIMMER_DRAWN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -249,16 +257,16 @@ fn spinner_head(elapsed: Duration) -> usize {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClockDemand {
-    spinner: bool,
+    spinner: Option<Duration>,
     shimmer: bool,
     hop: bool,
 }
 
 impl ClockDemand {
     fn until_next_wake(self, elapsed: Duration) -> Duration {
-        let spinner = self.spinner.then(|| {
-            animation_clock::until_next_tick(elapsed, Duration::from_millis(SPINNER_STEP_MS))
-        });
+        let spinner = self
+            .spinner
+            .map(|step| animation_clock::until_next_tick(elapsed, step));
         let shimmer = self
             .shimmer
             .then(|| crate::ui_primitives::shimmer::until_next_shimmer_frame(elapsed));
@@ -274,8 +282,24 @@ impl ClockDemand {
     }
 }
 
-fn take_spinner_drawn() -> bool {
-    SPINNER_DRAWN.with(|drawn| drawn.replace(false))
+pub(super) fn mark_spinner_drawn(step: Duration) {
+    SPINNER_STEP.with(|fastest| {
+        fastest.set(Some(fastest.get().map_or(step, |known| known.min(step))));
+    });
+}
+
+fn mark_stepped_spinner_drawn() {
+    mark_spinner_drawn(Duration::from_millis(SPINNER_STEP_MS));
+}
+
+fn take_spinner_step() -> Option<Duration> {
+    SPINNER_STEP.with(Cell::take)
+}
+
+pub(super) fn spinner_step_of<T>(draw: impl FnOnce() -> T) -> (T, Option<Duration>) {
+    let pending = take_spinner_step();
+    let drawn = draw();
+    (drawn, SPINNER_STEP.with(|step| step.replace(pending)))
 }
 
 pub(super) fn mark_shimmer_drawn() {
@@ -293,12 +317,33 @@ pub(crate) struct SpinnerClock {
 
 impl SpinnerClock {
     pub(crate) fn sync<V: 'static>(&mut self, cx: &mut Context<V>) {
-        let demand = ClockDemand {
-            spinner: take_spinner_drawn(),
-            shimmer: take_shimmer_drawn(),
-            hop: super::pane_fan::take_hop_drawn(),
-        };
-        if !demand.spinner && !demand.shimmer && !demand.hop {
+        self.run(
+            ClockDemand {
+                spinner: take_spinner_step(),
+                shimmer: take_shimmer_drawn(),
+                hop: super::pane_fan::take_hop_drawn(),
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn follow_spinner<V: 'static>(
+        &mut self,
+        spinner: Option<Duration>,
+        cx: &mut Context<V>,
+    ) {
+        self.run(
+            ClockDemand {
+                spinner,
+                shimmer: false,
+                hop: false,
+            },
+            cx,
+        );
+    }
+
+    fn run<V: 'static>(&mut self, demand: ClockDemand, cx: &mut Context<V>) {
+        if demand.spinner.is_none() && !demand.shimmer && !demand.hop {
             self.ticker = None;
             return;
         }
@@ -375,15 +420,15 @@ pub(super) fn working_pulse() -> f32 {
     if crate::ui_primitives::reduce_motion() {
         return 1.;
     }
-    SPINNER_DRAWN.with(|drawn| drawn.set(true));
+    mark_stepped_spinner_drawn();
     working_pulse_opacity(animation_clock::animation_epoch().elapsed())
 }
 
-pub(super) fn render_working_dots(color: gpui::Hsla, alpha: f32) -> AnyElement {
+pub(super) fn render_working_dots(color: gpui::Hsla) -> AnyElement {
     let elapsed = if crate::ui_primitives::reduce_motion() {
         Duration::from_millis(SPINNER_STEP_MS * 3)
     } else {
-        SPINNER_DRAWN.with(|drawn| drawn.set(true));
+        mark_stepped_spinner_drawn();
         animation_clock::animation_epoch().elapsed()
     };
     div()
@@ -399,12 +444,12 @@ pub(super) fn render_working_dots(color: gpui::Hsla, alpha: f32) -> AnyElement {
                 .size(px(WORKING_DOT_SIZE))
                 .rounded_full()
                 .debug_selector(move || format!("sidebar-row-working-dot-{dot}"))
-                .bg(color.opacity(working_dot_opacity(elapsed, dot) * alpha))
+                .bg(color.opacity(working_dot_opacity(elapsed, dot)))
         }))
         .into_any_element()
 }
 
-pub(in crate::app) fn render_comet_trail_loader(color: gpui::Hsla) -> AnyElement {
+pub(super) fn render_comet_trail_loader(color: gpui::Hsla) -> AnyElement {
     comet_trail_loader(color, !crate::ui_primitives::reduce_motion())
 }
 
@@ -418,7 +463,7 @@ fn comet_trail_loader(color: gpui::Hsla, animate: bool) -> AnyElement {
         .justify_center()
         .gap(px(COMET_TRAIL_DOT_GAP));
     let head = if animate {
-        SPINNER_DRAWN.with(|drawn| drawn.set(true));
+        mark_stepped_spinner_drawn();
         spinner_head(animation_clock::animation_epoch().elapsed())
     } else {
         0
@@ -522,12 +567,12 @@ mod tests {
     #[test]
     fn the_shared_clock_wakes_for_whichever_of_spinner_and_shimmer_comes_first() {
         let spinner = ClockDemand {
-            spinner: true,
+            spinner: Some(Duration::from_millis(SPINNER_STEP_MS)),
             shimmer: false,
             hop: false,
         };
         let both = ClockDemand {
-            spinner: true,
+            spinner: Some(Duration::from_millis(SPINNER_STEP_MS)),
             shimmer: true,
             hop: false,
         };
@@ -542,7 +587,7 @@ mod tests {
         );
         assert!(both.until_next_wake(band_on_text) <= Duration::from_millis(34));
         let hop = ClockDemand {
-            spinner: false,
+            spinner: None,
             shimmer: false,
             hop: true,
         };
@@ -556,6 +601,50 @@ mod tests {
             spinner.until_next_wake(between_passes),
             "between passes the shimmer adds no wake-ups to the spinner's"
         );
+    }
+
+    #[test]
+    fn a_smooth_loader_asks_for_three_frames_where_a_stepped_one_asks_for_one() {
+        use paneflow_config::schema::SidebarLoader;
+
+        for &style in SidebarLoader::ALL {
+            take_spinner_step();
+            let _ = render_loader(style, gpui::white());
+            let expected = match style {
+                SidebarLoader::Dots | SidebarLoader::Matrix => 90,
+                _ => 30,
+            };
+            assert_eq!(
+                take_spinner_step(),
+                Some(Duration::from_millis(expected)),
+                "{style:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_loader_preview_leaves_the_pending_sidebar_step_alone() {
+        use paneflow_config::schema::SidebarLoader;
+
+        take_spinner_step();
+        mark_stepped_spinner_drawn();
+        let (_, step) = spinner_step_of(|| render_loader(SidebarLoader::Infinity, gpui::white()));
+        assert_eq!(step, Some(Duration::from_millis(30)));
+        assert_eq!(
+            take_spinner_step(),
+            Some(Duration::from_millis(SPINNER_STEP_MS))
+        );
+    }
+
+    #[test]
+    fn a_loader_built_after_the_sidebar_sync_can_ask_for_its_clock_ahead() {
+        use paneflow_config::schema::SidebarLoader;
+
+        for &style in SidebarLoader::ALL {
+            let (_, drawn) = spinner_step_of(|| render_loader(style, gpui::white()));
+            let ((), asked) = spinner_step_of(|| super::super::loader::ask_for_clock(style));
+            assert_eq!(asked, drawn, "{style:?}");
+        }
     }
 
     #[test]
@@ -576,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn the_working_matrix_takes_the_runtime_accent_and_falls_back_to_muted() {
+    fn the_working_loader_takes_the_runtime_accent_only_when_tinted_and_is_muted_otherwise() {
         let ui = crate::theme::active_palette();
         let accent = crate::agent_launcher::TerminalAgent::ClaudeCode
             .accent()
@@ -588,9 +677,17 @@ mod tests {
                 tint,
             })
         };
-        let accent_color: gpui::Hsla = rgb(accent).into();
-        assert_eq!(lane_visual(working(Some(accent)), ui).0, accent_color);
-        assert_eq!(lane_visual(working(None), ui).0, ui.text_muted_color);
+        let accent_color: gpui::Hsla = gpui::rgb(accent).into();
+        let color = |tint, tinted| {
+            let loader = LoaderLook {
+                tinted,
+                ..LoaderLook::DEFAULT
+            };
+            lane_visual(working(tint), loader, ui).0
+        };
+        assert_eq!(color(Some(accent), false), ui.text_muted_color);
+        assert_eq!(color(Some(accent), true), accent_color);
+        assert_eq!(color(None, true), ui.text_muted_color);
     }
 
     #[test]

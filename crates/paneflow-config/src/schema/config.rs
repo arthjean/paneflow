@@ -60,6 +60,10 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub activity_tab_style: Option<InterfaceStyle>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub sidebar_loader: Option<SidebarLoader>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub sidebar_loader_tint: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub glass_panes: Option<bool>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub app_icon: Option<AppIcon>,
@@ -532,6 +536,14 @@ impl PaneFlowConfig {
         self.glass_panes.unwrap_or(false)
     }
 
+    pub fn resolved_sidebar_loader(&self) -> SidebarLoader {
+        self.sidebar_loader.unwrap_or_default()
+    }
+
+    pub fn sidebar_loader_tint_enabled(&self) -> bool {
+        self.sidebar_loader_tint.unwrap_or(false)
+    }
+
     pub fn resolved_interface_style(&self) -> InterfaceStyle {
         self.interface_style.unwrap_or_default()
     }
@@ -750,6 +762,95 @@ impl InterfaceStyle {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarLoader {
+    Infinity,
+    Wave,
+    Elastic,
+    Helix,
+    #[default]
+    Waltz,
+    Droplet,
+    Rain,
+    Pulse,
+    Cube,
+    Globe,
+    Saturn,
+    Tornado,
+    Parade,
+    Halo,
+    Crown,
+    Dots,
+    Matrix,
+}
+
+impl SidebarLoader {
+    pub const ALL: &'static [Self] = &[
+        Self::Infinity,
+        Self::Wave,
+        Self::Elastic,
+        Self::Helix,
+        Self::Waltz,
+        Self::Droplet,
+        Self::Rain,
+        Self::Pulse,
+        Self::Cube,
+        Self::Globe,
+        Self::Saturn,
+        Self::Tornado,
+        Self::Parade,
+        Self::Halo,
+        Self::Crown,
+        Self::Dots,
+        Self::Matrix,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Infinity => "Infinity",
+            Self::Wave => "Wave",
+            Self::Elastic => "Elastic",
+            Self::Helix => "Helix",
+            Self::Waltz => "Waltz",
+            Self::Droplet => "Droplet",
+            Self::Rain => "Rain",
+            Self::Pulse => "Pulse",
+            Self::Cube => "Cube",
+            Self::Globe => "Globe",
+            Self::Saturn => "Saturn",
+            Self::Tornado => "Tornado",
+            Self::Parade => "Parade",
+            Self::Halo => "Halo",
+            Self::Crown => "Crown",
+            Self::Dots => "Three dots",
+            Self::Matrix => "Matrix",
+        }
+    }
+
+    pub fn wire_str(self) -> &'static str {
+        match self {
+            Self::Infinity => "infinity",
+            Self::Wave => "wave",
+            Self::Elastic => "elastic",
+            Self::Helix => "helix",
+            Self::Waltz => "waltz",
+            Self::Droplet => "droplet",
+            Self::Rain => "rain",
+            Self::Pulse => "pulse",
+            Self::Cube => "cube",
+            Self::Globe => "globe",
+            Self::Saturn => "saturn",
+            Self::Tornado => "tornado",
+            Self::Parade => "parade",
+            Self::Halo => "halo",
+            Self::Crown => "crown",
+            Self::Dots => "dots",
+            Self::Matrix => "matrix",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AppIcon {
     #[default]
@@ -957,6 +1058,28 @@ mod tests {
             serde_json::to_value(InterfaceStyle::Rounded).unwrap(),
             serde_json::json!("rounded")
         );
+    }
+
+    #[test]
+    fn the_sidebar_loader_defaults_to_a_neutral_waltz_and_tolerates_garbage() {
+        for json in [
+            r#"{}"#,
+            r#"{"sidebar_loader": "bounce", "sidebar_loader_tint": "yes"}"#,
+        ] {
+            let config: PaneFlowConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(config.resolved_sidebar_loader(), SidebarLoader::Waltz);
+            assert!(!config.sidebar_loader_tint_enabled());
+        }
+    }
+
+    #[test]
+    fn every_sidebar_loader_round_trips_through_its_wire_name() {
+        for &loader in SidebarLoader::ALL {
+            let json = serde_json::json!({ "sidebar_loader": loader.wire_str() });
+            let config: PaneFlowConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(config.sidebar_loader, Some(loader));
+            assert_eq!(serde_json::json!(loader), loader.wire_str());
+        }
     }
 
     #[test]

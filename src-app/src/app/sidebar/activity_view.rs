@@ -204,7 +204,9 @@ impl PaneFlowApp {
                     .items_center()
                     .child(title)
                     .when(working, |line| {
-                        line.child(lane::render_working_dots(ink, 1.))
+                        let look = loader::LoaderLook::of(&self.cached_config);
+                        let accent = loader::shared_accent([row.agent]);
+                        line.child(loader::render_loader(look.style, look.color(accent, ink)))
                     }),
             )
             .child(

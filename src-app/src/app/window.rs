@@ -98,6 +98,7 @@ pub(crate) enum GeneralDropdown {
     InterfaceStyle,
     SidebarTabStyle,
     ActivityTabStyle,
+    SidebarLoader,
     BackgroundStyle,
     Appearance,
     StatusSound(crate::pane_state::PaneState),

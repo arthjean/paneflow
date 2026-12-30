@@ -955,6 +955,14 @@ impl<'a> Shown<'a> {
         self.cx.run_until_parked();
     }
 
+    fn set_loader(&mut self, loader: paneflow_config::schema::SidebarLoader) {
+        self.app.update(self.cx, |app, cx| {
+            app.cached_config.sidebar_loader = Some(loader);
+            cx.notify();
+        });
+        self.draw();
+    }
+
     fn select(&mut self, tab: usize) {
         let app = self.app.clone();
         self.cx.update(|window, cx| {
@@ -965,9 +973,12 @@ impl<'a> Shown<'a> {
 }
 
 #[gpui::test]
-fn pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot)
-    {
+fn pin_a_working_row_shows_the_chosen_loader_and_an_idle_row_an_empty_slot(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_working_row_shows_the_chosen_loader_and_an_idle_row_an_empty_slot,
+    ) {
         return;
     }
     let mut shown = Shown::mount(cx);
@@ -976,13 +987,20 @@ fn pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot(cx: &mut Tes
     let terminal = shown.terminal(0, 0);
     shown.draw();
     assert!(
-        shown.cx.debug_bounds("sidebar-row-working-dots").is_none(),
+        shown.cx.debug_bounds("sidebar-loader-waltz").is_none(),
         "a non-working row keeps its trailing slot empty"
     );
     shown.report(
         &terminal,
         json!({"program_records": [record("", "working", 1)]}),
     );
+    let loader = shown
+        .cx
+        .debug_bounds("sidebar-loader-waltz")
+        .expect("a working row shows the default loader");
+    assert_eq!(loader.size, gpui::size(px(14.), px(14.)));
+    shown.set_loader(paneflow_config::schema::SidebarLoader::Dots);
+    assert!(shown.cx.debug_bounds("sidebar-loader-waltz").is_none());
     let dots = shown
         .cx
         .debug_bounds("sidebar-row-working-dots")

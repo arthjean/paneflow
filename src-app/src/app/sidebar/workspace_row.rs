@@ -128,6 +128,7 @@ impl PaneFlowApp {
                 lane,
                 &format!("ws-{ws_id}"),
                 |summary| sidebar_agent_status_tooltip(summary, &agent_status),
+                loader::LoaderLook::of(&self.cached_config),
                 ui,
             )
         });

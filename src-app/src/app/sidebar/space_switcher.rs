@@ -171,6 +171,7 @@ fn render_attention_mark(
             count: total,
             tint: None,
         }),
+        super::loader::LoaderLook::DEFAULT,
         ui,
     );
     Some(

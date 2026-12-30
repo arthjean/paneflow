@@ -74,6 +74,8 @@ mod tests {
             interface_style: Some(InterfaceStyle::Classic),
             sidebar_tab_style: Some(InterfaceStyle::Rounded),
             activity_tab_style: Some(InterfaceStyle::Classic),
+            sidebar_loader: Some(SidebarLoader::Helix),
+            sidebar_loader_tint: Some(true),
             glass_panes: Some(false),
             app_icon: Some(AppIcon::Dusk),
             pane_buttons: PaneButtonsConfig {

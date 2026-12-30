@@ -498,7 +498,7 @@ fn pin_the_later_of_two_working_panes_comes_first_with_its_msg(cx: &mut TestAppC
     assert_eq!(project.left(), message.left());
     assert_eq!(project.top(), age.top());
     assert!(project.bottom() <= message.top() && message.bottom() <= card.bottom());
-    assert!(desk.painted("sidebar-row-working-dots".into()).is_some());
+    assert!(desk.painted("sidebar-loader-waltz".into()).is_some());
     assert!(desk.painted("activity-clear-button".into()).is_none());
 }
 

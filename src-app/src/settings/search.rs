@@ -51,6 +51,14 @@ pub(crate) const ACTIVITY_TABS: SettingCopy = SettingCopy {
     title: "Activity tabs",
     description: "Use Classic or Rounded tabs in Show activity, or follow the interface style.",
 };
+pub(crate) const SIDEBAR_LOADER: SettingCopy = SettingCopy {
+    title: "Loader",
+    description: "Animation shown in the sidebar while a tab or an agent is working.",
+};
+pub(crate) const SIDEBAR_LOADER_TINT: SettingCopy = SettingCopy {
+    title: "Tint loader",
+    description: "Draw the loader in the agent's color instead of the neutral text color.",
+};
 pub(crate) const GLASS_PANES: SettingCopy = SettingCopy {
     title: "Glass",
     description: "Light the pane edges with either Themed or Blended backgrounds.",
@@ -301,6 +309,8 @@ const INTERFACE_COPIES: &[&SettingCopy] = &[
     &INTERFACE_STYLE,
     &SIDEBAR_TABS,
     &ACTIVITY_TABS,
+    &SIDEBAR_LOADER,
+    &SIDEBAR_LOADER_TINT,
     &GLASS_PANES,
     &BACKGROUND_STYLE,
     &REDUCE_MOTION,
@@ -682,7 +692,13 @@ mod tests {
 
     #[test]
     fn interface_and_theme_controls_are_searchable_on_their_own_pages() {
-        for copy in [GLASS_PANES, BACKGROUND_STYLE, REDUCE_MOTION] {
+        for copy in [
+            SIDEBAR_LOADER,
+            SIDEBAR_LOADER_TINT,
+            GLASS_PANES,
+            BACKGROUND_STYLE,
+            REDUCE_MOTION,
+        ] {
             let query = normalize(copy.title);
             assert!(
                 section_matches(SettingsSection::Interface, &query),

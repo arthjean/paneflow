@@ -8,6 +8,7 @@ use gpui::{
 
 use super::agents::{AgentRank, agent_candidates, order_agents};
 use super::lane::{mark_shimmer_drawn, render_lane, render_status_badge};
+use super::loader::LoaderLook;
 use super::*;
 use crate::agent_launcher::TerminalAgent;
 use crate::app::workspace_ops::WorkspaceFocusTarget;
@@ -265,6 +266,7 @@ pub(super) struct AgentRowDetails {
     pub(super) logo: bool,
     pub(super) workspace: bool,
     pub(super) shimmer: bool,
+    pub(super) loader: LoaderLook,
 }
 
 impl AgentRowDetails {
@@ -273,6 +275,7 @@ impl AgentRowDetails {
         logo: true,
         workspace: true,
         shimmer: true,
+        loader: LoaderLook::DEFAULT,
     };
 
     pub(super) fn from_show(show: paneflow_config::schema::SidebarShow) -> Self {
@@ -281,6 +284,7 @@ impl AgentRowDetails {
             logo: show.agent_logo_enabled(),
             workspace: show.agent_workspace_enabled(),
             shimmer: show.agent_shimmer_enabled(),
+            loader: LoaderLook::DEFAULT,
         }
     }
 }
@@ -857,6 +861,7 @@ fn render_agent_status(row: &AgentRow, ui: crate::theme::ColorPalette) -> Option
             }),
             &format!("agent-{}", row.surface_id),
             agent_state_words(state).into(),
+            row.details.loader,
             ui,
         )),
         AgentRowStatus::NoStatus => {
@@ -1259,6 +1264,7 @@ impl PaneFlowApp {
             self.shown_workspace_idx(),
             AgentRowDetails {
                 glass: self.cached_config.glass_panes_enabled(),
+                loader: LoaderLook::of(&self.cached_config),
                 ..AgentRowDetails::from_show(self.cached_config.sidebar_show)
             },
             now,
@@ -1708,6 +1714,7 @@ mod tests {
                 logo: true,
                 workspace: false,
                 shimmer: true,
+                loader: LoaderLook::DEFAULT,
             }
         );
         let still = paneflow_config::schema::SidebarShow {
@@ -3215,18 +3222,39 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn a_working_row_shows_the_matrix_in_place_of_a_badge(cx: &mut TestAppContext) {
-        let (cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Working]), false, 800.);
+    fn assert_a_working_row_ends_in_its_loader(
+        cx: &mut TestAppContext,
+        style: paneflow_config::schema::SidebarLoader,
+        width: f32,
+    ) {
+        let mut rows = ranked_rows(&[AgentRank::Working]);
+        for row in &mut rows {
+            row.details.loader.style = style;
+        }
+        let (cx, _, _) = harness(cx, rows, false, 800.);
         let row = cx.debug_bounds("agent-row-1").expect("row 1");
         let status = cx.debug_bounds("agent-status-1").expect("status");
         assert_eq!(row.size.height, px(32.));
         assert!(cx.debug_bounds("status-badge-agent-1").is_none());
-        assert_eq!(status.size.width, px(SIDEBAR_LANE_GLYPH_SIZE));
+        assert_eq!(status.size.width, px(width));
         assert!(close(
             status.right(),
             row.right() - px(SIDEBAR_ROW_PADDING_RIGHT)
         ));
+    }
+
+    #[gpui::test]
+    fn a_working_row_shows_the_default_loader_in_place_of_a_badge(cx: &mut TestAppContext) {
+        assert_a_working_row_ends_in_its_loader(cx, LoaderLook::DEFAULT.style, 14.);
+    }
+
+    #[gpui::test]
+    fn a_working_row_shows_the_matrix_in_place_of_a_badge(cx: &mut TestAppContext) {
+        assert_a_working_row_ends_in_its_loader(
+            cx,
+            paneflow_config::schema::SidebarLoader::Matrix,
+            SIDEBAR_LANE_GLYPH_SIZE,
+        );
     }
 
     #[gpui::test]

@@ -449,6 +449,17 @@
       "enum": ["classic", "rounded", null],
       "default": null
     },
+    "sidebar_loader": {
+      "type": ["string", "null"],
+      "description": "Animation shown in the sidebar while a tab or an agent is working. Reduce motion holds it still. Hot-reloads.",
+      "enum": ["infinity", "wave", "elastic", "helix", "waltz", "droplet", "rain", "pulse", "cube", "globe", "saturn", "tornado", "parade", "halo", "crown", "dots", "matrix", null],
+      "default": "waltz"
+    },
+    "sidebar_loader_tint": {
+      "type": ["boolean", "null"],
+      "description": "Draw the sidebar loader in the working agent's color. When false, or when agents of several kinds work in the same row, it uses the neutral text color. Hot-reloads.",
+      "default": false
+    },
     "glass_panes": {
       "type": ["boolean", "null"],
       "description": "Add a glass rim to rounded pane cards with either background style. Hot-reloads.",

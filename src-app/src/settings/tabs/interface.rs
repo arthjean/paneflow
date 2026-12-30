@@ -1,8 +1,9 @@
 use gpui::{
     Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
 };
-use paneflow_config::schema::{BackgroundStyle, InterfaceStyle};
+use paneflow_config::schema::{BackgroundStyle, InterfaceStyle, SidebarLoader};
 
+use crate::app::sidebar::loader::{LoaderLook, LoaderPreview};
 use crate::settings::components::{
     deferred_select_menu, select_chevron, select_menu, select_option, select_trigger,
 };
@@ -51,6 +52,24 @@ impl PaneFlowApp {
             );
         }
         let (style_matched, style_rows) = card.into_rows();
+        let loader = LoaderLook::of(&self.cached_config);
+        let (loader_matched, loader_rows) = SearchCard::in_section("Sidebar loader")
+            .row(
+                &search::SIDEBAR_LOADER,
+                self.render_sidebar_loader_select(loader.style, ink, ui, cx),
+            )
+            .row(
+                &search::SIDEBAR_LOADER_TINT,
+                self.appearance_toggle_row(
+                    "sidebar-loader-tint-toggle",
+                    &search::SIDEBAR_LOADER_TINT,
+                    loader.tinted,
+                    "sidebar_loader_tint",
+                    ink,
+                    cx,
+                ),
+            )
+            .into_rows();
         let (background_matched, background_rows) = SearchCard::in_section("Background")
             .row(
                 &search::GLASS_PANES,
@@ -96,6 +115,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .child(section("Style", style_matched, style_rows))
+            .child(section("Sidebar loader", loader_matched, loader_rows))
             .child(section("Background", background_matched, background_rows))
             .child(section(
                 "Preferences",
@@ -176,6 +196,90 @@ impl PaneFlowApp {
             ink,
             None,
             Text::new(copy.title),
+            Some(trigger.into_any_element()),
+        )
+        .into_any_element()
+    }
+
+    fn render_sidebar_loader_select(
+        &self,
+        current: SidebarLoader,
+        ink: Ink,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        const DROPDOWN: GeneralDropdown = GeneralDropdown::SidebarLoader;
+        let is_open = self.general_dropdown == Some(DROPDOWN);
+        let label = |loader: SidebarLoader| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(ui.text_color)
+                .child(loader.label())
+        };
+        let mut trigger = select_trigger(
+            "sidebar-loader-select",
+            search::SIDEBAR_LOADER.title,
+            is_open,
+            ui,
+        )
+        .on_press(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.general_dropdown = (!is_open).then_some(DROPDOWN);
+            this.settings_focus.focus(window, cx);
+            cx.notify();
+        }))
+        .child(LoaderPreview::new(
+            "sidebar-loader-current",
+            current,
+            ui.text_color,
+        ))
+        .child(label(current).text_size(crate::ui_primitives::BODY))
+        .child(select_chevron(ui));
+
+        if is_open {
+            let mut menu = select_menu("sidebar-loader-list", ui).on_mouse_down_out(cx.listener(
+                |this, _, _w, cx| {
+                    if this.general_dropdown == Some(DROPDOWN) {
+                        this.general_dropdown = None;
+                        cx.notify();
+                    }
+                },
+            ));
+            for (idx, &loader) in SidebarLoader::ALL.iter().enumerate() {
+                menu = menu.option(
+                    select_option(
+                        ("sidebar-loader", idx),
+                        loader.label(),
+                        current == loader,
+                        ui,
+                    )
+                    .cursor(CursorStyle::Arrow)
+                    .child(LoaderPreview::new(
+                        ("sidebar-loader-preview", idx),
+                        loader,
+                        ui.text_color,
+                    ))
+                    .child(label(loader)),
+                    cx.listener(move |this, _: &(), _window, cx| {
+                        this.general_dropdown = None;
+                        this.persist_setting_or_revert(
+                            false,
+                            "sidebar_loader",
+                            serde_json::json!(loader),
+                            cx,
+                        );
+                    }),
+                );
+            }
+            trigger = trigger.child(deferred_select_menu(menu));
+        }
+
+        kit::row(
+            ink,
+            None,
+            Text::new(search::SIDEBAR_LOADER.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()

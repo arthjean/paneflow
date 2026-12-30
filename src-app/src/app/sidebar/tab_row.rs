@@ -146,6 +146,7 @@ impl PaneFlowApp {
             .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
         let notifications = self.cached_config.notifications;
         let mut tab_state = crate::pane_state::PaneState::Idle;
+        let mut working_agents = Vec::new();
         for pane in &panes {
             let pane = pane.read(cx);
             let state = if notifications.tab_activity_enabled() {
@@ -154,6 +155,11 @@ impl PaneFlowApp {
                 crate::pane_state::PaneState::Idle
             };
             tab_state = tab_state.max(state);
+            if state == crate::pane_state::PaneState::Working {
+                working_agents.push(pane.active_terminal_opt().and_then(|terminal| {
+                    crate::pane_text::program_of_terminal(&terminal.read(cx).terminal)
+                }));
+            }
         }
         let ids: Vec<_> = panes.iter().map(gpui::Entity::entity_id).collect();
         let fan_panes: Vec<_> = tab
@@ -395,6 +401,11 @@ impl PaneFlowApp {
 
         let working = tab_state == crate::pane_state::PaneState::Working;
         let muted_mark = tab.muted && !working;
+        let look = loader::LoaderLook::of(&self.cached_config);
+        let loader_color = look.color(loader::shared_accent(working_agents), text_color);
+        if working {
+            loader::ask_for_clock(look.style);
+        }
         let row = sidebar_row_skin(row_shell, tab_group, shape, resting_bg, None)
             .animated_hover_element(move |row, reveal| {
                 let close_button = interface_style::scoped(row_style, || {
@@ -410,7 +421,7 @@ impl PaneFlowApp {
                 });
                 let trailing = if working || muted_mark {
                     let rest = if working {
-                        lane::render_working_dots(text_color, 1. - reveal)
+                        loader::render_loader(look.style, loader_color.opacity(1. - reveal))
                     } else {
                         svg()
                             .flex_none()
