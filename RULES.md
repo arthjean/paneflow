@@ -25,6 +25,10 @@ These rules win over `AGENTS.md`. Cite an ID when a change touches its rule.
 - **R7.1** A bug fix comes with a test that fails without it.
 - **R7.2** Tests check outcomes, never speed; a deadline only catches a hang.
 - **R7.3** Never skip, delete, or loosen a test to make a change pass.
+- **R7.4** Run only the tests that cover a change, once; rerun one only after changing the code it covers.
+- **R7.5** A reviewer reads the code and runs a test only to prove a defect.
+- **R7.6** Full test suites run in CI after delivery, not on a local machine, except for a release or when @arthjean asks.
+- **R7.7** Repeat a test, or run it on a second platform, only when the defect calls for it.
 
 ## Delivery
 
