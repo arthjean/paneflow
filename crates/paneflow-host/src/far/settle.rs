@@ -470,7 +470,7 @@ impl Machine {
     }
 
     pub(super) fn has_saved_places(&self) -> bool {
-        self.host.upgrade().is_some_and(|host| {
+        self.host.upgrade().is_none_or(|host| {
             let saved = Saved::on(&host);
             !saved.is_whole || saved.of(self).any(|place| !place.closing)
         })

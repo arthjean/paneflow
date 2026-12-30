@@ -360,10 +360,18 @@ impl<'a> Opening<'a> {
 
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
-        let mut openings = lock(&self.0.openings);
-        openings.running -= 1;
-        if openings.running == 0 {
+        {
+            let mut openings = lock(&self.0.openings);
+            openings.running -= 1;
+            if openings.running > 0 {
+                return;
+            }
             openings.placing.clear();
+        }
+        if self.0.is_connected() {
+            self.0.close_if_unused();
+        } else if self.0.is_unused() {
+            self.0.unsettle();
         }
     }
 }
@@ -939,9 +947,13 @@ impl Machine {
             && self.live_blocks.load(Ordering::Acquire) == 0
     }
 
+    fn is_unused(&self) -> bool {
+        self.holds_nothing() && !self.has_saved_places()
+    }
+
     fn close_if_unused(&self) {
         let mut workspace = lock(&self.workspace);
-        if self.holds_nothing() && !self.has_saved_places() {
+        if self.is_unused() {
             self.close_workspace(&mut workspace);
         }
     }
@@ -1331,9 +1343,7 @@ impl Far {
         });
         drop(opening);
         made.inspect_err(|_| {
-            if machine.is_connected() {
-                machine.close_if_unused();
-            } else {
+            if !machine.is_connected() {
                 machine.unsettle();
             }
         })

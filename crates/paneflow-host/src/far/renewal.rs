@@ -433,7 +433,7 @@ impl Far {
         }
         let _opening = Opening::on(machine);
         let renewed = machine.create_in_place_of(&remote, &self.request)?;
-        self.moves_to(&remote, renewed, machine.host_id());
+        self.moves_to(&remote, renewed, machine);
         self.is_found_on(machine);
         machine.retire(&remote);
         Ok(true)
@@ -452,7 +452,7 @@ impl Far {
         moved
     }
 
-    fn moves_to(&self, lost: &Remote, renewed: Remote, owner: Option<String>) {
+    fn moves_to(&self, lost: &Remote, renewed: Remote, found_on: &Machine) {
         {
             let machine = self.machine();
             let mut attached = lock(&machine.terminals);
@@ -462,7 +462,7 @@ impl Far {
         }
         *lock(&self.place) = Place {
             remote: renewed.clone(),
-            owner,
+            owner: found_on.host_id(),
             folder: None,
             renewed_at: Some(Instant::now()),
         };
@@ -474,7 +474,7 @@ impl Far {
         *lock(&self.ports) = None;
         self.lose_input_of(self.program(), false);
         if lock(&self.outbox).closes_there {
-            self.machine().stop_terminal(&renewed, false);
+            found_on.end(&renewed, false);
             return;
         }
         if let Some((host, session)) = self.shown_by.get()

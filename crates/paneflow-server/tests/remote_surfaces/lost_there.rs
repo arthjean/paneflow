@@ -68,6 +68,87 @@ fn cut(offline: &AtomicBool, open: &Cut) {
     }
 }
 
+fn ask_uncompressed(near: &mut TcpStream, far: &mut TcpStream, names: (&str, &str)) {
+    let head = String::from_utf8(read_head(near)).unwrap();
+    let uncompressed: String = head
+        .replace(names.0, names.1)
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("Sec-WebSocket-Extensions"))
+        .collect();
+    let _ = far.write_all(uncompressed.as_bytes());
+}
+
+fn read_frame(from: &mut TcpStream) -> std::io::Result<(Vec<u8>, usize)> {
+    let mut frame = vec![0_u8; 2];
+    from.read_exact(&mut frame)?;
+    let longer = match frame[1] {
+        126 => 2,
+        127 => 8,
+        _ => 0,
+    };
+    frame.resize(2 + longer, 0);
+    from.read_exact(&mut frame[2..])?;
+    let size = if longer == 0 {
+        usize::from(frame[1])
+    } else {
+        let size = frame[2..].iter();
+        size.fold(0, |size, byte| size << 8 | usize::from(*byte))
+    };
+    let head = frame.len();
+    frame.resize(head + size, 0);
+    from.read_exact(&mut frame[head..])?;
+    Ok((frame, head))
+}
+
+#[derive(Default)]
+struct Hold {
+    creations: AtomicBool,
+    other_answers: AtomicUsize,
+}
+
+fn holding_creations(address: String) -> (String, Arc<Hold>) {
+    let hold = Arc::<Hold>::default();
+    let held = Arc::clone(&hold);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let named = shown.clone();
+    std::thread::spawn(move || {
+        for mut near in listener.incoming().flatten() {
+            let Ok(mut far) = TcpStream::connect(&address) else {
+                continue;
+            };
+            ask_uncompressed(&mut near, &mut far, (&named, &address));
+            let (mut answers, to_near) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+            std::thread::spawn(move || copy(near, far, None));
+            let hold = Arc::clone(&held);
+            std::thread::spawn(move || {
+                let head = read_head(&mut answers);
+                let to_near = Arc::new(Mutex::new(to_near));
+                let _ = to_near.lock().unwrap().write_all(&head);
+                while let Ok((frame, head)) = read_frame(&mut answers) {
+                    let text: Value = serde_json::from_slice(&frame[head..]).unwrap_or_default();
+                    let creates = text["payload"]["surface_id"].is_u64() && !text["id"].is_null();
+                    if creates && hold.creations.load(Ordering::Acquire) {
+                        let (hold, to_near) = (Arc::clone(&hold), Arc::clone(&to_near));
+                        std::thread::spawn(move || {
+                            wait_for("the end of the hold", || {
+                                (!hold.creations.load(Ordering::Acquire)).then_some(())
+                            });
+                            let _ = to_near.lock().unwrap().write_all(&frame);
+                        });
+                    } else if to_near.lock().unwrap().write_all(&frame).is_err() {
+                        break;
+                    } else if !text["id"].is_null() {
+                        hold.other_answers.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                let _ = to_near.lock().unwrap().shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (shown, hold)
+}
+
 fn stopped(machine: &mut Machine) {
     Client::of(machine).call("server.stop", json!({}));
     let child = machine.server.child.take().unwrap();
@@ -868,6 +949,59 @@ fn closing_a_pane_leaves_the_terminal_of_another_local_server_alone() {
     assert!(is_live(&other.near, &theirs["session"]));
 }
 
+fn is_closed_while_its_terminal_is_created_again(loss: Loss) {
+    let mut far = Machine::listening();
+    let address = far.address();
+    let (named, is_another) = answering_as_another(address.clone(), &Arc::default());
+    let (through, hold) = holding_creations(named);
+    let mut one = Local::beside(&through);
+    let ours = one.create("terminal.shell");
+    one.cut();
+    if loss == Loss::MachineReplaced {
+        stopped(&mut far);
+        let listen = format!("tcp://{address}");
+        far = Machine::start(&["--allow-anonymous", "--extra-listen", &listen]);
+        is_another.store(true, Ordering::Release);
+    } else {
+        close_the_only_surface(&far);
+    }
+    wait_for("the terminal to be gone there", || {
+        live_there(&far).is_empty().then_some(())
+    });
+    hold.creations.store(true, Ordering::Release);
+    one.connect_again();
+    wait_for("the new shell there", || {
+        (live_there(&far).len() == 1).then_some(())
+    });
+    let answered = hold.other_answers.load(Ordering::Acquire);
+    one.close(&ours);
+    wait_for("the pane to close here", || {
+        let asked = hold.other_answers.load(Ordering::Acquire) >= answered + 2;
+        let is_asked_about = loss != Loss::MachineReplaced;
+        (is_gone(&mut one, &ours) && (asked || !is_asked_about)).then_some(())
+    });
+    assert_eq!(live_there(&far).len(), 1);
+    hold.creations.store(false, Ordering::Release);
+    wait_for("the end of the new shell and of its workspace", || {
+        (live_there(&far).is_empty() && far_workspaces(&far) == 0).then_some(())
+    });
+    let still_to_close = usize::from(loss == Loss::MachineReplaced);
+    wait_for(
+        "only the closing meant for another machine to be kept",
+        || (one.records("remote-terminals") == still_to_close).then_some(()),
+    );
+}
+
+#[test]
+fn a_pane_closed_while_its_terminal_is_created_again_leaves_nothing_there() {
+    is_closed_while_its_terminal_is_created_again(Loss::ClosedThere);
+}
+
+#[test]
+fn a_pane_closed_while_another_machine_creates_its_terminal_leaves_nothing_there() {
+    is_closed_while_its_terminal_is_created_again(Loss::MachineReplaced);
+}
+
 #[test]
 fn a_pane_closed_during_a_cut_closes_nothing_of_another_local_server() {
     let mut far = Machine::listening();
@@ -1087,13 +1221,7 @@ fn answering_as_another(address: String, times: &Arc<AtomicUsize>) -> (String, A
             let (mut back, mut to_near) = (far.try_clone().unwrap(), near.try_clone().unwrap());
             let (named, address) = (named.clone(), address.clone());
             std::thread::spawn(move || {
-                let head = String::from_utf8(read_head(&mut near)).unwrap();
-                let uncompressed: String = head
-                    .replace(&named, &address)
-                    .split_inclusive("\r\n")
-                    .filter(|line| !line.starts_with("Sec-WebSocket-Extensions"))
-                    .collect();
-                far.write_all(uncompressed.as_bytes()).unwrap();
+                ask_uncompressed(&mut near, &mut far, (&named, &address));
                 copy(near, far, None);
             });
             let (times, disguised) = (Arc::clone(&times), Arc::clone(&disguised));
