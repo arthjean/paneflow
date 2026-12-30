@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, DispatchPhase, DragMoveEvent, Edges, Entity,
-    EntityId, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Pixels,
-    Point, Size, Styled, Window, canvas, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, BoxShadow, Context, DispatchPhase, DragMoveEvent, Entity, EntityId,
+    InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, Size,
+    Styled, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 
 use crate::PaneFlowApp;
@@ -150,7 +150,7 @@ impl PaneFlowApp {
             Some(tree) => tree,
             None => self.rearrangeable_root()?,
         };
-        Some(tree.pane_frames(state.grid, crate::layout::DIVIDER_PX))
+        Some(tree.pane_frames(state.grid, self.pane_grid_frame.divider_px()))
     }
 
     fn shown_rearrange_frames(
@@ -177,7 +177,7 @@ impl PaneFlowApp {
         let now = Instant::now();
         let Some(real) = self
             .rearrangeable_root()
-            .map(|root| root.pane_frames(grid, crate::layout::DIVIDER_PX))
+            .map(|root| root.pane_frames(grid, self.pane_grid_frame.divider_px()))
         else {
             self.pane_rearrange = None;
             return;
@@ -283,7 +283,6 @@ impl PaneFlowApp {
 
     pub(crate) fn rearranged_pane_grid(
         &mut self,
-        grid_edges: Edges<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -292,7 +291,7 @@ impl PaneFlowApp {
         if state.phase == Phase::Dragging && !cx.has_active_drag() {
             let pointer = state.pointer;
             self.settle_pane_drag(state, pointer, None, cx);
-            return self.rearranged_pane_grid(grid_edges, window, cx);
+            return self.rearranged_pane_grid(window, cx);
         }
         let now = Instant::now();
         let t = motion_progress(
@@ -306,16 +305,11 @@ impl PaneFlowApp {
             window.request_animation_frame();
         }
         let frames = self.shown_rearrange_frames(&state, now);
-        match &state.predicted {
-            Some(tree) => {
-                tree.sync_card_frames(crate::layout::CardFrame::Flush(grid_edges), None, cx)
-            }
-            None => self.rearrangeable_root()?.sync_card_frames(
-                crate::layout::CardFrame::Flush(grid_edges),
-                None,
-                cx,
-            ),
-        };
+        let tree = state
+            .predicted
+            .as_ref()
+            .or_else(|| self.rearrangeable_root())?;
+        tree.sync_card_frames(self.pane_grid_frame, None, cx);
         let element = self.rearranged_element(&state, &frames);
         self.pane_rearrange = Some(state);
         Some(element)

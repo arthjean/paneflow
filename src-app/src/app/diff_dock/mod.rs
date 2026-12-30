@@ -700,7 +700,13 @@ impl PaneFlowApp {
                 }
             })
             .when(!fills_panel, |panel| {
-                panel.child(render_diff_resize_handle(width, max_width, ui, cx))
+                panel.child(render_diff_resize_handle(
+                    width,
+                    max_width,
+                    self.pane_grid_frame.dock_gap_px(),
+                    ui,
+                    cx,
+                ))
             });
         (panel, border)
     }

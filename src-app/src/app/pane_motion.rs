@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, Edges, EntityId, IntoElement, ParentElement, Pixels, Size, Styled,
+    AnyElement, Bounds, Context, EntityId, IntoElement, ParentElement, Pixels, Size, Styled,
     Window, div, point,
 };
 
@@ -245,7 +245,6 @@ fn zoomed_pane(root: Option<&LayoutTree>) -> Option<EntityId> {
 impl PaneFlowApp {
     pub(crate) fn animated_pane_grid(
         &mut self,
-        grid_edges: Edges<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -267,7 +266,7 @@ impl PaneFlowApp {
                 .as_ref()
                 .is_some_and(LayoutTree::divider_drag_active);
         let tab_id = tab.id;
-        let panes = full.pane_frames(grid, crate::layout::DIVIDER_PX);
+        let panes = full.pane_frames(grid, self.pane_grid_frame.divider_px());
         let slots = ids_of(&panes);
         let reduce_motion = crate::ui_primitives::reduce_motion();
         let now = Instant::now();
@@ -281,7 +280,7 @@ impl PaneFlowApp {
             return None;
         }
         window.request_animation_frame();
-        full.sync_card_frames(crate::layout::CardFrame::Flush(grid_edges), None, cx);
+        full.sync_card_frames(self.pane_grid_frame, None, cx);
         let mut element = div().relative().size_full();
         for shown in motion.shown(now, reduce_motion) {
             let Some((pane, _)) = panes.iter().find(|(pane, _)| pane.entity_id() == shown.id)

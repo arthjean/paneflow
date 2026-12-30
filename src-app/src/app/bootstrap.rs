@@ -358,6 +358,7 @@ impl PaneFlowApp {
             pane_motion: None,
             floating_windows: Default::default(),
             pane_grid_bounds: std::rc::Rc::default(),
+            pane_grid_frame: crate::layout::CardFrame::Flush(crate::layout::grid_edges(true)),
             title_bar_menu_open: None,
             git_watcher,
             git_watch_counts,

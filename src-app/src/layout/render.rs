@@ -3,12 +3,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window, canvas, deferred, div, px, relative,
+    canvas, deferred, div, px, relative,
 };
 
+use super::CardFrame;
 use super::tree::{
-    DIVIDER_HIT_PX, DIVIDER_PX, DragState, LayoutTree, MIN_PANE_SIZE, SplitDirection,
-    resize_adjacent_ratios,
+    DIVIDER_HIT_PX, DragState, LayoutTree, MIN_PANE_SIZE, SplitDirection, resize_adjacent_ratios,
 };
 
 pub(crate) type ResizeEndCallback = Rc<dyn Fn(usize, &mut App)>;
@@ -36,33 +36,36 @@ fn available_main_axis_px(container_px: f32, child_count: usize, divider_px: f32
     (container_px - dividers_px).max(0.0)
 }
 
-fn divider_hit_area(dir: SplitDirection) -> gpui::Div {
-    let overhang = (DIVIDER_HIT_PX - DIVIDER_PX) / 2.0;
+fn divider_hit_area(dir: SplitDirection, divider_px: f32) -> gpui::Div {
+    let hit = DIVIDER_HIT_PX.max(divider_px);
+    let overhang = (hit - divider_px) / 2.0;
     match dir {
         SplitDirection::Horizontal => div()
             .absolute()
             .left_0()
             .right_0()
             .top(px(-overhang))
-            .h(px(DIVIDER_HIT_PX)),
+            .h(px(hit)),
         SplitDirection::Vertical => div()
             .absolute()
             .top_0()
             .bottom_0()
             .left(px(-overhang))
-            .w(px(DIVIDER_HIT_PX)),
+            .w(px(hit)),
     }
 }
 
-fn divider_line(dir: SplitDirection) -> gpui::Div {
-    let theme = crate::theme::active_palette();
-    let line = div()
-        .relative()
-        .flex_shrink_0()
-        .bg(crate::pane_group::pane_edge_color(&theme));
+fn divider_slot(dir: SplitDirection, frame: CardFrame) -> gpui::Div {
+    let slot = div().relative().flex_shrink_0();
+    let slot = match frame {
+        CardFrame::Rounded { .. } => slot,
+        CardFrame::Floating | CardFrame::Flush(_) => slot.bg(crate::pane_group::pane_edge_color(
+            &crate::theme::active_palette(),
+        )),
+    };
     match dir {
-        SplitDirection::Horizontal => line.h(px(DIVIDER_PX)).w_full(),
-        SplitDirection::Vertical => line.w(px(DIVIDER_PX)).h_full(),
+        SplitDirection::Horizontal => slot.h(px(frame.divider_px())).w_full(),
+        SplitDirection::Vertical => slot.w(px(frame.divider_px())).h_full(),
     }
 }
 
@@ -72,11 +75,9 @@ fn with_debug_selector_for_test(div: gpui::Div, selector: String) -> gpui::Div {
 }
 
 impl LayoutTree {
-    #[allow(clippy::only_used_in_recursion)]
     pub(crate) fn render_with_preview(
         &self,
-        window: &Window,
-        cx: &App,
+        frame: CardFrame,
         on_resize_end: Option<ResizeEndCallback>,
         preview: Option<&SplitPreview>,
     ) -> AnyElement {
@@ -97,7 +98,7 @@ impl LayoutTree {
                             .min_h(px(MIN_PANE_SIZE))
                             .overflow_hidden()
                     };
-                    let gap = divider_line(dir);
+                    let gap = divider_slot(dir, frame);
                     let container = div().flex().size_full().overflow_hidden();
                     let container = match dir {
                         SplitDirection::Horizontal => container.flex_col(),
@@ -120,6 +121,7 @@ impl LayoutTree {
             } => {
                 let ratio_sum: f32 = children.iter().map(|child| child.ratio.get()).sum();
                 let dir = *direction;
+                let divider_px = frame.divider_px();
 
                 let drag_move = drag.clone();
                 let size_for_drag = container_size.clone();
@@ -128,7 +130,7 @@ impl LayoutTree {
                 let child_count = children.len();
                 let child_minimums: Vec<f32> = children
                     .iter()
-                    .map(|child| child.node.min_main_axis_px(dir, DIVIDER_PX))
+                    .map(|child| child.node.min_main_axis_px(dir, divider_px))
                     .collect();
                 let resize_end_for_move = on_resize_end.clone();
                 let child_leaves: Vec<Vec<Entity<crate::pane_group::PaneGroup>>> = children
@@ -147,7 +149,7 @@ impl LayoutTree {
                             let csize = available_main_axis_px(
                                 size_for_drag.get(),
                                 child_count,
-                                DIVIDER_PX,
+                                divider_px,
                             );
                             if csize <= 0.0 {
                                 return;
@@ -252,8 +254,12 @@ impl LayoutTree {
                         let ratio_after = child.ratio.clone();
 
                         let divider = match dir {
-                            SplitDirection::Horizontal => divider_hit_area(dir).cursor_row_resize(),
-                            SplitDirection::Vertical => divider_hit_area(dir).cursor_col_resize(),
+                            SplitDirection::Horizontal => {
+                                divider_hit_area(dir, divider_px).cursor_row_resize()
+                            }
+                            SplitDirection::Vertical => {
+                                divider_hit_area(dir, divider_px).cursor_col_resize()
+                            }
                         };
 
                         #[cfg(test)]
@@ -278,13 +284,14 @@ impl LayoutTree {
                                 cx.stop_propagation();
                             });
 
-                        container = container.child(divider_line(dir).child(deferred(divider)));
+                        container =
+                            container.child(divider_slot(dir, frame).child(deferred(divider)));
                     }
 
                     let elem =
                         child
                             .node
-                            .render_with_preview(window, cx, on_resize_end.clone(), preview);
+                            .render_with_preview(frame, on_resize_end.clone(), preview);
                     let child_wrapper = div()
                         .flex_basis(gpui::relative(child.ratio.get() / ratio_sum))
                         .flex_grow(1.0)
@@ -307,6 +314,7 @@ impl LayoutTree {
 
 #[cfg(test)]
 mod tests {
+    use crate::layout::DIVIDER_PX;
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -364,10 +372,14 @@ mod tests {
     impl Render for RenderHarness {
         fn render(
             &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            self.tree.render_with_preview(window, cx, None, None)
+            self.tree.render_with_preview(
+                CardFrame::Flush(crate::layout::grid_edges(true)),
+                None,
+                None,
+            )
         }
     }
 
@@ -639,13 +651,16 @@ mod tests {
     impl Render for ScrollHarness {
         fn render(
             &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            let panes = self
-                .panes
-                .as_ref()
-                .map(|tree| tree.render_with_preview(window, cx, None, None));
+            let panes = self.panes.as_ref().map(|tree| {
+                tree.render_with_preview(
+                    CardFrame::Flush(crate::layout::grid_edges(true)),
+                    None,
+                    None,
+                )
+            });
             div()
                 .flex()
                 .flex_row()

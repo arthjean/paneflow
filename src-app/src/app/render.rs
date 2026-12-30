@@ -254,6 +254,14 @@ impl Render for PaneFlowApp {
         let content_width =
             f32::from(window.viewport_size().width - content_frame.left - content_frame.right);
         let settings_open = self.settings_section.is_some();
+        let flush_shell = self.flush_shell();
+        self.pane_grid_frame = if flush_shell {
+            crate::layout::CardFrame::Flush(crate::layout::grid_edges(
+                !self.diff_dock_beside_grid(),
+            ))
+        } else {
+            crate::layout::CardFrame::rounded(window.scale_factor())
+        };
         let sidebar_ceiling =
             crate::app::sidebar::SidebarResize::ceiling_for(content_width, self.main_panel_floor());
         if self.sidebar_resize.begin_frame(
@@ -281,7 +289,6 @@ impl Render for PaneFlowApp {
         };
         let panel_corner_mask_bg =
             crate::app::constants::cockpit_backdrop_background(shell_color, backdrop);
-        let flush_shell = self.flush_shell();
         let panel_inset = if flush_shell {
             0.
         } else {
@@ -323,7 +330,6 @@ impl Render for PaneFlowApp {
         self.macos_traffic_lights.sync(window, leading_controls_h);
         let main_panel_left_inset = panel_inset * panel_edge_share;
         let welcome_left_gutter = crate::app::constants::PANE_OUTER_GUTTER * panel_edge_share;
-        let grid_edges = crate::layout::grid_edges(!self.diff_dock_beside_grid());
         let panes_in_title_band = !settings_open && terminal_surface_mounted;
         let rounded_panes_up = panes_in_title_band && !flush_shell;
         let settings_panel_up = settings_open && !flush_shell;
@@ -501,8 +507,8 @@ impl Render for PaneFlowApp {
             window.focus(&self.welcome_focus, cx);
         }
         let rearranged_grid = if self.settings_section.is_none() {
-            let rearranged = self.rearranged_pane_grid(grid_edges, window, cx);
-            let animated = self.animated_pane_grid(grid_edges, window, cx);
+            let rearranged = self.rearranged_pane_grid(window, cx);
+            let animated = self.animated_pane_grid(window, cx);
             rearranged.or(animated)
         } else {
             None
@@ -538,14 +544,14 @@ impl Render for PaneFlowApp {
                     && let Some(root) = root
                 {
                     root.sync_card_frames(
-                        crate::layout::CardFrame::Flush(grid_edges),
+                        self.pane_grid_frame,
                         split_palette
                             .as_ref()
                             .map(|(target, direction)| (target, *direction)),
                         cx,
                     )
                 } else {
-                    crate::layout::CardFrame::Flush(grid_edges)
+                    self.pane_grid_frame
                 };
                 let outer = div().flex().size_full().pt(px(pane_grid_top_gutter));
                 let preview =
@@ -559,9 +565,11 @@ impl Render for PaneFlowApp {
                 let grid = match (rearranged_grid, root) {
                     (Some(grid), _) => grid,
                     (None, None) => div().size_full().into_any_element(),
-                    (None, Some(root)) => {
-                        root.render_with_preview(window, cx, Some(on_resize_end), preview.as_ref())
-                    }
+                    (None, Some(root)) => root.render_with_preview(
+                        self.pane_grid_frame,
+                        Some(on_resize_end),
+                        preview.as_ref(),
+                    ),
                 };
                 outer
                     .child(crate::app::pane_rearrange::pane_grid_frame(
@@ -581,9 +589,7 @@ impl Render for PaneFlowApp {
                     .flex()
                     .size_full()
                     .pt(px(pane_grid_top_gutter))
-                    .child(
-                        self.render_pane_palette(crate::layout::CardFrame::Flush(grid_edges), cx),
-                    )
+                    .child(self.render_pane_palette(self.pane_grid_frame, cx))
                     .into_any_element()
             } else {
                 div().size_full().into_any_element()

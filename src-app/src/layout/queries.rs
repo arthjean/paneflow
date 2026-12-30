@@ -128,12 +128,9 @@ impl LayoutTree {
         split_preview: Option<(&Entity<PaneGroup>, SplitDirection)>,
         cx: &mut App,
     ) -> CardFrame {
-        let outer = match frame {
-            CardFrame::Floating => Edges::default(),
-            CardFrame::Flush(edges) => edges,
-        };
+        let outer = frame.panel_edges().unwrap_or_default();
         let shape = |grid: Edges<bool>| match frame {
-            CardFrame::Floating => CardFrame::Floating,
+            CardFrame::Floating | CardFrame::Rounded { .. } => frame,
             CardFrame::Flush(_) => CardFrame::Flush(Edges {
                 right: grid.right && outer.right,
                 ..grid
@@ -341,6 +338,15 @@ mod tests {
         });
         assert_eq!(frame_of(&left, cx), edges(true, false, false, true));
         assert_eq!(palette, edges(false, false, true, true));
+
+        let rounded = CardFrame::rounded(1.5);
+        let palette = cx.update(|cx| {
+            tree.sync_card_frames(rounded, Some((&left, SplitDirection::Horizontal)), cx)
+        });
+        assert_eq!(palette, rounded);
+        for pane in [&left, &top_right, &bottom_right] {
+            assert_eq!(frame_of(pane, cx), rounded);
+        }
 
         cx.update(|cx| tree.sync_card_frames(CardFrame::Floating, None, cx));
         for pane in [&left, &top_right, &bottom_right] {

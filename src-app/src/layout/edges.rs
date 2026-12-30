@@ -4,7 +4,40 @@ use gpui::{Corners, Div, Edges, Hsla, Pixels, Styled, div, px};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum CardFrame {
     Floating,
+    Rounded { gap: Pixels },
     Flush(Edges<bool>),
+}
+
+impl CardFrame {
+    pub(crate) fn rounded(scale: f32) -> Self {
+        let spacing = (6. * scale).round();
+        let inset = (spacing * 0.5).round();
+        Self::Rounded {
+            gap: px(2. * inset / scale),
+        }
+    }
+
+    pub(crate) fn panel_edges(self) -> Option<Edges<bool>> {
+        match self {
+            Self::Rounded { .. } => Some(grid_edges(true)),
+            Self::Flush(edges) => Some(edges),
+            Self::Floating => None,
+        }
+    }
+
+    pub(crate) fn divider_px(self) -> f32 {
+        match self {
+            Self::Rounded { gap } => gap.as_f32(),
+            Self::Floating | Self::Flush(_) => super::tree::DIVIDER_PX,
+        }
+    }
+
+    pub(crate) fn dock_gap_px(self) -> f32 {
+        match self {
+            Self::Rounded { gap } => gap.as_f32(),
+            Self::Floating | Self::Flush(_) => 0.,
+        }
+    }
 }
 
 pub(crate) fn flush_corner_radii(outer: Edges<bool>) -> Corners<Pixels> {
@@ -102,6 +135,15 @@ pub(crate) fn flush_outline(outer: Edges<bool>, color: Hsla) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_panes_snap_each_half_gap_to_device_pixels() {
+        for (scale, gap) in [(1., 6.), (1.25, 8.), (1.5, 10.), (2., 12.)] {
+            let frame = CardFrame::rounded(scale);
+            assert_eq!(frame.divider_px(), gap / scale);
+            assert_eq!(frame.dock_gap_px(), gap / scale);
+        }
+    }
 
     fn all() -> Edges<bool> {
         grid_edges(true)

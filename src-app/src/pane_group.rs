@@ -76,11 +76,9 @@ pub(crate) enum CardShape {
 
 impl From<crate::layout::CardFrame> for CardShape {
     fn from(frame: crate::layout::CardFrame) -> Self {
-        match frame {
-            crate::layout::CardFrame::Floating => {
-                Self::Squircle(crate::app::constants::PANE_RADIUS)
-            }
-            crate::layout::CardFrame::Flush(edges) => Self::Flush(edges),
+        match frame.panel_edges() {
+            Some(edges) => Self::Flush(edges),
+            None => Self::Squircle(crate::app::constants::PANE_RADIUS),
         }
     }
 }

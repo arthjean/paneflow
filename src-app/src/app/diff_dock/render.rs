@@ -30,16 +30,20 @@ pub(super) fn dock_card_background(
 pub(super) fn render_diff_resize_handle(
     width: f32,
     max_width: f32,
+    gap: f32,
     ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
+    let hit = 7_f32.max(gap);
+    let left = if gap > 0. { -(gap + hit) / 2. } else { -3. };
     div()
         .id("diff-dock-resize")
+        .debug_selector(|| "diff-dock-resize".into())
         .absolute()
-        .left(px(-3.))
+        .left(px(left))
         .top_0()
         .bottom_0()
-        .w(px(7.))
+        .w(px(hit))
         .cursor(CursorStyle::ResizeLeftRight)
         .animated_hover_bg(
             with_alpha(ui.overlay_tint_color, 0.0),

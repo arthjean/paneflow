@@ -37,7 +37,7 @@ impl PaneFlowApp {
 
     fn tiled_frames(&self, tab: &Tab) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
         let divider = if measured(self.pane_grid_bounds.get()).is_some() {
-            crate::layout::DIVIDER_PX
+            self.pane_grid_frame.divider_px()
         } else {
             0.
         };

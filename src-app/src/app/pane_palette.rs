@@ -889,14 +889,11 @@ impl PaneFlowApp {
             .overflow_hidden()
             .track_focus(&self.pane_palette_focus)
             .on_key_down(cx.listener(Self::handle_pane_palette_key_down))
-            .map(|card| match frame {
-                crate::layout::CardFrame::Floating => card.child(squircle_fill(
+            .map(|card| match frame.panel_edges() {
+                Some(edges) => card.child(crate::layout::flush_fill(edges, ui.background)),
+                None => card.child(squircle_fill(
                     crate::app::constants::PANE_RADIUS,
-                    crate::theme::active_palette().background,
-                )),
-                crate::layout::CardFrame::Flush(edges) => card.child(crate::layout::flush_fill(
-                    edges,
-                    crate::theme::active_palette().background,
+                    ui.background,
                 )),
             })
             .child(
@@ -909,13 +906,9 @@ impl PaneFlowApp {
                     .justify_center()
                     .child(column),
             )
-            .when_some(
-                match frame {
-                    crate::layout::CardFrame::Floating => None,
-                    crate::layout::CardFrame::Flush(edges) => Some(edges),
-                },
-                |card, edges| card.child(crate::layout::flush_border(edges, ui.divider_color)),
-            )
+            .when_some(frame.panel_edges(), |card, edges| {
+                card.child(crate::layout::flush_border(edges, ui.divider_color))
+            })
             .into_any_element()
     }
 

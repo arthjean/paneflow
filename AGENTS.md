@@ -143,6 +143,8 @@ looks the same in every window. A server restart ends running processes.
   its pinned dependencies before implementing the behavior. Preserve the
   behavior demonstrated by the source. For visual changes, compare the painted
   layers in the requested state, including local style overrides, with the reference.
+  When changing pane spacing, check the gap between tiles and the gap to the
+  right dock in both interface styles.
   Check sidebar hover and selection separately in each view and interface
   style. Rounded uses 16 px corners for Activity cards and fully rounded
   ends for Projects and Agents tabs.

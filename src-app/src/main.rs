@@ -239,6 +239,7 @@ struct PaneFlowApp {
     pane_motion: Option<app::pane_motion::PaneMotion>,
     floating_windows: app::floating_panes::FloatingWindows,
     pane_grid_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    pane_grid_frame: layout::CardFrame,
     title_bar_menu_open: Option<Point<Pixels>>,
     git_watcher: Option<file_watch::RecommendedWatcher>,
     git_watch_counts: std::collections::HashMap<std::path::PathBuf, usize>,

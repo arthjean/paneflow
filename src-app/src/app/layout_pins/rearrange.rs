@@ -19,6 +19,121 @@ fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
+#[gpui::test]
+fn tiled_pane_spacing_follows_the_interface_style(cx: &mut TestAppContext) {
+    use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+
+    if super::ran_in_its_own_home(tiled_pane_spacing_follows_the_interface_style) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    for (style, gap) in [(Rounded, 6.), (Classic, 1.)] {
+        rig.act(|app, _, cx| {
+            app.cached_config.interface_style = Some(style);
+            crate::ui_primitives::interface_style::set_interface_style(style, cx);
+            cx.notify();
+        });
+        let left = rig.cx.debug_bounds("layout-child-0").unwrap();
+        let right = rig.cx.debug_bounds("layout-child-1").unwrap();
+        assert_eq!(right.left() - left.right(), gpui::px(gap), "{style:?}");
+    }
+}
+
+#[gpui::test]
+fn the_right_dock_keeps_the_same_gap_as_the_tiles(cx: &mut TestAppContext) {
+    use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+
+    if super::ran_in_its_own_home(the_right_dock_keeps_the_same_gap_as_the_tiles) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    rig.act(|app, _, cx| app.toggle_diff_dock(cx));
+    for style in [Rounded, Classic] {
+        rig.act(|app, _, cx| {
+            app.cached_config.interface_style = Some(style);
+            crate::ui_primitives::interface_style::set_interface_style(style, cx);
+            cx.notify();
+        });
+        let left = rig.cx.debug_bounds("layout-child-0").unwrap();
+        let right = rig.cx.debug_bounds("layout-child-1").unwrap();
+        let dock = rig.cx.debug_bounds("diff-dock-panel").unwrap();
+        let gap = if style == Rounded {
+            right.left() - left.right()
+        } else {
+            gpui::px(0.)
+        };
+        assert_eq!(dock.left() - right.right(), gap, "{style:?}");
+        let handle = rig.cx.debug_bounds("diff-dock-resize").unwrap();
+        assert!(handle.left() <= right.right() && handle.right() >= dock.left());
+        rig.act(|app, window, cx| app.toggle_diff_dock_maximize(window, cx));
+        let full = rig.cx.debug_bounds("diff-dock-panel").unwrap();
+        assert_eq!(full.left(), left.left());
+        assert_eq!(full.right(), dock.right());
+        rig.act(|app, window, cx| app.toggle_diff_dock_maximize(window, cx));
+        assert_eq!(rig.cx.debug_bounds("diff-dock-panel").unwrap(), dock);
+    }
+}
+
+#[gpui::test]
+fn rounded_tiles_paint_the_same_corners_as_the_right_dock(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(rounded_tiles_paint_the_same_corners_as_the_right_dock) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.act(|app, _, cx| {
+        let style = paneflow_config::schema::InterfaceStyle::Rounded;
+        app.cached_config.interface_style = Some(style);
+        crate::ui_primitives::interface_style::set_interface_style(style, cx);
+        crate::ui_primitives::set_reduce_motion(true, cx);
+    });
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    rig.act(|app, _, cx| app.toggle_diff_dock(cx));
+    for glass in [true, false] {
+        rig.act(|app, _, cx| {
+            app.cached_config.glass_panes = Some(glass);
+            for pane in app.active_workspace().unwrap().active_tab().shown_panes() {
+                pane.update(cx, |pane, cx| pane.apply_config(&app.cached_config, cx));
+            }
+            cx.notify();
+        });
+        let cards = ["diff-dock-panel", "layout-child-0", "layout-child-1"]
+            .map(|name| (name, rig.cx.debug_bounds(name).unwrap()));
+        rig.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let radius = crate::app::constants::PANEL_CORNER_RADIUS.scale(scale);
+            let quads = window.painted_quads();
+            for (name, bounds) in cards {
+                let bounds = bounds.scale(scale);
+                let fill = quads
+                    .iter()
+                    .find(|q| {
+                        q.bounds == bounds
+                            && q.content_mask.bounds.contains(&bounds.origin)
+                            && q.corner_radii.top_left.0 > 0.
+                    })
+                    .unwrap_or_else(|| panic!("missing rounded card for {name}, glass={glass}"));
+                assert_eq!(
+                    fill.corner_radii,
+                    gpui::Corners::all(radius),
+                    "{name}, glass={glass}"
+                );
+            }
+        });
+    }
+}
+
 fn three_panes(rig: &mut Rig<'_>) {
     rig.workspace("alpha");
     rig.focus("a");
