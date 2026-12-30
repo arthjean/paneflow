@@ -78,12 +78,6 @@ pub(crate) const REDUCE_MOTION: SettingCopy = SettingCopy {
     description: "Settle hover transitions and the sidebar slide instantly instead of animating \
                   them.",
 };
-pub(crate) const COMFORTABLE_DENSITY: SettingCopy = SettingCopy {
-    title: "Comfortable density",
-    description: "Separate panes into rounded cards with a gutter between them. Off joins them \
-                  edge to edge with a thin divider. Applies to the Rounded interface style: \
-                  Classic is always edge to edge.",
-};
 pub(crate) const CURSOR_SHAPE: SettingCopy = SettingCopy {
     title: "Cursor style",
     description: "Default cursor shape before an application overrides it. Choose Block, Caret, or Underline.",
@@ -310,7 +304,6 @@ const INTERFACE_COPIES: &[&SettingCopy] = &[
     &GLASS_PANES,
     &BACKGROUND_STYLE,
     &REDUCE_MOTION,
-    &COMFORTABLE_DENSITY,
 ];
 const TERMINAL_COPIES: &[&SettingCopy] = &[
     &CURSOR_SHAPE,
@@ -689,12 +682,7 @@ mod tests {
 
     #[test]
     fn interface_and_theme_controls_are_searchable_on_their_own_pages() {
-        for copy in [
-            GLASS_PANES,
-            BACKGROUND_STYLE,
-            REDUCE_MOTION,
-            COMFORTABLE_DENSITY,
-        ] {
+        for copy in [GLASS_PANES, BACKGROUND_STYLE, REDUCE_MOTION] {
             let query = normalize(copy.title);
             assert!(
                 section_matches(SettingsSection::Interface, &query),

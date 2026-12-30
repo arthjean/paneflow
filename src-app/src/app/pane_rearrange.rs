@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::PaneFlowApp;
-use crate::layout::{LayoutTree, PaneDensity};
+use crate::layout::LayoutTree;
 use crate::pane_drag::{DropEdge, PaneDrag, pane_drop_edge};
 use crate::pane_group::PaneGroup;
 
@@ -145,26 +145,24 @@ impl PaneFlowApp {
     fn rearrange_frames(
         &self,
         state: &PaneRearrange,
-        divider_px: f32,
     ) -> Option<Vec<(Entity<PaneGroup>, Bounds<Pixels>)>> {
         let tree = match &state.predicted {
             Some(tree) => tree,
             None => self.rearrangeable_root()?,
         };
-        Some(tree.pane_frames(state.grid, divider_px))
+        Some(tree.pane_frames(state.grid, crate::layout::DIVIDER_PX))
     }
 
     fn shown_rearrange_frames(
         &self,
         state: &PaneRearrange,
-        divider_px: f32,
         now: Instant,
     ) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
         let t = motion_progress(
             now.saturating_duration_since(state.started),
             crate::ui_primitives::reduce_motion(),
         );
-        self.rearrange_frames(state, divider_px)
+        self.rearrange_frames(state)
             .map(|frames| shown(&frames, &state.from, t))
             .unwrap_or_default()
     }
@@ -174,14 +172,12 @@ impl PaneFlowApp {
         pane_id: u64,
         pointer: Point<Pixels>,
         grid: Bounds<Pixels>,
-        density: PaneDensity,
         cx: &mut Context<Self>,
     ) {
-        let divider_px = density.divider_px();
         let now = Instant::now();
         let Some(real) = self
             .rearrangeable_root()
-            .map(|root| root.pane_frames(grid, divider_px))
+            .map(|root| root.pane_frames(grid, crate::layout::DIVIDER_PX))
         else {
             self.pane_rearrange = None;
             return;
@@ -200,7 +196,7 @@ impl PaneFlowApp {
                 let pressed = dragged.read(cx).header_pressed_at().unwrap_or(pointer);
                 let from = previous
                     .map(|settling| {
-                        ids_of(&self.shown_rearrange_frames(&settling, divider_px, now))
+                        ids_of(&self.shown_rearrange_frames(&settling, now))
                             .into_iter()
                             .collect()
                     })
@@ -222,7 +218,7 @@ impl PaneFlowApp {
         state.grid = grid;
         let target = drop_target(&ids_of(&real), state.dragged.entity_id(), pointer);
         if target != state.target {
-            let from = ids_of(&self.shown_rearrange_frames(&state, divider_px, now))
+            let from = ids_of(&self.shown_rearrange_frames(&state, now))
                 .into_iter()
                 .collect();
             let predicted = target.and_then(|(target, edge)| {
@@ -241,12 +237,7 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    pub(crate) fn pane_drag_released(
-        &mut self,
-        pointer: Point<Pixels>,
-        density: PaneDensity,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn pane_drag_released(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(state) = self.pane_rearrange.take() else {
             return;
         };
@@ -255,7 +246,7 @@ impl PaneFlowApp {
             return;
         }
         let commit = state.predicted.is_some().then_some(state.target).flatten();
-        self.settle_pane_drag(state, pointer, commit, density, cx);
+        self.settle_pane_drag(state, pointer, commit, cx);
     }
 
     fn settle_pane_drag(
@@ -263,11 +254,10 @@ impl PaneFlowApp {
         mut state: PaneRearrange,
         pointer: Point<Pixels>,
         commit: Option<(EntityId, Option<DropEdge>)>,
-        density: PaneDensity,
         cx: &mut Context<Self>,
     ) {
         let now = Instant::now();
-        let shown = self.shown_rearrange_frames(&state, density.divider_px(), now);
+        let shown = self.shown_rearrange_frames(&state, now);
         let dragged = state.dragged.entity_id();
         let mut from: HashMap<EntityId, Bounds<Pixels>> = ids_of(&shown).into_iter().collect();
         if let Some(slot) = from.get(&dragged).copied() {
@@ -293,7 +283,6 @@ impl PaneFlowApp {
 
     pub(crate) fn rearranged_pane_grid(
         &mut self,
-        density: PaneDensity,
         grid_edges: Edges<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -302,8 +291,8 @@ impl PaneFlowApp {
         self.rearrangeable_root()?;
         if state.phase == Phase::Dragging && !cx.has_active_drag() {
             let pointer = state.pointer;
-            self.settle_pane_drag(state, pointer, None, density, cx);
-            return self.rearranged_pane_grid(density, grid_edges, window, cx);
+            self.settle_pane_drag(state, pointer, None, cx);
+            return self.rearranged_pane_grid(grid_edges, window, cx);
         }
         let now = Instant::now();
         let t = motion_progress(
@@ -316,12 +305,16 @@ impl PaneFlowApp {
         if t < 1. {
             window.request_animation_frame();
         }
-        let frames = self.shown_rearrange_frames(&state, density.divider_px(), now);
+        let frames = self.shown_rearrange_frames(&state, now);
         match &state.predicted {
-            Some(tree) => tree.sync_card_frames(density, grid_edges, None, cx),
-            None => self
-                .rearrangeable_root()?
-                .sync_card_frames(density, grid_edges, None, cx),
+            Some(tree) => {
+                tree.sync_card_frames(crate::layout::CardFrame::Flush(grid_edges), None, cx)
+            }
+            None => self.rearrangeable_root()?.sync_card_frames(
+                crate::layout::CardFrame::Flush(grid_edges),
+                None,
+                cx,
+            ),
         };
         let element = self.rearranged_element(&state, &frames);
         self.pane_rearrange = Some(state);
@@ -381,7 +374,6 @@ impl PaneFlowApp {
 
 pub(crate) fn pane_grid_frame(
     grid: AnyElement,
-    density: PaneDensity,
     dragging: bool,
     grid_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     floating: Vec<AnyElement>,
@@ -394,7 +386,7 @@ pub(crate) fn pane_grid_frame(
         .on_drag_move::<PaneDrag>(cx.listener(
             move |this, e: &DragMoveEvent<PaneDrag>, _window, cx| {
                 let pane_id = e.drag(cx).pane_id;
-                this.pane_drag_moved(pane_id, e.event.position, e.bounds, density, cx);
+                this.pane_drag_moved(pane_id, e.event.position, e.bounds, cx);
             },
         ))
         .child(grid)
@@ -423,7 +415,7 @@ pub(crate) fn pane_grid_frame(
                                 let pointer = e.position;
                                 cx.defer(move |cx| {
                                     let _ = app.update(cx, |app, cx| {
-                                        app.pane_drag_released(pointer, density, cx);
+                                        app.pane_drag_released(pointer, cx);
                                     });
                                 });
                             },

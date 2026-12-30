@@ -6,9 +6,9 @@ use gpui::{
     Window, canvas, deferred, div, px, relative,
 };
 
-use super::density::{COMPACT_DIVIDER_HIT_PX, PaneDensity};
 use super::tree::{
-    DIVIDER_HIT_PX, DragState, LayoutTree, MIN_PANE_SIZE, SplitDirection, resize_adjacent_ratios,
+    DIVIDER_HIT_PX, DIVIDER_PX, DragState, LayoutTree, MIN_PANE_SIZE, SplitDirection,
+    resize_adjacent_ratios,
 };
 
 pub(crate) type ResizeEndCallback = Rc<dyn Fn(usize, &mut App)>;
@@ -36,52 +36,33 @@ fn available_main_axis_px(container_px: f32, child_count: usize, divider_px: f32
     (container_px - dividers_px).max(0.0)
 }
 
-fn divider_hit_area(dir: SplitDirection, density: PaneDensity) -> gpui::Div {
-    match density.is_compact() {
-        false => {
-            let margin = (density.divider_px() - DIVIDER_HIT_PX) / 2.0;
-            match dir {
-                SplitDirection::Horizontal => div()
-                    .h(px(DIVIDER_HIT_PX))
-                    .w_full()
-                    .my(px(margin))
-                    .flex_shrink_0(),
-                SplitDirection::Vertical => div()
-                    .w(px(DIVIDER_HIT_PX))
-                    .h_full()
-                    .mx(px(margin))
-                    .flex_shrink_0(),
-            }
-        }
-        true => {
-            let overhang = (COMPACT_DIVIDER_HIT_PX - density.divider_px()) / 2.0;
-            match dir {
-                SplitDirection::Horizontal => div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(-overhang))
-                    .h(px(COMPACT_DIVIDER_HIT_PX)),
-                SplitDirection::Vertical => div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-overhang))
-                    .w(px(COMPACT_DIVIDER_HIT_PX)),
-            }
-        }
+fn divider_hit_area(dir: SplitDirection) -> gpui::Div {
+    let overhang = (DIVIDER_HIT_PX - DIVIDER_PX) / 2.0;
+    match dir {
+        SplitDirection::Horizontal => div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(-overhang))
+            .h(px(DIVIDER_HIT_PX)),
+        SplitDirection::Vertical => div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-overhang))
+            .w(px(DIVIDER_HIT_PX)),
     }
 }
 
-fn compact_divider_line(dir: SplitDirection, density: PaneDensity) -> gpui::Div {
+fn divider_line(dir: SplitDirection) -> gpui::Div {
     let theme = crate::theme::active_palette();
     let line = div()
         .relative()
         .flex_shrink_0()
-        .bg(crate::pane_group::pane_edge_color(&theme).opacity(density.divider_line_alpha()));
+        .bg(crate::pane_group::pane_edge_color(&theme));
     match dir {
-        SplitDirection::Horizontal => line.h(px(density.divider_px())).w_full(),
-        SplitDirection::Vertical => line.w(px(density.divider_px())).h_full(),
+        SplitDirection::Horizontal => line.h(px(DIVIDER_PX)).w_full(),
+        SplitDirection::Vertical => line.w(px(DIVIDER_PX)).h_full(),
     }
 }
 
@@ -98,7 +79,6 @@ impl LayoutTree {
         cx: &App,
         on_resize_end: Option<ResizeEndCallback>,
         preview: Option<&SplitPreview>,
-        density: PaneDensity,
     ) -> AnyElement {
         match self {
             LayoutTree::Leaf(pane) => {
@@ -117,18 +97,7 @@ impl LayoutTree {
                             .min_h(px(MIN_PANE_SIZE))
                             .overflow_hidden()
                     };
-                    let gap = if density.is_compact() {
-                        compact_divider_line(dir, density)
-                    } else {
-                        match dir {
-                            SplitDirection::Horizontal => {
-                                div().h(px(density.divider_px())).w_full().flex_shrink_0()
-                            }
-                            SplitDirection::Vertical => {
-                                div().w(px(density.divider_px())).h_full().flex_shrink_0()
-                            }
-                        }
-                    };
+                    let gap = divider_line(dir);
                     let container = div().flex().size_full().overflow_hidden();
                     let container = match dir {
                         SplitDirection::Horizontal => container.flex_col(),
@@ -159,7 +128,7 @@ impl LayoutTree {
                 let child_count = children.len();
                 let child_minimums: Vec<f32> = children
                     .iter()
-                    .map(|child| child.node.min_main_axis_px(dir, density.divider_px()))
+                    .map(|child| child.node.min_main_axis_px(dir, DIVIDER_PX))
                     .collect();
                 let resize_end_for_move = on_resize_end.clone();
                 let child_leaves: Vec<Vec<Entity<crate::pane_group::PaneGroup>>> = children
@@ -178,7 +147,7 @@ impl LayoutTree {
                             let csize = available_main_axis_px(
                                 size_for_drag.get(),
                                 child_count,
-                                density.divider_px(),
+                                DIVIDER_PX,
                             );
                             if csize <= 0.0 {
                                 return;
@@ -283,12 +252,8 @@ impl LayoutTree {
                         let ratio_after = child.ratio.clone();
 
                         let divider = match dir {
-                            SplitDirection::Horizontal => {
-                                divider_hit_area(dir, density).cursor_row_resize()
-                            }
-                            SplitDirection::Vertical => {
-                                divider_hit_area(dir, density).cursor_col_resize()
-                            }
+                            SplitDirection::Horizontal => divider_hit_area(dir).cursor_row_resize(),
+                            SplitDirection::Vertical => divider_hit_area(dir).cursor_col_resize(),
                         };
 
                         #[cfg(test)]
@@ -310,26 +275,16 @@ impl LayoutTree {
                                     start_ratio_after: ratio_after.get(),
                                     claimed: false,
                                 }));
-                                if density.is_compact() {
-                                    cx.stop_propagation();
-                                }
+                                cx.stop_propagation();
                             });
 
-                        container = if density.is_compact() {
-                            container
-                                .child(compact_divider_line(dir, density).child(deferred(divider)))
-                        } else {
-                            container.child(divider)
-                        };
+                        container = container.child(divider_line(dir).child(deferred(divider)));
                     }
 
-                    let elem = child.node.render_with_preview(
-                        window,
-                        cx,
-                        on_resize_end.clone(),
-                        preview,
-                        density,
-                    );
+                    let elem =
+                        child
+                            .node
+                            .render_with_preview(window, cx, on_resize_end.clone(), preview);
                     let child_wrapper = div()
                         .flex_basis(gpui::relative(child.ratio.get() / ratio_sum))
                         .flex_grow(1.0)
@@ -361,7 +316,7 @@ mod tests {
         TouchPhase, point, px, size,
     };
 
-    use super::super::tree::{DIVIDER_PX, LayoutChild};
+    use super::super::tree::LayoutChild;
     use crate::app::diff_dock::code::view::CodeView;
     use crate::pane_group::PaneGroup;
     use crate::terminal::{
@@ -404,7 +359,6 @@ mod tests {
 
     struct RenderHarness {
         tree: LayoutTree,
-        density: PaneDensity,
     }
 
     impl Render for RenderHarness {
@@ -413,8 +367,7 @@ mod tests {
             window: &mut gpui::Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            self.tree
-                .render_with_preview(window, cx, None, None, self.density)
+            self.tree.render_with_preview(window, cx, None, None)
         }
     }
 
@@ -427,7 +380,6 @@ mod tests {
         let (_view, cx) = cx.add_window_view(move |_, cx| {
             let panes = [test_pane(cx, 1), test_pane(cx, 1)];
             RenderHarness {
-                density: PaneDensity::COMFORTABLE,
                 tree: LayoutTree::Container {
                     direction: SplitDirection::Vertical,
                     children: panes
@@ -476,74 +428,71 @@ mod tests {
 
     #[gpui::test]
     fn pane_frames_land_where_the_flex_layout_draws_each_pane(cx: &mut TestAppContext) {
-        for density in [PaneDensity::COMFORTABLE, PaneDensity::COMPACT] {
-            let ratios = [0.8, 0.15, 0.05];
-            let panes_cell = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let panes_for_window = panes_cell.clone();
-            let (view, cx) = cx.add_window_view(move |_, cx| {
-                let panes: Vec<_> = ratios.iter().map(|_| test_pane(cx, 1)).collect();
-                panes_for_window.borrow_mut().clone_from(&panes);
-                RenderHarness {
-                    tree: equal_container(
-                        SplitDirection::Vertical,
-                        panes.into_iter().map(LayoutTree::Leaf).collect(),
-                    ),
-                    density,
-                }
-            });
-            let panes = panes_cell.borrow().clone();
-            let tree = LayoutTree::Container {
-                direction: SplitDirection::Vertical,
-                children: panes
-                    .into_iter()
-                    .zip(ratios)
-                    .map(|(pane, ratio)| LayoutChild {
-                        node: LayoutTree::Leaf(pane),
-                        ratio: Rc::new(Cell::new(ratio)),
-                    })
-                    .collect(),
-                drag: Rc::new(Cell::new(None)),
-                container_size: Rc::new(Cell::new(0.0)),
-            };
-            cx.update(|_, cx| {
-                view.update(cx, |harness, _| {
-                    harness.tree = LayoutTree::Container {
-                        direction: SplitDirection::Vertical,
-                        children: tree
-                            .collect_leaves()
-                            .into_iter()
-                            .zip(ratios)
-                            .map(|(pane, ratio)| LayoutChild {
-                                node: LayoutTree::Leaf(pane),
-                                ratio: Rc::new(Cell::new(ratio)),
-                            })
-                            .collect(),
-                        drag: Rc::new(Cell::new(None)),
-                        container_size: Rc::new(Cell::new(0.0)),
-                    };
-                })
-            });
-            cx.simulate_resize(size(px(1000.0), px(600.0)));
-            cx.run_until_parked();
-            let window = gpui::Bounds {
-                origin: point(px(0.), px(0.)),
-                size: size(px(1000.), px(600.)),
-            };
-            let frames = tree.pane_frames(window, density.divider_px());
-            assert_eq!(frames.len(), 3);
-            let selectors = ["layout-child-0", "layout-child-1", "layout-child-2"];
-            for ((_, frame), selector) in frames.iter().zip(selectors) {
-                let drawn = cx.debug_bounds(selector).expect("a drawn child");
-                assert_px_eq(drawn.origin.x, frame.origin.x.as_f32(), "child left");
-                assert_px_eq(drawn.size.width, frame.size.width.as_f32(), "child width");
-                assert_px_eq(
-                    drawn.size.height,
-                    frame.size.height.as_f32(),
-                    "child height",
-                );
+        let ratios = [0.8, 0.15, 0.05];
+        let panes_cell = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let panes_for_window = panes_cell.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let panes: Vec<_> = ratios.iter().map(|_| test_pane(cx, 1)).collect();
+            panes_for_window.borrow_mut().clone_from(&panes);
+            RenderHarness {
+                tree: equal_container(
+                    SplitDirection::Vertical,
+                    panes.into_iter().map(LayoutTree::Leaf).collect(),
+                ),
             }
-            assert_px_eq(frames[2].1.size.width, MIN_PANE_SIZE, "clamped child");
+        });
+        let panes = panes_cell.borrow().clone();
+        let tree = LayoutTree::Container {
+            direction: SplitDirection::Vertical,
+            children: panes
+                .into_iter()
+                .zip(ratios)
+                .map(|(pane, ratio)| LayoutChild {
+                    node: LayoutTree::Leaf(pane),
+                    ratio: Rc::new(Cell::new(ratio)),
+                })
+                .collect(),
+            drag: Rc::new(Cell::new(None)),
+            container_size: Rc::new(Cell::new(0.0)),
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |harness, _| {
+                harness.tree = LayoutTree::Container {
+                    direction: SplitDirection::Vertical,
+                    children: tree
+                        .collect_leaves()
+                        .into_iter()
+                        .zip(ratios)
+                        .map(|(pane, ratio)| LayoutChild {
+                            node: LayoutTree::Leaf(pane),
+                            ratio: Rc::new(Cell::new(ratio)),
+                        })
+                        .collect(),
+                    drag: Rc::new(Cell::new(None)),
+                    container_size: Rc::new(Cell::new(0.0)),
+                };
+            })
+        });
+        cx.simulate_resize(size(px(1000.0), px(600.0)));
+        cx.run_until_parked();
+        let window = gpui::Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(1000.), px(600.)),
+        };
+        let frames = tree.pane_frames(window, DIVIDER_PX);
+        assert_eq!(frames.len(), 3);
+        let selectors = ["layout-child-0", "layout-child-1", "layout-child-2"];
+        for ((_, frame), selector) in frames.iter().zip(selectors) {
+            let drawn = cx.debug_bounds(selector).expect("a drawn child");
+            assert_px_eq(drawn.origin.x, frame.origin.x.as_f32(), "child left");
+            assert_px_eq(drawn.size.width, frame.size.width.as_f32(), "child width");
+            assert_px_eq(
+                drawn.size.height,
+                frame.size.height.as_f32(),
+                "child height",
+            );
         }
+        assert_px_eq(frames[2].1.size.width, MIN_PANE_SIZE, "clamped child");
     }
 
     #[gpui::test]
@@ -564,7 +513,6 @@ mod tests {
                 .collect();
 
             RenderHarness {
-                density: PaneDensity::COMFORTABLE,
                 tree: LayoutTree::Container {
                     direction: SplitDirection::Vertical,
                     children,
@@ -610,7 +558,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn compact_density_joins_panes_with_a_hairline_and_a_wide_grip(cx: &mut TestAppContext) {
+    fn a_split_joins_panes_with_a_hairline_and_a_wide_grip(cx: &mut TestAppContext) {
         let container_w = 900.0_f32;
         let ratios = [0.5, 0.5].map(|ratio| Rc::new(Cell::new(ratio)));
         let ratios_for_tree = ratios.clone();
@@ -619,7 +567,6 @@ mod tests {
         let (_view, cx) = cx.add_window_view(move |_, cx| {
             let panes = [test_pane(cx, 1), test_pane(cx, 1)];
             RenderHarness {
-                density: PaneDensity::COMPACT,
                 tree: LayoutTree::Container {
                     direction: SplitDirection::Vertical,
                     children: panes
@@ -651,7 +598,7 @@ mod tests {
             1.0,
             "hairline width",
         );
-        assert_px_eq(grip.size.width, COMPACT_DIVIDER_HIT_PX, "grip width");
+        assert_px_eq(grip.size.width, DIVIDER_HIT_PX, "grip width");
         assert!(
             grip.origin.x < b0.origin.x + b0.size.width
                 && grip.origin.x + grip.size.width > b1.origin.x,
@@ -695,9 +642,10 @@ mod tests {
             window: &mut gpui::Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            let panes = self.panes.as_ref().map(|tree| {
-                tree.render_with_preview(window, cx, None, None, PaneDensity::COMFORTABLE)
-            });
+            let panes = self
+                .panes
+                .as_ref()
+                .map(|tree| tree.render_with_preview(window, cx, None, None));
             div()
                 .flex()
                 .flex_row()
@@ -890,6 +838,6 @@ mod tests {
 
     #[test]
     fn available_main_axis_never_goes_negative() {
-        assert_eq!(available_main_axis_px(4.0, 3, DIVIDER_PX), 0.0);
+        assert_eq!(available_main_axis_px(1.0, 3, DIVIDER_PX), 0.0);
     }
 }

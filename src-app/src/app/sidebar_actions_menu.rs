@@ -17,8 +17,7 @@ pub(crate) const SIDEBAR_FOOTER_HEIGHT: f32 = 36.;
 pub(super) const SIDEBAR_FOOTER_PADDING_X: f32 =
     crate::app::sidebar::SIDEBAR_ROW_MARGIN_X - crate::ui_primitives::FOOTER_CONTROL_INSET;
 pub(super) const SIDEBAR_FOOTER_GAP: f32 = 6.;
-const SIDEBAR_FOOTER_PADDING_BOTTOM: f32 =
-    crate::app::constants::PANEL_INSET + crate::app::constants::PANE_OUTER_GUTTER;
+const SIDEBAR_FOOTER_PADDING_BOTTOM: f32 = crate::app::constants::PANEL_INSET;
 
 impl PaneFlowApp {
     pub(crate) fn render_sidebar_update_banner(

@@ -35,7 +35,7 @@ pub enum LayoutTree {
     },
 }
 
-pub(super) const DIVIDER_PX: f32 = 8.0;
+pub(crate) const DIVIDER_PX: f32 = 1.0;
 pub(super) const DIVIDER_HIT_PX: f32 = 7.0;
 pub(crate) const MIN_PANE_SIZE: f32 = 80.0;
 

@@ -125,37 +125,6 @@ impl PaneFlowApp {
         }
     }
 
-    fn rendered_pane_density(&mut self, window: &mut Window) -> crate::layout::PaneDensity {
-        let target = crate::layout::PaneDensity::from_config(&self.cached_config);
-        let now = std::time::Instant::now();
-        if let Some(previous) = self.density_target
-            && previous != target
-        {
-            let from = self
-                .density_animation
-                .map_or(previous.comfort(), |animation| animation.width_at(now));
-            self.density_animation =
-                (!crate::ui_primitives::reduce_motion()).then_some(SidebarWidthAnimation {
-                    from_width: from,
-                    to_width: target.comfort(),
-                    started_at: now,
-                });
-        }
-        self.density_target = Some(target);
-        match self.density_animation {
-            Some(animation)
-                if !animation.is_finished(now) && !crate::ui_primitives::reduce_motion() =>
-            {
-                window.request_animation_frame();
-                crate::layout::PaneDensity::blended(animation.width_at(now))
-            }
-            _ => {
-                self.density_animation = None;
-                target
-            }
-        }
-    }
-
     pub(crate) fn toggle_primary_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.primary_sidebar_visible() {
             self.commit_rename(cx);
@@ -353,14 +322,6 @@ impl Render for PaneFlowApp {
         #[cfg(target_os = "macos")]
         self.macos_traffic_lights.sync(window, leading_controls_h);
         let main_panel_left_inset = panel_inset * panel_edge_share;
-        let density = self.rendered_pane_density(window);
-        let pane_grid_left_gutter = density.outer_gutter_px() * panel_edge_share;
-        let comfortable_right_gutter = if self.diff_dock_visible() {
-            (crate::layout::PANE_GUTTER_PX + crate::app::constants::PANE_OUTER_GUTTER) / 2.
-        } else {
-            crate::app::constants::PANE_OUTER_GUTTER
-        };
-        let pane_grid_right_gutter = comfortable_right_gutter * density.comfort();
         let welcome_left_gutter = crate::app::constants::PANE_OUTER_GUTTER * panel_edge_share;
         let grid_edges = crate::layout::grid_edges(!self.diff_dock_beside_grid());
         let panes_in_title_band = !settings_open && terminal_surface_mounted;
@@ -540,8 +501,8 @@ impl Render for PaneFlowApp {
             window.focus(&self.welcome_focus, cx);
         }
         let rearranged_grid = if self.settings_section.is_none() {
-            let rearranged = self.rearranged_pane_grid(density, grid_edges, window, cx);
-            let animated = self.animated_pane_grid(density, grid_edges, window, cx);
+            let rearranged = self.rearranged_pane_grid(grid_edges, window, cx);
+            let animated = self.animated_pane_grid(grid_edges, window, cx);
             rearranged.or(animated)
         } else {
             None
@@ -577,23 +538,16 @@ impl Render for PaneFlowApp {
                     && let Some(root) = root
                 {
                     root.sync_card_frames(
-                        density,
-                        grid_edges,
+                        crate::layout::CardFrame::Flush(grid_edges),
                         split_palette
                             .as_ref()
                             .map(|(target, direction)| (target, *direction)),
                         cx,
                     )
                 } else {
-                    density.frame(grid_edges)
+                    crate::layout::CardFrame::Flush(grid_edges)
                 };
-                let outer = div()
-                    .flex()
-                    .size_full()
-                    .pt(px(pane_grid_top_gutter))
-                    .pl(px(pane_grid_left_gutter))
-                    .pr(px(pane_grid_right_gutter))
-                    .pb(px(density.outer_gutter_px()));
+                let outer = div().flex().size_full().pt(px(pane_grid_top_gutter));
                 let preview =
                     split_palette.map(|(target, direction)| crate::layout::SplitPreview {
                         target,
@@ -605,18 +559,13 @@ impl Render for PaneFlowApp {
                 let grid = match (rearranged_grid, root) {
                     (Some(grid), _) => grid,
                     (None, None) => div().size_full().into_any_element(),
-                    (None, Some(root)) => root.render_with_preview(
-                        window,
-                        cx,
-                        Some(on_resize_end),
-                        preview.as_ref(),
-                        density,
-                    ),
+                    (None, Some(root)) => {
+                        root.render_with_preview(window, cx, Some(on_resize_end), preview.as_ref())
+                    }
                 };
                 outer
                     .child(crate::app::pane_rearrange::pane_grid_frame(
                         grid,
-                        density,
                         pane_dragging,
                         self.pane_grid_bounds.clone(),
                         floating_windows,
@@ -632,10 +581,9 @@ impl Render for PaneFlowApp {
                     .flex()
                     .size_full()
                     .pt(px(pane_grid_top_gutter))
-                    .pl(px(pane_grid_left_gutter))
-                    .pr(px(pane_grid_right_gutter))
-                    .pb(px(density.outer_gutter_px()))
-                    .child(self.render_pane_palette(density.frame(grid_edges), cx))
+                    .child(
+                        self.render_pane_palette(crate::layout::CardFrame::Flush(grid_edges), cx),
+                    )
                     .into_any_element()
             } else {
                 div().size_full().into_any_element()
@@ -645,7 +593,7 @@ impl Render for PaneFlowApp {
                 .flex()
                 .size_full()
                 .pl(px(welcome_left_gutter))
-                .pr(px(comfortable_right_gutter))
+                .pr(px(crate::app::constants::PANE_OUTER_GUTTER))
                 .pb(px(crate::app::constants::PANE_OUTER_GUTTER))
                 .child(self.render_welcome(cx))
                 .into_any_element()
@@ -705,15 +653,9 @@ impl Render for PaneFlowApp {
             main_content,
             crate::app::cli_diff_dock::DockSlot {
                 available_width: main_panel_width,
-                left_gutter: pane_grid_left_gutter,
                 top: dock_top,
                 toolbar_clearance: dock_toolbar_clearance,
                 header_trailing_inset: dock_header_trailing_inset,
-            },
-            if flush_shell {
-                crate::layout::PaneDensity::COMPACT
-            } else {
-                density
             },
             window,
             cx,
@@ -729,7 +671,6 @@ impl Render for PaneFlowApp {
                     brand_extent,
                     primary_sidebar_width
                         + main_panel_left_inset
-                        + pane_grid_left_gutter
                         + crate::pane_group::unified_tab_bar_inset(),
                 ),
                 trailing_inset: if flush_shell || window_controls_card {

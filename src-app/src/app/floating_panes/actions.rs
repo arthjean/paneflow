@@ -7,7 +7,7 @@ use super::{ONLY_PANE_MESSAGE, ONLY_WINDOW_MESSAGE, UNMEASURED, measured};
 use crate::app::close_policy::{CloseTarget, floating_window};
 use crate::app::window::PaneButtonsMenu;
 use crate::app::workspace_ops::SurfaceLaunch;
-use crate::layout::{LayoutTree, PaneDensity};
+use crate::layout::LayoutTree;
 use crate::pane_group::PaneGroup;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuItem};
 use crate::workspace::Tab;
@@ -37,7 +37,7 @@ impl PaneFlowApp {
 
     fn tiled_frames(&self, tab: &Tab) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
         let divider = if measured(self.pane_grid_bounds.get()).is_some() {
-            PaneDensity::from_config(&self.cached_config).divider_px()
+            crate::layout::DIVIDER_PX
         } else {
             0.
         };
@@ -391,7 +391,7 @@ impl PaneFlowApp {
         let frame = frame_of(self.floating_windows.place_of(held), grid.size);
         let pane = tab.floating_zoomed.clone().or_else(|| {
             held.tree
-                .pane_frames(frame, PaneDensity::COMFORTABLE.divider_px())
+                .pane_frames(frame, crate::layout::DIVIDER_PX)
                 .into_iter()
                 .find(|(_, frame)| frame.contains(&(at - grid.origin)))
                 .map(|(pane, _)| pane)

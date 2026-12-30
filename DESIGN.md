@@ -146,28 +146,16 @@ panes and the dock tabs in the title band.
 └──────────────┴─────────────────────┴─────────────────────┴───────────────────────────┘
 ```
 
-The Rounded style floats the same regions as cards. While a workspace shows
-its panes, the pane cards rise into the title row: they start 6 px below the
-window's top edge (`ROUNDED_PANE_TOP`, the 4 px panel inset plus the 2 px
-outer gutter, which also sets the 6 px left, right and bottom margins of the
-pane grid). A Rounded pane header is 32 px tall (`ROUNDED_PANE_HEADER_HEIGHT`,
-its tabs 24 px with a 4 px inset above and below; Classic keeps 44 px and
-28 px tabs), and the
-title row is `2 x 6 + 32` = 44 px tall so its controls center on the pane
-header line. The diff dock rises with them, to the
-same 6 px. The sidebar starts at 38 px, where the pane
-bodies start. The app icon, the main menu and the sidebar actions
-center in the 38 px band above the sidebar, so they sit as far from the
-window's top edge as from its left edge, as in Classic; while the sidebar
-collapses they slide to the 44 px title row's center, the pane header line
-they share once it is hidden. On macOS the traffic lights follow them. The caption controls move into the window controls card in the
-window's top right corner, and the diff dock toggle sits just left of it
+In Rounded, the pane grid and diff dock start 6 px below the window's top
+edge (`ROUNDED_PANE_TOP`, the 4 px panel inset plus 2 px). The grid fills
+the main panel below that line. Its panes share dividers. The 28 px header
+sits in a 40 px title row, aligned with the window controls. The controls
+sit in a card in the top right corner, with the diff dock toggle on its left
 (see 5.1). The header at the window's
 right edge, the top-right pane's or the open dock's tab strip, reserves room
 for that card, and a pane header in the top row reserves room for the
-main menu when the sidebar is hidden. On the welcome screen and
-in Settings the main panel starts at 38 px under the same 44 px row. The
-region table below gives the card geometry; 4.9 lists what Classic changes.
+main menu when the sidebar is hidden. The region table below gives the card geometry.
+Section 4.9 lists what Classic changes.
 
 ```text
 ┌ title bar: max(1.75rem, 32px), full width, drag region, caption glyphs ─────────────┐
@@ -179,7 +167,7 @@ region table below gives the card geometry; 4.9 lists what Classic changes.
 │              │ │ header 40px: title, tools │ │                │  │                   │
 │ Workspaces   │ │ terminal, inset 10 / 6    │ │                │  │ 540px default     │
 │ folder rows  │ └───────────────────────────┘ └────────────────┘  │ 360px min         │
-│ tab rows     │              8px gutter, 80px min pane            │                   │
+│ tab rows     │             1px divider, 80px min pane            │                   │
 │ update banner│                                                   │                   │
 │ Settings     │                                                   │                   │
 └──────────────┴───────────────────────────────────────────────────┴───────────────────┘
@@ -191,9 +179,9 @@ region table below gives the card geometry; 4.9 lists what Classic changes.
 | Title bar | Drag region, the app icon (`icons/paneflow-app-icon.svg`, the Paneflow mark on every platform: two panes joined by one flowing stroke, warm orange at the top right cooling through pink and lavender to sky blue at the bottom left, a 96 px raster of the portable master, a 16 px glyph centered in a 20 px control) before the main menu while the sidebar shows, the main menu, the sidebar's actions (over a compact sidebar, the main menu alone, centered over the tiles, or after the traffic lights on macOS), workspace name, diff dock toggle, caption controls | Height max(1.75 rem, 32 px); control size 20; edge inset 8; control spacing 12; macOS brand padding 80 for the traffic lights | `src-app/src/window_chrome/title_bar.rs` |
 | Primary sidebar | Workspaces rail in Agents, navigation in Settings | The Workspaces rail is 240 wide by default and resizes by its right edge from 44 up to what leaves the main panel 200 px, collapsing below 22, with a detent on the default; the Settings navigation is a fixed 300; slides in 150 ms | `src-app/src/app/sidebar/mod.rs`, `src-app/src/app/sidebar/resize.rs`, `src-app/src/app/render.rs` |
 | Main panel | The inset card that holds the pane grid or a Settings page | Inset 4 on right and bottom, and on the left only when the sidebar is hidden; radius 10; four corner masks painted in the shell color, transparent while a chrome material is active, so no surface inside the panel paints its own square background | `src-app/src/app/render.rs`, `src-app/src/window_chrome/mod.rs` |
-| Pane grid | Binary split tree of pane cards, one per workspace tab | Comfortable density: gutter 8, divider hit area 7, minimum pane 80. Compact density (`comfortable_density: false`): no outer gutter, a 1 px `divider_color` divider whose 7 px hit area straddles both panes, minimum pane 80 | `src-app/src/layout/tree.rs`, `src-app/src/layout/render.rs` |
+| Pane grid | Split tree of panes, one per workspace tab | Panes share a 1 px divider with a 7 px hit area. Each pane is at least 80 px wide and tall. | `src-app/src/layout/tree.rs`, `src-app/src/layout/render.rs` |
 | File tree | The full width of the dock's Files tab; inside a file tab, below its shared toolbar, to the right of the editor | Beside a file: width 256 by default, resized from 160 to 560 by its left edge (7 px hit area, 1 px visible rule, arrow keys step 16, Home and End jump to the bounds), never leaving less than 256 for the editor and staying at 160 when the dock cannot hold both; remembered in `window-state.json` as `files_tree_width` | `src-app/src/app/files_sidebar/mod.rs`, `src-app/src/app/files_sidebar/integration.rs` |
-| Diff dock | Side dock attached to a tab, holding the branch diff and editable file tabs | Width 540 default, 360 minimum, 1400 maximum, clamped to the room the panel has once the pane grid keeps a minimum pane (80) and its gutters, so it drops below 360 only when the panel cannot hold both with the sidebar at its minimum; no cap on file tabs | `src-app/src/app/diff_dock/model.rs` |
+| Diff dock | Side dock attached to a tab, holding the branch diff and editable file tabs | Width 540 default, 360 minimum, 1400 maximum, clamped to the room the panel has once the pane grid keeps a minimum pane (80), so it drops below 360 only when the panel cannot hold both with the sidebar at its minimum; no cap on file tabs | `src-app/src/app/diff_dock/model.rs` |
 | Footer | Filter, usage, and New session, with banners above | Persistent primary navigation | `src-app/src/app/sidebar_actions_menu.rs` |
 
 ### 3.2 Modes
@@ -213,7 +201,7 @@ hides the workspace name while Settings is open.
 
 | Overlay | Placement | Shell | Source |
 | --- | --- | --- | --- |
-| Pane palette | Fills an empty tab, titled `New pane` | A centered 260 px column on an 8 px squircle (`PANE_RADIUS`) of the terminal background: 13 px Semibold title, an optional branch row 28 tall, preset rows 34 tall with a 14 px agent mark, gap 2, list capped at 420 tall, inline error at 11 px | `src-app/src/app/pane_palette.rs` |
+| Pane palette | Fills an empty tab, titled `New pane` | A centered 260 px column on the terminal background within the pane frame: 13 px Semibold title, an optional branch row 28 tall, preset rows 34 tall with a 14 px agent mark, gap 2, list capped at 420 tall, inline error at 11 px | `src-app/src/app/pane_palette.rs` |
 | Diff dock surface picker | Fills a fresh dock | A centered list 320 wide at most, padding 24: a 13 px Semibold title 12 above three 32 px rows, row gap 2, a 16 px muted icon, content gap 10, the keycap of the row's digit at the right | `src-app/src/app/diff_dock/surface_picker.rs` |
 | Menus and selects | Deferred, anchored under the trigger | Radius 6, list padding 4, item height 26: the menu contract of 5.6, the same in every interface style | `src-app/src/ui_primitives/action_menu.rs`, `src-app/src/settings/components.rs` |
 | Tooltip | After 500 ms of hover, 4 px under the trigger and centered on it, flipped above when the window has no room below, held 4 px inside the window | Radius 4 on `tooltip_background_color` with a 1 px `tooltip_border_color` edge, 6 px horizontal and 2 px vertical inset, Geist 12 px on a 16 px line in `tooltip_text_color`, wrapping past 480 px, a shadow of 4 px blur and 2 px spread in black at 0.05; no fade | `src-app/src/ui_primitives.rs` |
@@ -382,7 +370,8 @@ reporting no limits draws the bare track and never tints the capsule.
 | --- | --- | --- | --- |
 | Window | 10 | round | 1 px `divider_color` on free edges |
 | Main panel | 10 | round, masked | none |
-| Pane card, right diff dock and welcome screen | 8 (`PANE_RADIUS`) | squircle | 1 px `divider_color`, or `conflict_color` at 0.7 with attention; content stays inside the corner curve through its inset, 10 by 6 for a pane and 8 for the dock body, because GPUI clips to rectangles only. In compact density a pane rounds only the corners it shares with the outer edge of the grid, at the main panel radius 10, and draws its `divider_color` only on those outer sides; attention outlines the whole pane. The dock keeps a full 1 px `divider_color`, which is the line between the grid and the dock |
+| Tiled panes and the right diff dock | 10 on the outer corners in Rounded | Shared straight edges | A 1 px divider separates adjacent panes. The grid rounds only its outer corners. Attention outlines the whole pane. |
+| Floating panes and welcome screen | 8 (`PANE_RADIUS`) | squircle | 1 px border |
 | System Info dialog | 20 | squircle | 1 px `divider_color` at 0.6 |
 | Toast | full in Rounded, 12 in Classic | circular | Glass rim when enabled. Otherwise only Classic has a 1 px edge. |
 | Key mode badge | 14 | squircle, a capsule at 28 px | none |
@@ -438,7 +427,7 @@ call site never branches on the style to pick a radius.
 | Measure | Value |
 | --- | --- |
 | Panel inset | 4 |
-| Pane gutter | 8 in comfortable density, 1 px divider and no outer gutter in compact density |
+| Pane divider | 1 px, with a 7 px grab area |
 | Pane content inset | 10 horizontal, 6 vertical |
 | Pane header | One surface tab and action row at the pane header or title band height; the new tab button and the actions are 26 by 24 px header buttons with 13 px glyphs, and the actions touch. The first tab sits `unified_tab_bar_inset` from the card's edge: 4 px in Rounded, as far as from the header's top and bottom, 6 px in Classic. When the title bar's trailing controls sit at the end of the top right header (under the window controls card in Rounded, inline in Classic), the actions (split right, split down, pop out, maximize, close) keep their 26 px rhythm (26 by 24 px header buttons that touch, with 13 px glyphs, one pixel under the sidebar header's so the row stays lighter than the tabs beside it) up to the dock toggle. The anchor is the left edge of the first trailing control (`trailing_controls_left`: the trailing origin, plus the card's 8 px gap when the card is shown), and the inset is measured from the bar's right edge (`actions_trailing_inset`, less the header's own 10 px end padding) |
 | Pane tab bar | 26 chips plus 6 below, 32 total; gap 3; 8 tabs maximum. A labelled tab keeps at least 96; when the bar cannot hold that tab beside its controls, the pane actions (split and pop-out, with their divider) go first, then the new tab button, and below 96 the tab shows only its icon in a 44 wide chip with no label and no close slot; the pane menu and the shortcuts keep every action. When the strip changes width it scrolls the active tab back into view, in the pane and in the dock. |
@@ -554,7 +543,7 @@ changes nothing. It sits in the sidebar capsule at 14 px.
 | Settings switch | Thumb: critically damped spring, stiffness 686; track: 180 ms | spring; ease-out quint | `kit::switch`: the thumb's position, size and glass share one spring that keeps its speed when retargeted; Reduce motion applies every state at once |
 | Pane header buttons | 120 ms | ease-out quint | Tint of the action buttons and the close glyph; the close slot itself toggles with the header hover |
 | Unfocused pane dim | 130 ms, scaled by distance | ease-out quint | Overlay of the terminal background |
-| Primary sidebar slide | 150 ms | cubic ease-out | Panel inset and gutter follow the width; double-clicking the resize handle glides the width back to the default on the same curve |
+| Primary sidebar slide | 150 ms | cubic ease-out | The panel inset follows the width. Double-clicking the resize handle glides the width back to the default on the same curve |
 | Sidebar star field | 350 ms fade after 150 ms, 2.9, 2.2 and 1.7 s per direction | ease-in-out | Three layers of six dots drift vertically between -3 and 3 px. Reduce Motion shows a still field immediately. |
 | Resize edge nudge | 220 ms | smoothstep out over the first 32 %, smoothstep home over the rest | `resize_edge`: a drag that reaches the floor or the ceiling of a resizable edge pushes it 5 px past the limit and brings it home, once per visit to the limit however long the pointer is held there; the stored size never leaves its range. Used by the Workspaces sidebar |
 | Resize detent settle | 120 ms | cubic ease-out | `resize_edge`: when a drag catches or leaves a detent, the edge eases over the gap instead of jumping, trailing the pointer by the detent reach at most. Used by the Workspaces sidebar's default width |
@@ -622,14 +611,13 @@ menus, and motion are shared by every style.
 | Rounded | The continuous corners and radii of 4.4 on the chrome; circular corners on a 6, 8, 12, 14 scale on menus, select popups, the usage bubble and settings cards | A `text_color` edge at 0.12 on menus and select popups, which carry the panel shadow of the shadow inventory below; toasts carry a two-layer shadow (0 6 20 at 0.10, 0 1 3 at 0.10); a `divider_color` edge at 0.6 and no shadow elsewhere |
 
 Settings, Interface groups **Glass** and **Background style** under
-**Background**, and **Reduce motion** and **Comfortable density** under
+**Background** and **Reduce motion** under
 **Preferences**. Settings, Themes holds the appearance mode, adaptive color
 palette, and light and dark palettes.
 
-The **Glass** switch uses `glass_panes` to light the edges of comfortable pane
+The **Glass** switch uses `glass_panes` to light the edges of tiled pane
 cards, selected sidebar tabs, and toasts in either interface style. Both interface styles support Themed and
-Blended backgrounds with Glass enabled. Comfortable panes have 8 px corners
-and 8 px gaps. Compact panes meet at shared dividers, and floating panes keep
+Blended backgrounds with Glass enabled. Panes meet at shared dividers, and floating panes keep
 their solid edges. Dark themes use a 10 px inner falloff along the rim.
 
 The Rounded style draws three shapes. Selected sidebar tabs and toasts use
@@ -713,7 +701,7 @@ Classic overrides, each behind `interface_style::pick`, `classic()` or
 | --- | --- | --- |
 | Menus and context menus | Radius 14, padding 6, rows 28 tall at radius 8 with no gap: 6 plus 8 keeps a row concentric in the surface. Labels are 13 px Medium with a 10 px inset on both sides; shortcuts are 12 px Medium in `text_muted_color`; dividers are `text_color` at 0.12 with the same 10 px inset and 4 px above and below; the submenu chevron is 16 px and overhangs the inset by 4 px. In Geist, 13 px Medium reproduces the label width and stem weight measured on Claude Code desktop, which sets 14 px Medium in the system font. Every value comes from `menu_text_size`, `menu_text_weight`, `menu_row_inset`, `menu_shortcut`, `menu_divider` and `menu_chevron` | `settings/components.rs` |
 | Toast | Radius 12 on the menu surface with the edge and shadow, padding 14 by 10, one row: the 16 px error glyph, the message in Medium, then the actions as raised buttons in the inverse fill on the trailing edge | `app/notifications.rs` |
-| Window corners | The shell is edge to edge, so a flush pane card, the diff dock card or the Settings panel can sit in a corner of the window. GPUI clips content to rectangles only, so a surface that does rounds that corner itself to 9, the 10 of the client-side window inside its 1 px border, and only where the window draws that corner round (client decorations on that side, not tiled, maximized or fullscreen) and nothing stands between the surface and the window edge: no primary sidebar on the left, and the panes in the title band at the top. Every other flush corner stays square. The main window sets which corners qualify on each frame (`title_band::TitleBand::window_corners`), and `flush_corner_radii` reads it | `app/render.rs`, `layout/density.rs`, `window_chrome/title_band.rs` |
+| Window corners | The shell is edge to edge, so a flush pane card, the diff dock card or the Settings panel can sit in a corner of the window. GPUI clips content to rectangles only, so a surface that does rounds that corner itself to 9, the 10 of the client-side window inside its 1 px border, and only where the window draws that corner round (client decorations on that side, not tiled, maximized or fullscreen) and nothing stands between the surface and the window edge: no primary sidebar on the left, and the panes in the title band at the top. Every other flush corner stays square. The main window sets which corners qualify on each frame (`title_band::TitleBand::window_corners`), and `flush_corner_radii` reads it | `app/render.rs`, `layout/edges.rs`, `window_chrome/title_band.rs` |
 | Pane tabs | Radius 8 instead of the capsule, in the pane and in the dock; the close slot is a radius 4 square | `pane_group.rs` |
 | Pane drop veil | Radius 8 | `pane_group.rs` |
 | Settings card | Radius 12 and no border, as on a surface | `settings/components.rs` |
@@ -731,7 +719,7 @@ Classic also changes the shell, after T3 Code: `flush_shell` in
 
 | Region | Classic layout | Source |
 | --- | --- | --- |
-| Main panel | The shell has zero inset. Comfortable panes have rounded corners and gaps. With Glass on, tiled panes keep the gaps and have square corners. Compact panes meet at shared dividers | `rendered_pane_density` in `app/render.rs`, `PaneAppearance::new` in `pane_group/appearance.rs`, `flush_corner_radii` and `flush_border` in `layout/density.rs` |
+| Main panel | The shell has zero inset. Tiled panes meet at shared dividers. | `app/render.rs`, `PaneAppearance::new` in `pane_group/appearance.rs`, `flush_corner_radii` and `flush_border` in `layout/edges.rs` |
 | Dividers | 1 px `divider_color` lines: one down the right edge of the primary sidebar and one at the left edge of the compact dock | `app/render.rs`, `app/cli_diff_dock.rs` |
 | Title band | The title bar paints bare, its background and drag region only, under the panel. The shell overlays the brand (app icon while the sidebar shows, main menu) at the top left and the trailing controls (update pill, dock toggle, caption controls) at the top right | `render_brand`, `render_trailing` in `window_chrome/title_bar.rs` |
 | Pane headers | Every pane header is as tall as the title bar instead of 44. The pane grid starts at the top of the window, so the headers of the top row sit in the title band. The top-left header starts its tabs 13 px past the menu button when the sidebar is hidden, and the top-right header keeps its actions 8 px clear of the trailing controls when no dock is open; both widths are measured by zero-size probes. The empty part of a top-row header drags the window and zooms it on a double-click, while tabs, the new tab button and the header actions keep the press | `window_chrome/title_band.rs`, `pane_group.rs` |
@@ -868,7 +856,7 @@ The column resize cursor identifies the handle.
 The width follows the pointer from where it was pressed,
 from 44 px to the window width minus the room the main
 panel needs: 200 px, or while the diff dock is open the dock's 360 px minimum
-plus a minimum pane and its gutters. A pointer asking for less than 22 px, half
+plus a minimum pane. A pointer asking for less than 22 px, half
 the floor, collapses the rail to nothing and remembers the width it had when
 the drag started; pulling it back past 22 px reopens it at 44 px or wider.
 While collapsed, the handle is a band from the window's content edge to 16 px
@@ -1251,14 +1239,11 @@ tab structure changes reset the transition to avoid stale rows.
 
 ### 5.3 Pane card
 
-An 8 px squircle (`PANE_RADIUS`) filled with the terminal background, 1 px
-`divider_color`. Dialogs keep the 24 px `PANE_CARD_RADIUS`. With
-`comfortable_density` off, the card loses its own radius and gutter: it fills
-its cell of the grid, rounds only the corners on the grid's outer edge, and the
-1 px divider between cells stands in for the shared borders. The Classic style
-is always in that compact form, with square outer corners, and its header row
-takes the title bar height; the top row sits in the title band (4.9). The
-header shares the 44 px surface tab row, with no repeated pane name: a 6 px status dot, 9 px
+Each tiled pane fills its cell. Adjacent panes share a 1 px divider. In Rounded,
+only the outer corners of the grid curve. Classic follows the window corners
+where the grid meets them. In Classic the top row sits in the title band
+(4.9) and the pane header takes the title bar height. The
+header shares the surface tab row. It shows a 6 px status dot, 9 px
 chips for progress and worktree, and on the right 22 px action buttons that
 appear only on the focused pane (split vertical, split horizontal),
 and a `Z` chip on `accent_color` when the pane is zoomed.
@@ -2282,9 +2267,8 @@ Paneflow opens on this screen whenever it has no workspace to show: a first
 run, or a session that restored nothing. It never fabricates a workspace from
 the directory it was launched in.
 
-With no workspace open, the main panel holds one pane card, the 20 px squircle
-of 5.3 filled with the terminal background inside the 8 px grid gutter, so the
-work surface never flattens into the rail. It centers a 460 wide column: a 44 px app
+With no workspace open, the welcome card uses the terminal background and
+centers a 460 px column. It shows a 44 px app
 icon beside a 16 px Semibold headline and an 11 px muted line, `Welcome back
 to Paneflow` when the machine has recent workspaces and `Welcome to
 Paneflow` otherwise, then `Get started`, then either `Recent workspaces` or

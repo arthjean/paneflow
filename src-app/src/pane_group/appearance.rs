@@ -56,13 +56,6 @@ impl PaneAppearance {
         let shape = if style == InterfaceStyle::Classic && glass && !floating {
             match shape {
                 CardShape::Squircle(_) => CardShape::Squircle(px(0.)),
-                CardShape::Morph { radii, comfort } => {
-                    let card_radius = crate::app::constants::PANE_RADIUS * comfort;
-                    CardShape::Morph {
-                        radii: radii.map(|radius| (*radius - card_radius).max(px(0.))),
-                        comfort,
-                    }
-                }
                 CardShape::Flush(_) => shape,
             }
         } else {
@@ -88,19 +81,22 @@ impl PaneAppearance {
         )
     }
 
-    fn glass_edge(self) -> Option<(Corners<Pixels>, f32)> {
+    fn glass_edge(self) -> Option<Corners<Pixels>> {
         if !self.glass || self.floating {
             return None;
         }
         match self.shape {
-            CardShape::Squircle(radius) => Some((Corners::all(radius), 1.)),
-            CardShape::Morph { radii, comfort } => Some((radii, comfort)),
-            CardShape::Flush(_) => None,
+            CardShape::Squircle(radius) => Some(Corners::all(radius)),
+            CardShape::Flush(edges) => {
+                Some(interface_style::scoped(Shape::from(self.style), || {
+                    crate::layout::flush_corner_radii(edges)
+                }))
+            }
         }
     }
 
     pub(crate) fn background(self, color: Hsla, border: Hsla) -> AnyElement {
-        if let Some((radii, _)) = self.glass_edge() {
+        if let Some(radii) = self.glass_edge() {
             return gpui::div()
                 .absolute()
                 .inset_0()
@@ -115,7 +111,7 @@ impl PaneAppearance {
     }
 
     pub(crate) fn glow(self, attention: bool) -> Option<AnyElement> {
-        let (radii, strength) = self.glass_edge()?;
+        let radii = self.glass_edge()?;
         if self.light || attention {
             return None;
         }
@@ -123,7 +119,7 @@ impl PaneAppearance {
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    paint_glow(bounds, radii, strength, Shape::Capsule, window);
+                    paint_glow(bounds, radii, Shape::Capsule, window);
                 },
             )
             .absolute()
@@ -133,13 +129,13 @@ impl PaneAppearance {
     }
 
     pub(crate) fn border(self, background: Hsla, color: Hsla, attention: bool) -> AnyElement {
-        if let Some((radii, strength)) = self.glass_edge()
+        if let Some(radii) = self.glass_edge()
             && !attention
         {
             return canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    paint_rim(bounds, radii, strength, self.light, Shape::Capsule, window);
+                    paint_rim(bounds, radii, self.light, Shape::Capsule, window);
                 },
             )
             .absolute()
@@ -169,9 +165,9 @@ fn glass_edge(radius: Pixels, appearance: PaletteAppearance, shape: Shape) -> An
         |_, _, _| {},
         move |bounds, (), window, _| {
             if !light {
-                paint_glow(bounds, radii, 1., shape, window);
+                paint_glow(bounds, radii, shape, window);
             }
-            paint_rim(bounds, radii, 1., light, shape, window);
+            paint_rim(bounds, radii, light, shape, window);
         },
     )
     .absolute()
@@ -195,13 +191,7 @@ fn edge_band(
     }
 }
 
-fn paint_glow(
-    bounds: Bounds<Pixels>,
-    radii: Corners<Pixels>,
-    strength: f32,
-    shape: Shape,
-    window: &mut Window,
-) {
+fn paint_glow(bounds: Bounds<Pixels>, radii: Corners<Pixels>, shape: Shape, window: &mut Window) {
     let height = bounds.size.height.as_f32();
     if height <= 0. {
         return;
@@ -218,7 +208,7 @@ fn paint_glow(
             }
             let tint = |amount: f32| {
                 let alpha = (amount * gain * 10_000.).round() / 10_000.;
-                white().opacity(alpha * strength)
+                white().opacity(alpha)
             };
             let stop = |offset: f32| (offset / height * 100_000.).round() / 100_000.;
             let wash = linear_gradient(
@@ -245,7 +235,6 @@ fn paint_glow(
 fn paint_rim(
     bounds: Bounds<Pixels>,
     radii: Corners<Pixels>,
-    strength: f32,
     light: bool,
     shape: Shape,
     window: &mut Window,
@@ -266,10 +255,10 @@ fn paint_rim(
             radii.map(|radius| *radius + outline_width),
             outline_width,
         ) {
-            window.paint_path(path, black().opacity(outline_alpha * strength));
+            window.paint_path(path, black().opacity(outline_alpha));
         }
         if !light && let Some(path) = squircle_corners_stroke_path(bounds, radii, EDGE_WIDTH) {
-            window.paint_path(path, white().opacity(0.04 * strength));
+            window.paint_path(path, white().opacity(0.04));
         }
     });
 
@@ -287,12 +276,12 @@ fn paint_rim(
                         is_bottom,
                     )),
                     |window| {
-                        window.paint_path(path, white().opacity(alpha * strength));
+                        window.paint_path(path, white().opacity(alpha));
                     },
                 );
             }
         } else if let Some(path) = inset_rim_path(bounds, radii, is_bottom) {
-            window.paint_path(path, white().opacity(alpha * strength));
+            window.paint_path(path, white().opacity(alpha));
         }
     }
 }
@@ -384,7 +373,7 @@ mod tests {
             };
             PaneAppearance::new(
                 &config,
-                crate::layout::CardFrame::Card.into(),
+                crate::layout::CardFrame::Flush(crate::layout::grid_edges(true)).into(),
                 &theme,
                 false,
             )
@@ -393,7 +382,10 @@ mod tests {
         let (pane, cx) = cx.add_window_view(|_, _| PaneCard(card(InterfaceStyle::Rounded), fill));
         cx.simulate_resize(size(px(400.), px(200.)));
         for (style, radius) in [
-            (InterfaceStyle::Rounded, crate::app::constants::PANE_RADIUS),
+            (
+                InterfaceStyle::Rounded,
+                crate::app::constants::PANEL_CORNER_RADIUS,
+            ),
             (InterfaceStyle::Classic, px(0.)),
         ] {
             pane.update(cx, |pane, _| pane.0 = card(style));

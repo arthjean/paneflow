@@ -235,8 +235,6 @@ struct PaneFlowApp {
     title_bar: Entity<title_bar::TitleBar>,
     primary_sidebar_animation: Option<SidebarWidthAnimation>,
     sidebar_resize: app::sidebar::SidebarResize,
-    density_target: Option<layout::PaneDensity>,
-    density_animation: Option<SidebarWidthAnimation>,
     pane_rearrange: Option<app::pane_rearrange::PaneRearrange>,
     pane_motion: Option<app::pane_motion::PaneMotion>,
     floating_windows: app::floating_panes::FloatingWindows,

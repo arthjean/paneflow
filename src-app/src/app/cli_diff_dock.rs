@@ -10,15 +10,11 @@ use crate::app::diff_dock::code::view::CodeView;
 use crate::app::diff_dock::{ClosedFileTabs, DIFF_DOCK_PANEL_MIN_WIDTH, DiffDockData, DiffDockTab};
 use paneflow_config::schema::{DockSession, DockTabSession};
 
-const PANE_GRID_RESERVED_WIDTH: f32 =
-    crate::layout::MIN_PANE_SIZE + 2. * crate::layout::PANE_GUTTER_PX;
-
-const DIFF_DOCK_PANEL_FLOOR: f32 =
-    DIFF_DOCK_PANEL_MIN_WIDTH + PANE_GRID_RESERVED_WIDTH + crate::app::constants::PANE_OUTER_GUTTER;
+const PANE_GRID_RESERVED_WIDTH: f32 = crate::layout::MIN_PANE_SIZE;
+const DIFF_DOCK_PANEL_FLOOR: f32 = DIFF_DOCK_PANEL_MIN_WIDTH + PANE_GRID_RESERVED_WIDTH;
 
 fn diff_dock_fit(preferred: f32, available: f32) -> (f32, f32) {
-    let max =
-        (available - PANE_GRID_RESERVED_WIDTH - crate::app::constants::PANE_OUTER_GUTTER).max(0.);
+    let max = (available - PANE_GRID_RESERVED_WIDTH).max(0.);
     (preferred.min(max), max)
 }
 
@@ -30,8 +26,8 @@ fn main_panel_floor(dock_beside_grid: bool, panel_inset: f32) -> f32 {
     }
 }
 
-fn diff_dock_maximized_width(available: f32, left_gutter: f32, right_gutter: f32) -> f32 {
-    (available - left_gutter - right_gutter).max(DIFF_DOCK_PANEL_MIN_WIDTH)
+fn diff_dock_maximized_width(available: f32) -> f32 {
+    available.max(DIFF_DOCK_PANEL_MIN_WIDTH)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,16 +35,6 @@ enum PaneGridLayout {
     Flex,
     Clipped { visible: f32, full: f32 },
     Hidden,
-}
-
-impl PaneGridLayout {
-    fn dock_left_gutter(self, gutter: f32) -> f32 {
-        match self {
-            Self::Flex => 0.,
-            Self::Clipped { visible, full } => gutter * (1. - visible / full.max(1.)).clamp(0., 1.),
-            Self::Hidden => gutter,
-        }
-    }
 }
 
 pub(crate) struct DiffDockSlot {
@@ -705,13 +691,11 @@ impl PaneFlowApp {
         &mut self,
         body: AnyElement,
         slot: DockSlot,
-        density: crate::layout::PaneDensity,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let DockSlot {
             available_width,
-            left_gutter,
             top: dock_top,
             header_trailing_inset,
             toolbar_clearance,
@@ -728,9 +712,8 @@ impl PaneFlowApp {
         let ui = crate::theme::active_palette();
         let grid = self.rendered_pane_grid_layout(window);
         let fills_panel = grid != PaneGridLayout::Flex;
-        let outer_gutter = density.outer_gutter_px();
         let (width, max_width) = if fills_panel {
-            let width = diff_dock_maximized_width(available_width, left_gutter, outer_gutter);
+            let width = diff_dock_maximized_width(available_width);
             (width, width)
         } else {
             diff_dock_fit(self.diff_dock.width, available_width)
@@ -741,16 +724,11 @@ impl PaneFlowApp {
         } else {
             self.rendered_dock_reveal(window)
         };
-        let dock_column_width = width + outer_gutter;
         if flush_shell {
-            self.diff_dock.title_bar_zone_left = Some(title_bar_zone_left(
-                grid,
-                available_width,
-                dock_column_width,
-                reveal,
-            ));
+            self.diff_dock.title_bar_zone_left =
+                Some(title_bar_zone_left(grid, available_width, width, reveal));
         }
-        let dock_frame = density.frame(gpui::Edges {
+        let dock_frame = crate::layout::CardFrame::Flush(gpui::Edges {
             top: true,
             right: true,
             bottom: true,
@@ -822,14 +800,11 @@ impl PaneFlowApp {
                             dock.flex_none()
                         }
                     })
-                    .pl(px(grid.dock_left_gutter(left_gutter)))
                     .h_full()
                     .relative()
                     .flex()
                     .flex_col()
                     .pt(dock_top)
-                    .pb(px(outer_gutter))
-                    .pr(px(outer_gutter))
                     .child(self.render_diff_dock_panel(
                         width,
                         max_width,
@@ -839,28 +814,23 @@ impl PaneFlowApp {
                         window,
                         cx,
                     ))
-                    .when(
-                        flush_shell
-                            && matches!(dock_frame, crate::layout::CardFrame::Flush(_))
-                            && grid != PaneGridLayout::Hidden,
-                        |dock| {
-                            dock.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(1.))
-                                    .bg(crate::pane_group::pane_edge_color(&ui)),
-                            )
-                        },
-                    );
+                    .when(flush_shell && grid != PaneGridLayout::Hidden, |dock| {
+                        dock.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(1.))
+                                .bg(crate::pane_group::pane_edge_color(&ui)),
+                        )
+                    });
                 match reveal {
                     Some(progress) => div()
                         .relative()
                         .flex_none()
                         .h_full()
-                        .w(px(dock_column_width * progress))
+                        .w(px(width * progress))
                         .overflow_hidden()
                         .child(
                             div()
@@ -868,7 +838,7 @@ impl PaneFlowApp {
                                 .top_0()
                                 .bottom_0()
                                 .right_0()
-                                .w(px(dock_column_width))
+                                .w(px(width))
                                 .child(dock),
                         )
                         .into_any_element(),
@@ -881,7 +851,6 @@ impl PaneFlowApp {
 
 pub(crate) struct DockSlot {
     pub(crate) available_width: f32,
-    pub(crate) left_gutter: f32,
     pub(crate) top: gpui::Pixels,
     pub(crate) header_trailing_inset: f32,
     pub(crate) toolbar_clearance: f32,
@@ -890,13 +859,11 @@ pub(crate) struct DockSlot {
 fn title_bar_zone_left(
     grid: PaneGridLayout,
     available_width: f32,
-    dock_column_width: f32,
+    width: f32,
     reveal: Option<f32>,
 ) -> f32 {
     match grid {
-        PaneGridLayout::Flex => {
-            (available_width - dock_column_width * reveal.unwrap_or(1.)).max(0.)
-        }
+        PaneGridLayout::Flex => (available_width - width * reveal.unwrap_or(1.)).max(0.),
         PaneGridLayout::Clipped { visible, .. } => visible.max(0.),
         PaneGridLayout::Hidden => 0.,
     }
@@ -1073,13 +1040,12 @@ mod tests {
 
     #[test]
     fn opening_a_right_rail_shrinks_the_dock_instead_of_clipping_it() {
-        let available = 970.;
+        let available = 950.;
         let (width, max) = diff_dock_fit(880., available);
         assert!(width < 880., "the dock must give ground: {width}");
         assert_eq!(width, max, "a clamped dock renders at its ceiling");
         assert!(
-            width + PANE_GRID_RESERVED_WIDTH + crate::app::constants::PANE_OUTER_GUTTER
-                <= available,
+            width + PANE_GRID_RESERVED_WIDTH <= available,
             "the dock still overflows the panel: {width}"
         );
     }
@@ -1091,7 +1057,7 @@ mod tests {
         assert_eq!(width, max);
         assert!(width < DIFF_DOCK_PANEL_MIN_WIDTH);
         assert_eq!(
-            available - width - crate::app::constants::PANE_OUTER_GUTTER,
+            available - width,
             PANE_GRID_RESERVED_WIDTH,
             "the pane grid keeps its reserve: {width}"
         );
@@ -1108,48 +1074,15 @@ mod tests {
     }
 
     #[test]
-    fn a_maximized_dock_spans_the_panel_minus_the_gutters() {
+    fn a_maximized_dock_spans_the_whole_panel() {
         let available = 1920.;
-        let left_gutter = crate::app::constants::PANE_OUTER_GUTTER;
-        let right_gutter = crate::app::constants::PANE_OUTER_GUTTER;
-        assert_eq!(
-            diff_dock_maximized_width(available, left_gutter, right_gutter),
-            available - left_gutter - right_gutter
-        );
-        assert!(
-            diff_dock_maximized_width(available, left_gutter, right_gutter)
-                > diff_dock_fit(880., available).1
-        );
-        assert_eq!(
-            diff_dock_maximized_width(available, 0., 0.),
-            available,
-            "a compact dock spans the whole panel"
-        );
-    }
-
-    #[test]
-    fn the_dock_gutter_grows_as_the_pane_grid_is_clipped_away() {
-        let gutter = crate::layout::PANE_GUTTER_PX;
-        assert_eq!(PaneGridLayout::Flex.dock_left_gutter(gutter), 0.);
-        assert_eq!(PaneGridLayout::Hidden.dock_left_gutter(gutter), gutter);
-        let half = PaneGridLayout::Clipped {
-            visible: 400.,
-            full: 800.,
-        };
-        assert!((half.dock_left_gutter(gutter) - gutter / 2.).abs() < 1e-3);
-        let gone = PaneGridLayout::Clipped {
-            visible: 0.,
-            full: 800.,
-        };
-        assert_eq!(gone.dock_left_gutter(gutter), gutter);
+        assert_eq!(diff_dock_maximized_width(available), available);
+        assert!(diff_dock_maximized_width(available) > diff_dock_fit(880., available).1);
     }
 
     #[test]
     fn a_maximized_dock_never_drops_below_the_floor() {
-        assert_eq!(
-            diff_dock_maximized_width(200., 0., 0.),
-            DIFF_DOCK_PANEL_MIN_WIDTH
-        );
+        assert_eq!(diff_dock_maximized_width(200.), DIFF_DOCK_PANEL_MIN_WIDTH);
     }
 
     #[test]

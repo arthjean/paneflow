@@ -2,7 +2,7 @@ use gpui::{App, Edges, Entity, Focusable, Window};
 
 use crate::pane_group::{PaneGroup, SplitFocus};
 
-use super::density::{CardFrame, PaneDensity, child_edges};
+use super::edges::{CardFrame, child_edges};
 use super::tree::{LayoutTree, SplitDirection};
 
 pub(crate) fn sync_unfocused_dim(panes: &[Entity<PaneGroup>], window: &Window, cx: &mut App) {
@@ -124,17 +124,23 @@ impl LayoutTree {
 
     pub(crate) fn sync_card_frames(
         &self,
-        density: PaneDensity,
-        outer: Edges<bool>,
+        frame: CardFrame,
         split_preview: Option<(&Entity<PaneGroup>, SplitDirection)>,
         cx: &mut App,
     ) -> CardFrame {
-        let shape = |grid: Edges<bool>| Edges {
-            right: grid.right && outer.right,
-            ..grid
+        let outer = match frame {
+            CardFrame::Floating => Edges::default(),
+            CardFrame::Flush(edges) => edges,
+        };
+        let shape = |grid: Edges<bool>| match frame {
+            CardFrame::Floating => CardFrame::Floating,
+            CardFrame::Flush(_) => CardFrame::Flush(Edges {
+                right: grid.right && outer.right,
+                ..grid
+            }),
         };
         let mut frames = Vec::new();
-        let mut preview_frame = density.frame(outer);
+        let mut preview_frame = frame;
         let grid = Edges {
             right: true,
             ..outer
@@ -142,13 +148,12 @@ impl LayoutTree {
         self.leaf_edges(grid, &mut |pane, edges| {
             let edges = match split_preview {
                 Some((target, direction)) if target == pane => {
-                    preview_frame =
-                        density.frame(shape(child_edges(edges, direction, false, true)));
+                    preview_frame = shape(child_edges(edges, direction, false, true));
                     child_edges(edges, direction, true, false)
                 }
                 _ => edges,
             };
-            frames.push((pane.clone(), density.frame(shape(edges)), edges));
+            frames.push((pane.clone(), shape(edges), edges));
         });
         for (pane, frame, grid_edges) in frames {
             pane.update(cx, |pane, cx| pane.set_card_frame(frame, grid_edges, cx));
@@ -228,7 +233,7 @@ mod tests {
     use gpui::{AppContext, Edges, Entity, TestAppContext};
 
     use super::{DimPolicy, dim_policy};
-    use crate::layout::density::{CardFrame, PaneDensity, grid_edges};
+    use crate::layout::edges::{CardFrame, grid_edges};
     use crate::layout::tree::{LayoutChild, LayoutTree, SplitDirection};
     use crate::pane_group::PaneGroup;
     use crate::terminal::TerminalView;
@@ -285,7 +290,7 @@ mod tests {
             trailing_controls_left: 0.,
             window_corners: gpui::Corners::default(),
         }));
-        cx.update(|cx| tree.sync_card_frames(PaneDensity::COMPACT, grid_edges(false), None, cx));
+        cx.update(|cx| tree.sync_card_frames(CardFrame::Flush(grid_edges(false)), None, cx));
         let reserve = |pane: &Entity<PaneGroup>, cx: &mut TestAppContext| {
             cx.update(|cx| pane.read(cx).title_band_slot().map(|slot| slot.trailing))
         };
@@ -319,18 +324,17 @@ mod tests {
             cx.update(|cx| pane.read(cx).card_frame())
         };
 
-        cx.update(|cx| tree.sync_card_frames(PaneDensity::COMPACT, grid_edges(true), None, cx));
+        cx.update(|cx| tree.sync_card_frames(CardFrame::Flush(grid_edges(true)), None, cx));
         assert_eq!(frame_of(&left, cx), edges(true, false, true, true));
         assert_eq!(frame_of(&top_right, cx), edges(true, true, false, false));
         assert_eq!(frame_of(&bottom_right, cx), edges(false, true, true, false));
 
-        cx.update(|cx| tree.sync_card_frames(PaneDensity::COMPACT, grid_edges(false), None, cx));
+        cx.update(|cx| tree.sync_card_frames(CardFrame::Flush(grid_edges(false)), None, cx));
         assert_eq!(frame_of(&top_right, cx), edges(true, false, false, false));
 
         let palette = cx.update(|cx| {
             tree.sync_card_frames(
-                PaneDensity::COMPACT,
-                grid_edges(true),
+                CardFrame::Flush(grid_edges(true)),
                 Some((&left, SplitDirection::Horizontal)),
                 cx,
             )
@@ -338,9 +342,9 @@ mod tests {
         assert_eq!(frame_of(&left, cx), edges(true, false, false, true));
         assert_eq!(palette, edges(false, false, true, true));
 
-        cx.update(|cx| tree.sync_card_frames(PaneDensity::COMFORTABLE, grid_edges(true), None, cx));
+        cx.update(|cx| tree.sync_card_frames(CardFrame::Floating, None, cx));
         for pane in [&left, &top_right, &bottom_right] {
-            assert_eq!(frame_of(pane, cx), CardFrame::Card);
+            assert_eq!(frame_of(pane, cx), CardFrame::Floating);
         }
     }
 

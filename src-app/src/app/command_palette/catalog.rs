@@ -1449,19 +1449,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         },
     },
     Command {
-        label: "Comfortable density",
-        icon: Some("icons/palette/layout-grid.svg"),
-        keywords: "appearance compact panes gutter spacing cards layout",
-        needs: Needs::Always,
-        section: Section::Appearance,
-        kind: Kind::Toggle {
-            read: |app| app.cached_config.comfortable_density_enabled(),
-            write: |app, next, cx| {
-                app.persist_setting(false, "comfortable_density", json!(next), cx)
-            },
-        },
-    },
-    Command {
         label: "Show the branch in the sidebar",
         icon: Some("icons/palette/git-branch.svg"),
         keywords: "git appearance",

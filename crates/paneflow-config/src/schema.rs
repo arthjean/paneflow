@@ -71,7 +71,6 @@ mod tests {
             unfocused_pane_opacity: Some(0.7),
             adaptive_color_palette: Some(true),
             reduce_motion: Some(false),
-            comfortable_density: Some(true),
             interface_style: Some(InterfaceStyle::Classic),
             sidebar_tab_style: Some(InterfaceStyle::Rounded),
             activity_tab_style: Some(InterfaceStyle::Classic),

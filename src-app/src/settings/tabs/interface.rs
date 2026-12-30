@@ -70,7 +70,6 @@ impl PaneFlowApp {
             .into_rows();
 
         let reduce_motion = self.cached_config.reduce_motion_enabled();
-        let comfortable_density = self.cached_config.comfortable_density_enabled();
         let (preferences_matched, preferences_rows) = SearchCard::in_section("Preferences")
             .row(
                 &search::REDUCE_MOTION,
@@ -79,17 +78,6 @@ impl PaneFlowApp {
                     &search::REDUCE_MOTION,
                     reduce_motion,
                     "reduce_motion",
-                    ink,
-                    cx,
-                ),
-            )
-            .row(
-                &search::COMFORTABLE_DENSITY,
-                self.appearance_toggle_row(
-                    "comfortable-density-toggle",
-                    &search::COMFORTABLE_DENSITY,
-                    comfortable_density,
-                    "comfortable_density",
                     ink,
                     cx,
                 ),

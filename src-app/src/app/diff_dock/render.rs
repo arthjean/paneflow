@@ -30,11 +30,9 @@ pub(super) fn dock_card_background(
 pub(super) fn render_diff_resize_handle(
     width: f32,
     max_width: f32,
-    frame: CardFrame,
     ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
-    let overlaps_the_grid = !matches!(frame, CardFrame::Card);
     div()
         .id("diff-dock-resize")
         .absolute()
@@ -51,9 +49,7 @@ pub(super) fn render_diff_resize_handle(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
                 this.diff_dock.resize = Some((f32::from(event.position.x), width, max_width));
-                if overlaps_the_grid {
-                    cx.stop_propagation();
-                }
+                cx.stop_propagation();
                 cx.notify();
             }),
         )

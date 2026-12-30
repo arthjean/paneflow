@@ -19,10 +19,7 @@ use paneflow_api::methods::availability::Availability;
 use paneflow_config::schema::PaneButton;
 
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
-use crate::ui_primitives::squircle::{
-    squircle_border, squircle_corners_border, squircle_corners_fill,
-    squircle_corners_fill_beneath_border, squircle_fill_beneath_border,
-};
+use crate::ui_primitives::squircle::{squircle_border, squircle_fill_beneath_border};
 use crate::ui_primitives::{AccessibleControlExt, squircle_skin};
 
 use crate::pane::{Pane, PaneSurface, truncate_surface_title};
@@ -75,37 +72,24 @@ pub(crate) fn pane_card_background(
 pub(crate) enum CardShape {
     Squircle(Pixels),
     Flush(gpui::Edges<bool>),
-    Morph {
-        radii: gpui::Corners<Pixels>,
-        comfort: f32,
-    },
 }
 
 impl From<crate::layout::CardFrame> for CardShape {
     fn from(frame: crate::layout::CardFrame) -> Self {
         match frame {
-            crate::layout::CardFrame::Card => Self::Squircle(crate::app::constants::PANE_RADIUS),
+            crate::layout::CardFrame::Floating => {
+                Self::Squircle(crate::app::constants::PANE_RADIUS)
+            }
             crate::layout::CardFrame::Flush(edges) => Self::Flush(edges),
-            crate::layout::CardFrame::Morph { outer, comfort } => Self::Morph {
-                radii: crate::layout::morph_corners(outer, comfort),
-                comfort,
-            },
         }
     }
 }
 
 impl CardShape {
     pub(crate) fn background(self, color: Hsla, border: Option<Hsla>) -> AnyElement {
-        let (border_width, border_color) = card_border_edge(border);
         match self {
             Self::Squircle(radius) => pane_card_fill(radius, color, border),
             Self::Flush(edges) => crate::layout::flush_fill(edges, color).into_any_element(),
-            Self::Morph { radii, .. } if card_paints_quads(color) => {
-                squircle_corners_fill(radii, color)
-            }
-            Self::Morph { radii, .. } => {
-                squircle_corners_fill_beneath_border(radii, color, border_width, border_color)
-            }
         }
     }
 
@@ -125,19 +109,6 @@ impl CardShape {
                 crate::layout::flush_outline(edges, color).into_any_element()
             }
             Self::Flush(edges) => crate::layout::flush_border(edges, color).into_any_element(),
-            Self::Morph { radii, .. } if card_paints_quads(background) => div()
-                .absolute()
-                .inset_0()
-                .rounded_tl(radii.top_left)
-                .rounded_tr(radii.top_right)
-                .rounded_br(radii.bottom_right)
-                .rounded_bl(radii.bottom_left)
-                .border_1()
-                .border_color(color)
-                .into_any_element(),
-            Self::Morph { radii, .. } => {
-                squircle_corners_border(radii, CARD_BORDER_WIDTH, color).into_any_element()
-            }
         }
     }
 
@@ -147,7 +118,7 @@ impl CardShape {
                 (radius - px(OVERLAY_MARGIN)).max(px(OVERLAY_RADIUS)),
                 px(OVERLAY_RADIUS),
             ),
-            Self::Flush(_) | Self::Morph { .. } => px(OVERLAY_RADIUS),
+            Self::Flush(_) => px(OVERLAY_RADIUS),
         }
     }
 
@@ -159,9 +130,6 @@ impl CardShape {
         match self {
             Self::Squircle(_) => None,
             Self::Flush(_) => Some(compact),
-            Self::Morph { comfort, .. } => {
-                Some(compact + (px(unified_tab_height() / 2.) - compact) * comfort)
-            }
         }
     }
 
@@ -961,7 +929,7 @@ impl PaneGroup {
             overlay_pane_size: Size::default(),
             header_pressed_at: None,
             split_focus: SplitFocus::Alone,
-            card_frame: crate::layout::CardFrame::Card,
+            card_frame: crate::layout::CardFrame::Flush(crate::layout::grid_edges(true)),
             grid_edges: gpui::Edges::default(),
             floating_header_slot: None,
             shimmer_drawn: Cell::new(false),
@@ -1184,12 +1152,7 @@ impl PaneGroup {
         if self.place.floating {
             return self.floating_header_slot;
         }
-        let outer = match self.card_frame {
-            crate::layout::CardFrame::Card
-            | crate::layout::CardFrame::Flush(_)
-            | crate::layout::CardFrame::Morph { .. } => self.grid_edges,
-        };
-        crate::window_chrome::title_band::active().map(|band| band.header_slot(outer))
+        crate::window_chrome::title_band::active().map(|band| band.header_slot(self.grid_edges))
     }
 
     fn header_moves_the_window(&self) -> bool {
@@ -3177,18 +3140,16 @@ mod tests {
     }
 
     #[test]
-    fn a_comfortable_pane_card_rounds_its_corners_at_eight_pixels() {
-        let shape = super::CardShape::from(crate::layout::CardFrame::Card);
+    fn a_floating_pane_card_rounds_its_corners_at_eight_pixels() {
+        let shape = super::CardShape::from(crate::layout::CardFrame::Floating);
         assert!(
             matches!(shape, super::CardShape::Squircle(radius) if radius == gpui::px(8.)),
             "a pane card keeps a tight corner"
         );
-        let morph = crate::layout::morph_corners(gpui::Edges::default(), 1.0);
-        assert_eq!(morph, gpui::Corners::all(gpui::px(8.)));
     }
 
     #[test]
-    fn the_drop_veil_nests_concentrically_inside_a_comfortable_card() {
+    fn the_drop_veil_nests_concentrically_inside_a_floating_card() {
         let card = super::CardShape::Squircle(crate::app::constants::PANE_CARD_RADIUS);
         assert_eq!(
             card.drop_veil_radius() + gpui::px(super::OVERLAY_MARGIN),
@@ -3226,10 +3187,6 @@ mod tests {
             for shape in [
                 super::CardShape::Flush(gpui::Edges::default()),
                 super::CardShape::Squircle(crate::app::constants::PANE_CARD_RADIUS),
-                super::CardShape::Morph {
-                    radii: gpui::Corners::default(),
-                    comfort: 0.5,
-                },
             ] {
                 assert_eq!(
                     shape.tab_chip_radius(),

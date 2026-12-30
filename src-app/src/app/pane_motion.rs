@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::PaneFlowApp;
 use crate::app::pane_rearrange::{ids_of, lerp_bounds, placed};
-use crate::layout::{LayoutTree, PaneDensity};
+use crate::layout::LayoutTree;
 
 pub(crate) const PANE_ARRIVAL_SCALE: f32 = 0.87;
 pub(crate) const PANE_ARRIVAL_FADE: Duration = Duration::from_millis(100);
@@ -245,7 +245,6 @@ fn zoomed_pane(root: Option<&LayoutTree>) -> Option<EntityId> {
 impl PaneFlowApp {
     pub(crate) fn animated_pane_grid(
         &mut self,
-        density: PaneDensity,
         grid_edges: Edges<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -268,7 +267,7 @@ impl PaneFlowApp {
                 .as_ref()
                 .is_some_and(LayoutTree::divider_drag_active);
         let tab_id = tab.id;
-        let panes = full.pane_frames(grid, density.divider_px());
+        let panes = full.pane_frames(grid, crate::layout::DIVIDER_PX);
         let slots = ids_of(&panes);
         let reduce_motion = crate::ui_primitives::reduce_motion();
         let now = Instant::now();
@@ -282,7 +281,7 @@ impl PaneFlowApp {
             return None;
         }
         window.request_animation_frame();
-        full.sync_card_frames(density, grid_edges, None, cx);
+        full.sync_card_frames(crate::layout::CardFrame::Flush(grid_edges), None, cx);
         let mut element = div().relative().size_full();
         for shown in motion.shown(now, reduce_motion) {
             let Some((pane, _)) = panes.iter().find(|(pane, _)| pane.entity_id() == shown.id)

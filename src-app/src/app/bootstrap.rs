@@ -354,8 +354,6 @@ impl PaneFlowApp {
                 crate::window_state::sidebar_width(),
                 crate::window_state::sidebar_collapsed(),
             ),
-            density_target: None,
-            density_animation: None,
             pane_rearrange: None,
             pane_motion: None,
             floating_windows: Default::default(),

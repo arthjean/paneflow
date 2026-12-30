@@ -602,8 +602,7 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
     };
-    let panes_bottom = window_bottom
-        - px(crate::app::constants::PANEL_INSET + crate::app::constants::PANE_OUTER_GUTTER);
+    let panes_bottom = window_bottom - px(crate::app::constants::PANEL_INSET);
     let filter = bounds(cx, "sidebar-filter");
     assert!(cx.debug_bounds("sidebar-settings-trigger").is_none());
     let session = bounds(cx, "sidebar-new-session");
@@ -1147,7 +1146,6 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
         app.update(cx, |app, cx| {
             let classic = paneflow_config::schema::InterfaceStyle::Classic;
             app.cached_config.interface_style = Some(classic);
-            app.cached_config.comfortable_density = Some(true);
             crate::ui_primitives::interface_style::set_interface_style(classic, cx);
             let ws_id = next_workspace_id_in(None);
             let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
@@ -1162,8 +1160,8 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
         let pane = &app.active_workspace().unwrap().active_tab().shown_panes()[0];
         assert_eq!(
             pane.read(cx).card_frame(),
-            crate::layout::CardFrame::Card,
-            "a comfortable Classic pane draws a standalone card"
+            crate::layout::CardFrame::Flush(crate::layout::grid_edges(true)),
+            "a lone Classic pane fills the grid"
         );
     });
     let header = cx
@@ -1988,7 +1986,6 @@ fn dock_glass(cx: &mut TestAppContext) {
         app.update(cx, |app, cx| {
             let rounded = paneflow_config::schema::InterfaceStyle::Rounded;
             app.cached_config.interface_style = Some(rounded);
-            app.cached_config.comfortable_density = Some(true);
             crate::ui_primitives::interface_style::set_interface_style(rounded, cx);
             let ws_id = next_workspace_id_in(None);
             let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));

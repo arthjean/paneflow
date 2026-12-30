@@ -1,4 +1,4 @@
-mod density;
+mod edges;
 mod frames;
 mod presets;
 mod queries;
@@ -7,8 +7,8 @@ mod render;
 mod serde;
 mod tree;
 
-pub(crate) use density::{
-    CardFrame, PaneDensity, flush_border, flush_fill, flush_outline, grid_edges, morph_corners,
+pub(crate) use edges::{
+    CardFrame, flush_border, flush_corner_radii, flush_fill, flush_outline, grid_edges,
 };
 pub(crate) use queries::sync_unfocused_dim;
 pub(crate) use render::SplitPreview;
@@ -18,7 +18,7 @@ pub(crate) use tree::MIN_PANE_SIZE;
 pub(crate) use tree::{LayoutChild, SplitCells};
 pub use tree::{LayoutTree, SplitDirection};
 
-pub(crate) const PANE_GUTTER_PX: f32 = tree::DIVIDER_PX;
+pub(crate) use tree::DIVIDER_PX;
 
 thread_local! {
     static LIMITS: std::cell::Cell<Limits> = std::cell::Cell::default();

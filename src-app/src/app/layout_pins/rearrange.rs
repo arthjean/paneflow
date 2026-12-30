@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use super::Rig;
 use crate::app::drag::TabDrag;
 use crate::app::workspace_ops::SurfaceLaunch;
-use crate::layout::PaneDensity;
 use crate::pane_drag::DropEdge;
 use crate::pane_group::PaneEvent;
 use crate::{
@@ -59,13 +58,13 @@ fn drag_pane_over(rig: &mut Rig<'_>, source: &str, x: f32, y: f32) {
     let source = rig.pane_id(source);
     let pointer = gpui::point(gpui::px(x), gpui::px(y));
     rig.act(|app, _, cx| {
-        app.pane_drag_moved(source, pointer, grid(), PaneDensity::COMFORTABLE, cx);
+        app.pane_drag_moved(source, pointer, grid(), cx);
     });
 }
 
 fn release_pane(rig: &mut Rig<'_>, x: f32, y: f32) {
     let pointer = gpui::point(gpui::px(x), gpui::px(y));
-    rig.act(|app, _, cx| app.pane_drag_released(pointer, PaneDensity::COMFORTABLE, cx));
+    rig.act(|app, _, cx| app.pane_drag_released(pointer, cx));
 }
 
 fn zoom(rig: &mut Rig<'_>, name: &str) {

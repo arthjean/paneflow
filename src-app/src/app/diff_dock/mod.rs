@@ -672,8 +672,7 @@ impl PaneFlowApp {
         let appearance =
             crate::pane_group::PaneAppearance::new(&self.cached_config, frame.into(), &ui, false);
         let edge = crate::pane_group::pane_edge_color(&ui);
-        let flush = self.diff_dock.title_bar_zone_left.is_some()
-            && matches!(frame, crate::layout::CardFrame::Flush(_));
+        let flush = self.diff_dock.title_bar_zone_left.is_some();
         let border = (!flush).then(|| appearance.border(card_background, edge, false));
         let panel = div()
             .debug_selector(|| "diff-dock-panel".into())
@@ -701,7 +700,7 @@ impl PaneFlowApp {
                 }
             })
             .when(!fills_panel, |panel| {
-                panel.child(render_diff_resize_handle(width, max_width, frame, ui, cx))
+                panel.child(render_diff_resize_handle(width, max_width, ui, cx))
             });
         (panel, border)
     }

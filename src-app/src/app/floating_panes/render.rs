@@ -15,7 +15,7 @@ use super::{FloatingWindows, UNMEASURED, measured};
 use crate::PaneFlowApp;
 use crate::app::constants::PANE_RADIUS;
 use crate::app::pane_rearrange::lerp_bounds;
-use crate::layout::{PaneDensity, SplitPreview};
+use crate::layout::SplitPreview;
 use crate::pane::PaneSurface;
 use crate::pane_group::PaneGroup;
 use crate::ui_primitives::AccessibleControlExt;
@@ -279,13 +279,11 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let id = layer.id;
-        let density = PaneDensity::COMFORTABLE;
         let split = self
             .pending_split_palette()
             .filter(|(target, _)| layer.tree.contains_leaf(target));
         let card = layer.tree.sync_card_frames(
-            density,
-            Edges::default(),
+            crate::layout::CardFrame::Floating,
             split
                 .as_ref()
                 .map(|(target, direction)| (target, *direction)),
@@ -307,13 +305,9 @@ impl PaneFlowApp {
                 let on_resize_end = std::rc::Rc::new(move |split: usize, cx: &mut App| {
                     let _ = app.update(cx, |app, cx| app.divider_drag_ended(split, cx));
                 });
-                layer.tree.render_with_preview(
-                    window,
-                    cx,
-                    Some(on_resize_end),
-                    preview.as_ref(),
-                    density,
-                )
+                layer
+                    .tree
+                    .render_with_preview(window, cx, Some(on_resize_end), preview.as_ref())
             }
         };
         let background = crate::theme::active_palette().background.alpha(1.);

@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn keywords_match_when_the_label_does_not() {
         assert_eq!(
-            rank("Comfortable density", None, "interface spacing", "interf"),
+            rank("Reduce motion", None, "interface animation", "interf"),
             Some(Rank::Keyword)
         );
     }
