@@ -1662,12 +1662,21 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         item("Close Workspace", Some(local_closer))
     );
     select(cx, 1);
+    let target = |app: &PaneFlowApp, cx: &gpui::App| {
+        let target = app.remote_hosts.shortcut_target(cx);
+        target.map(|target| target.surface)
+    };
+    let first_tab = cx.update(|_, cx| target(app.read(cx), cx));
     let new_tab = cx.debug_bounds("sidebar-new-tab").expect("the tab button");
     cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
     pump(cx, "a second tab on West", &|_, _| {
         remote(1, "workspace.view", json!({"workspace_id": workspace[1]}))["tabs"]
             .as_array()
             .is_some_and(|tabs| tabs.len() == 2)
+    });
+    pump(cx, "the focus of West's second tab", &|app, cx| {
+        let shown = target(app, cx);
+        shown.is_some() && shown != first_tab
     });
     assert_eq!(
         cx.update(|_, cx| app.read(cx).workspaces[0].tabs().len()),
