@@ -262,7 +262,7 @@ pub(crate) const TOAST_HOLD_MS: u64 = 1440;
 pub(crate) const NOTICE_HOLD_MS: u64 = TOAST_HOLD_MS * 4;
 pub(crate) const TOAST_EXIT_MS: u64 = 180;
 pub(crate) const RELEASE_TOAST_DELAY_MS: u64 = 1500;
-pub(crate) const UPDATE_CHECK_PILL_HOLD_MS: u64 = 3000;
+pub(crate) const UPDATE_TOAST_HOLD_MS: u64 = 2500;
 
 pub(crate) const CLOSED_SESSION_GRACE_MS: u64 =
     paneflow_layout::WINDOW_UNDOABLE_SECS.unsigned_abs() * 1_000;

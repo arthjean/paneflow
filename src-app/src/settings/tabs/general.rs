@@ -267,7 +267,7 @@ impl PaneFlowApp {
             match &self.self_update.update_status {
                 Some(UpdateStatus::Available { version, .. }) => format!("{version} available"),
                 Some(UpdateStatus::UpToDate) => "Up to date".to_string(),
-                Some(UpdateStatus::Failed) => "Could not check for updates".to_string(),
+                Some(UpdateStatus::Failed(_)) => "Could not check for updates".to_string(),
                 Some(UpdateStatus::Checking) => "Checking…".to_string(),
                 None => "Not checked".to_string(),
             }

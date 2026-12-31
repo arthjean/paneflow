@@ -279,7 +279,7 @@ pub enum UpdateStatus {
         asset_format: Option<AssetFormat>,
     },
     UpToDate,
-    Failed,
+    Failed(String),
 }
 
 pub type SharedUpdateSlot = std::sync::Arc<std::sync::Mutex<Option<UpdateStatus>>>;
@@ -313,7 +313,7 @@ pub fn spawn_check(
         loop {
             crate::app::telemetry_events::emit_update_check_started(&telemetry, CURRENT_VERSION);
             let status = check_github_release(&telemetry);
-            if status != UpdateStatus::Failed {
+            if !matches!(status, UpdateStatus::Failed(_)) {
                 super::last_check::record();
             }
             let next_check = recheck_delay(&status);
@@ -335,7 +335,7 @@ fn wait_for_next_check(requests: &std::sync::mpsc::Receiver<()>, delay: Duration
 
 fn recheck_delay(status: &UpdateStatus) -> Duration {
     match status {
-        UpdateStatus::Failed => RECHECK_AFTER_FAILURE,
+        UpdateStatus::Failed(_) => RECHECK_AFTER_FAILURE,
         _ => RECHECK_INTERVAL,
     }
 }
@@ -354,7 +354,7 @@ pub(crate) fn should_replace_status(
             false
         }
         (None, _) => true,
-        (Some(_), UpdateStatus::Failed) => false,
+        (Some(_), UpdateStatus::Failed(_)) => false,
         (Some(current), incoming) => !installer_holds_artifact && current != incoming,
     }
 }
@@ -446,7 +446,7 @@ pub(crate) fn check_github_release(
             } else {
                 log::warn!("update check failed: {e}");
             }
-            return UpdateStatus::Failed;
+            return UpdateStatus::Failed(e.to_string());
         }
     };
 
@@ -454,7 +454,7 @@ pub(crate) fn check_github_release(
         Ok(r) => r,
         Err(e) => {
             log::warn!("update check: failed to parse response: {e}");
-            return UpdateStatus::Failed;
+            return UpdateStatus::Failed(e.to_string());
         }
     };
 
@@ -470,14 +470,14 @@ pub(crate) fn check_github_release(
                 "update check: invalid remote version '{}': {e}",
                 release.tag_name
             );
-            return UpdateStatus::Failed;
+            return UpdateStatus::Failed(e.to_string());
         }
     };
     let local = match Version::parse(CURRENT_VERSION) {
         Ok(v) => v,
         Err(e) => {
             log::warn!("update check: invalid local version '{CURRENT_VERSION}': {e}");
-            return UpdateStatus::Failed;
+            return UpdateStatus::Failed(e.to_string());
         }
     };
 
@@ -575,7 +575,7 @@ mod tests {
         ));
         assert!(should_replace_status(
             None,
-            &UpdateStatus::Failed,
+            &UpdateStatus::Failed(String::new()),
             None,
             false
         ));
@@ -592,13 +592,13 @@ mod tests {
         let current = available("9.0.0");
         assert!(!should_replace_status(
             Some(&current),
-            &UpdateStatus::Failed,
+            &UpdateStatus::Failed(String::new()),
             None,
             false
         ));
         assert!(!should_replace_status(
             Some(&UpdateStatus::UpToDate),
-            &UpdateStatus::Failed,
+            &UpdateStatus::Failed(String::new()),
             None,
             false
         ));
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn up_to_date_after_failure_or_yanked_release_replaces() {
         assert!(should_replace_status(
-            Some(&UpdateStatus::Failed),
+            Some(&UpdateStatus::Failed(String::new())),
             &UpdateStatus::UpToDate,
             None,
             false
@@ -658,7 +658,10 @@ mod tests {
 
     #[test]
     fn recheck_backs_off_shorter_after_failure() {
-        assert_eq!(recheck_delay(&UpdateStatus::Failed), RECHECK_AFTER_FAILURE);
+        assert_eq!(
+            recheck_delay(&UpdateStatus::Failed(String::new())),
+            RECHECK_AFTER_FAILURE
+        );
         assert_eq!(recheck_delay(&UpdateStatus::UpToDate), RECHECK_INTERVAL);
         assert_eq!(recheck_delay(&available("9.0.0")), RECHECK_INTERVAL);
         assert!(RECHECK_AFTER_FAILURE < RECHECK_INTERVAL);

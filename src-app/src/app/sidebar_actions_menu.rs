@@ -1,17 +1,14 @@
-use crate::ui_primitives::{AnimatedHoverExt, TooltipDelayExt, footer_control_fill, squircle_skin};
+use crate::ui_primitives::{AnimatedHoverExt, TooltipDelayExt, footer_control_fill};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, div, prelude::*, px, svg,
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Styled, div, prelude::*, px, svg,
 };
 
 use crate::PaneFlowApp;
 use crate::app::constants::SIDEBAR_HEADER_ICON_SIZE;
-use crate::app::self_update_flow::ManualUpdateCheck;
 use crate::app::sidebar::{NEW_SESSION_ICON, SIDEBAR_NEW_SESSION};
-use crate::settings::components::with_alpha;
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::{DISMISS_BUTTON_SIZE, ROW_RADIUS, dismiss_button};
 
 pub(crate) const SIDEBAR_FOOTER_HEIGHT: f32 = 36.;
 pub(super) const SIDEBAR_FOOTER_PADDING_X: f32 =
@@ -20,84 +17,6 @@ pub(super) const SIDEBAR_FOOTER_GAP: f32 = 6.;
 const SIDEBAR_FOOTER_PADDING_BOTTOM: f32 = crate::app::constants::PANEL_INSET;
 
 impl PaneFlowApp {
-    pub(crate) fn render_sidebar_update_banner(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.self_update.manual_check == Some(ManualUpdateCheck::Failed) {
-            return Some(self.render_sidebar_check_failed_banner(cx));
-        }
-        None
-    }
-
-    fn render_sidebar_check_failed_banner(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::active_palette();
-        let control_radius = px(7.);
-        let retry = squircle_skin(
-            div()
-                .id("sidebar-update-check-retry")
-                .flex_none()
-                .h(DISMISS_BUTTON_SIZE)
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ui.text_color),
-            "sidebar-update-check-retry-group",
-            control_radius,
-            Some(with_alpha(ui.text_color, 0.08)),
-            None,
-        )
-        .child(crate::ui_primitives::button_hover())
-        .role(gpui::accesskit::Role::Button)
-        .aria_label("Retry update check")
-        .child("Retry")
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.request_update_check(cx);
-        }));
-        let dismiss = dismiss_button(
-            "sidebar-update-check-dismiss",
-            "Dismiss",
-            ui.text_muted_color,
-            ui.text_color,
-        )
-        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            this.handle_dismiss_update(&crate::DismissUpdate, window, cx);
-        }));
-        squircle_skin(
-            div()
-                .id("sidebar-update-check-failed")
-                .mx(px(6.))
-                .mb(px(2.))
-                .h(px(30.))
-                .pl(px(8.))
-                .pr(px(3.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.)),
-            "sidebar-update-check-failed-group",
-            ROW_RADIUS,
-            Some(crate::app::constants::sidebar_tab_active_background()),
-            None,
-        )
-        .child(
-            svg()
-                .size(px(14.))
-                .flex_none()
-                .path("icons/triangle-alert.svg")
-                .text_color(ui.deleted_color),
-        )
-        .child(render_update_plain_label("Update check failed", ui))
-        .child(retry)
-        .child(dismiss)
-        .into_any_element()
-    }
-
     fn hand_sidebar_filter_focus_to_workspace(
         &self,
         window: &mut gpui::Window,
@@ -248,15 +167,10 @@ impl PaneFlowApp {
         let bubble_top = self.usage.bubble_top();
         bubble_top.set(None);
         let mut footer = div().relative().flex_none();
-        let mut banners: Vec<AnyElement> = (!compact)
-            .then(|| self.render_sidebar_update_banner(cx))
-            .flatten()
-            .into_iter()
-            .collect();
-        if banners.is_empty() && !compact {
-            banners.extend(self.render_sidebar_star_banner(window, cx));
-        }
-        for banner in banners {
+        let banner = (!compact)
+            .then(|| self.render_sidebar_star_banner(window, cx))
+            .flatten();
+        if let Some(banner) = banner {
             footer = footer.child(crate::ui_primitives::clip_below_line(
                 banner,
                 bubble_top.clone(),
@@ -269,16 +183,4 @@ impl PaneFlowApp {
         }
         footer.child(footer_row).into_any_element()
     }
-}
-
-fn render_update_plain_label(label: &str, ui: crate::theme::ColorPalette) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.text_color)
-        .truncate()
-        .child(label.to_string())
-        .into_any_element()
 }

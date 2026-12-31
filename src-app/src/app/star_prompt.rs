@@ -15,8 +15,6 @@ use crate::ui_primitives::{
 
 mod field;
 
-pub(crate) use field::stars;
-
 const STAR_PROMPT_LABEL: &str = "Star Paneflow on GitHub";
 const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -124,13 +122,7 @@ impl PaneFlowApp {
         } else {
             "Star on GitHub"
         });
-        let stars = stars(
-            "sidebar-stars-start",
-            label.layout().clone(),
-            px(0.),
-            window,
-            cx,
-        );
+        let stars = field::stars(label.layout().clone(), window, cx);
         let link = div()
             .id("sidebar-star-banner")
             .debug_selector(|| "sidebar-star-banner".into())

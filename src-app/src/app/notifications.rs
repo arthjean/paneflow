@@ -4,7 +4,9 @@ use gpui::{
     prelude::*, px, svg,
 };
 
-use crate::app::constants::{CLOSED_TAB_TOAST_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS};
+use crate::app::constants::{
+    CLOSED_TAB_TOAST_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS, UPDATE_TOAST_HOLD_MS,
+};
 use crate::app::sidebar::sidebar_tab_surface;
 use crate::settings::components::{
     floating_shadow, inverse_fill, raised_button, select_menu_surface, surface_edge, with_alpha,
@@ -29,6 +31,61 @@ pub(crate) struct Toast {
     pub(crate) message: String,
     pub(crate) actions: Vec<ToastAction>,
     pub(crate) hold_ms: u64,
+    kind: Option<ToastKind>,
+    sticky: bool,
+    dismissable: bool,
+    about_updates: bool,
+    takes_over: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Busy,
+    Update,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateToast {
+    Checking,
+    UpToDate,
+    Available,
+    CheckFailed(String),
+    Downloading,
+    Installed,
+}
+
+impl UpdateToast {
+    fn toast(self) -> Toast {
+        let (kind, message, action) = match self {
+            Self::Checking => (ToastKind::Busy, "Checking for updates…".to_string(), None),
+            Self::UpToDate => (ToastKind::Info, "Paneflow is up to date".to_string(), None),
+            Self::Available => (
+                ToastKind::Update,
+                "An update is available".to_string(),
+                Some(ToastAction::DownloadUpdate),
+            ),
+            Self::CheckFailed(reason) => (
+                ToastKind::Error,
+                format!("Update failed\nCouldn't check for updates: {reason}"),
+                Some(ToastAction::CheckForUpdates),
+            ),
+            Self::Downloading => (ToastKind::Busy, "Downloading update…".to_string(), None),
+            Self::Installed => (
+                ToastKind::Success,
+                "Update installed.".to_string(),
+                Some(ToastAction::RelaunchNow),
+            ),
+        };
+        let mut toast = Toast::new(message, action.into_iter().collect(), UPDATE_TOAST_HOLD_MS);
+        toast.kind = Some(kind);
+        toast.sticky = kind != ToastKind::Info;
+        toast.dismissable = kind != ToastKind::Busy;
+        toast.about_updates = true;
+        toast
+    }
 }
 
 impl Toast {
@@ -38,15 +95,18 @@ impl Toast {
             message,
             actions,
             hold_ms,
+            kind: None,
+            sticky: false,
+            dismissable: false,
+            about_updates: false,
+            takes_over: false,
         }
     }
 
     pub(crate) fn standing(message: String) -> Self {
         Self {
             id: STANDING_TOAST_ID,
-            message,
-            actions: Vec::new(),
-            hold_ms: 0,
+            ..Self::new(message, Vec::new(), 0)
         }
     }
 
@@ -74,9 +134,17 @@ fn queue_toast(
     true
 }
 
+fn next_in_line(queue: &mut std::collections::VecDeque<Toast>) -> Option<Toast> {
+    let brief = queue.iter().position(|toast| !toast.sticky);
+    queue.remove(brief.unwrap_or(0))
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum ToastAction {
     RetryUpdate,
+    CheckForUpdates,
+    DownloadUpdate,
+    RelaunchNow,
     OpenReleasesPage(String),
     OpenReleaseNotes(String),
     ReopenTab(u64),
@@ -101,11 +169,14 @@ impl ToastAction {
     fn reports_failure(&self) -> bool {
         match self {
             Self::OpenConfig { failed, .. } => *failed,
-            Self::ReopenTab(_)
+            Self::DownloadUpdate
+            | Self::RelaunchNow
+            | Self::ReopenTab(_)
             | Self::OpenReleaseNotes(_)
             | Self::ShowSpace(_)
             | Self::ShowInFolder(_) => false,
             Self::RetryUpdate
+            | Self::CheckForUpdates
             | Self::OpenReleasesPage(_)
             | Self::CopyCommand(_)
             | Self::OpenAnyway(_)
@@ -115,7 +186,9 @@ impl ToastAction {
 
     fn label(&self) -> &'static str {
         match self {
-            Self::RetryUpdate => "Retry",
+            Self::RetryUpdate | Self::CheckForUpdates => "Retry",
+            Self::DownloadUpdate => "Download",
+            Self::RelaunchNow => "Relaunch Now",
             Self::OpenReleasesPage(_) => "Open releases",
             Self::OpenReleaseNotes(_) => "View release notes",
             Self::ReopenTab(_) => "Undo",
@@ -131,6 +204,9 @@ impl ToastAction {
     fn button_id(&self, idx: usize) -> String {
         let slug = match self {
             Self::RetryUpdate => "retry",
+            Self::CheckForUpdates => "check-for-updates",
+            Self::DownloadUpdate => "download-update",
+            Self::RelaunchNow => "relaunch-now",
             Self::OpenReleasesPage(_) => "releases",
             Self::OpenReleaseNotes(_) => "release-notes",
             Self::ReopenTab(_) => "undo",
@@ -157,13 +233,13 @@ pub(crate) fn toast_padding(has_actions: bool) -> (f32, f32, f32) {
     }
 }
 
-fn capsule_extra_padding(height: f32, is_error: bool, has_actions: bool) -> gpui::Pixels {
+fn capsule_extra_padding(height: f32, has_icon: bool, has_actions: bool) -> gpui::Pixels {
     let (left, _, vertical) = toast_padding(has_actions);
     let radius = height / 2.;
     let text_clearance = 4.;
     let depth = vertical - text_clearance;
     let inset = radius - (depth * (height - depth)).sqrt();
-    let available = if is_error && has_actions {
+    let available = if has_icon && has_actions {
         left + ROUNDED_TOAST_ICON_SIZE + TOAST_ICON_GAP
     } else {
         left
@@ -353,7 +429,36 @@ impl PaneFlowApp {
         } else {
             vec![ToastAction::RetryUpdate]
         };
+        self.withdraw_update_toast(cx);
         self.push_toast(err.user_message(), actions, TOAST_HOLD_MS * 4, cx);
+    }
+
+    pub(crate) fn show_update_toast(&mut self, update: UpdateToast, cx: &mut Context<Self>) {
+        self.toast_queue.retain(|toast| !toast.about_updates);
+        let mut toast = update.toast();
+        if self.toast.as_ref().is_some_and(|shown| shown.about_updates) {
+            toast.takes_over = true;
+            self.show_next_toast(toast, cx);
+            return;
+        }
+        self.place_toast(toast, cx);
+    }
+
+    pub(crate) fn withdraw_update_toast(&mut self, cx: &mut Context<Self>) {
+        self.toast_queue.retain(|toast| !toast.about_updates);
+        if self.toast.as_ref().is_some_and(|shown| shown.about_updates) {
+            self.dismiss_toast(cx);
+        }
+    }
+
+    pub(crate) fn tell_a_check_is_running(&mut self, cx: &mut Context<Self>) {
+        let mut toast = Toast::new(
+            "Already checking for updates".to_string(),
+            Vec::new(),
+            UPDATE_TOAST_HOLD_MS,
+        );
+        toast.kind = Some(ToastKind::Info);
+        self.place_toast(toast, cx);
     }
 
     pub(crate) fn push_toast(
@@ -363,7 +468,13 @@ impl PaneFlowApp {
         hold_ms: u64,
         cx: &mut Context<Self>,
     ) {
-        let toast = Toast::new(message, actions, hold_ms);
+        self.place_toast(Toast::new(message, actions, hold_ms), cx);
+    }
+
+    fn place_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        if self.toast.as_ref().is_some_and(|shown| shown.sticky) {
+            self.toast_queue.extend(self.toast.take());
+        }
         if self.toast.is_some() {
             if queue_toast(&mut self.toast_queue, self.toast.as_ref(), toast) {
                 cx.notify();
@@ -375,8 +486,13 @@ impl PaneFlowApp {
 
     fn show_next_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
         let total = TOAST_ENTER_MS + toast.hold_ms + TOAST_EXIT_MS;
+        let sticky = toast.sticky;
         self.toast = Some(toast);
         cx.notify();
+        if sticky {
+            self._toast_task = None;
+            return;
+        }
 
         self._toast_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -402,7 +518,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
-        if let Some(next) = self.toast_queue.pop_front() {
+        if let Some(next) = next_in_line(&mut self.toast_queue) {
             self.show_next_toast(next, cx);
         } else {
             self.toast = None;
@@ -420,6 +536,11 @@ impl PaneFlowApp {
         match action {
             ToastAction::RetryUpdate => {
                 window.dispatch_action(Box::new(StartSelfUpdate), cx);
+            }
+            ToastAction::CheckForUpdates => self.request_update_check(cx),
+            ToastAction::DownloadUpdate | ToastAction::RelaunchNow => {
+                self.withdraw_update_toast(cx);
+                self.kickoff_self_update_install(cx);
             }
             ToastAction::OpenReleasesPage(url) => {
                 self.open_external_url(url.clone(), cx);
@@ -508,7 +629,31 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let framed = classic();
-        let has_actions = !toast.actions.is_empty();
+        let has_actions = !toast.actions.is_empty() || toast.dismissable;
+        let icon_size = px(if framed {
+            FRAMED_TOAST_ICON_SIZE
+        } else {
+            ROUNDED_TOAST_ICON_SIZE
+        });
+        let icon = |path: &'static str, color: gpui::Hsla| {
+            svg()
+                .size(icon_size)
+                .flex_none()
+                .path(path)
+                .text_color(color)
+                .into_any_element()
+        };
+        let glyph = match toast.kind {
+            Some(ToastKind::Info) => Some(icon("icons/info.svg", ui.text_color)),
+            Some(ToastKind::Busy) => Some(crate::ui_primitives::comet_spinner(
+                icon_size,
+                ui.text_color,
+            )),
+            Some(ToastKind::Update) => Some(icon("icons/download.svg", ui.accent_color)),
+            Some(ToastKind::Success) => Some(icon("icons/circle-check.svg", ui.added_color)),
+            Some(ToastKind::Error) => Some(icon("icons/triangle-alert.svg", ui.danger_color)),
+            None => is_error.then(|| icon("icons/triangle-alert.svg", ui.danger_color)),
+        };
 
         let header = div()
             .flex()
@@ -517,19 +662,7 @@ impl PaneFlowApp {
             .gap(px(TOAST_ICON_GAP))
             .flex_1()
             .min_w_0()
-            .when(is_error, |header| {
-                header.child(
-                    svg()
-                        .size(px(if framed {
-                            FRAMED_TOAST_ICON_SIZE
-                        } else {
-                            ROUNDED_TOAST_ICON_SIZE
-                        }))
-                        .flex_none()
-                        .path("icons/triangle-alert.svg")
-                        .text_color(ui.danger_color),
-                )
-            })
+            .children(glyph)
             .child(toast_message(
                 SharedString::from(toast.message.clone()),
                 framed,
@@ -557,8 +690,26 @@ impl PaneFlowApp {
                         .flex_none()
                         .flex()
                         .flex_row()
+                        .items_center()
                         .gap(px(6.))
-                        .children(buttons),
+                        .children(buttons)
+                        .when(toast.dismissable, |row| {
+                            row.child(
+                                crate::ui_primitives::dismiss_button(
+                                    "toast-dismiss",
+                                    "Dismiss",
+                                    ui.text_muted_color,
+                                    ui.text_color,
+                                )
+                                .debug_selector(|| "toast-dismiss".into())
+                                .on_activate(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.dismiss_toast(cx);
+                                    },
+                                )),
+                            )
+                        }),
                 )
             })
     }
@@ -574,7 +725,9 @@ impl PaneFlowApp {
         let glass = self.cached_config.glass_panes_enabled();
         let is_error = toast.actions.iter().any(ToastAction::reports_failure)
             || toast_message_reads_like_error(&toast.message);
-        let max_w = if is_error || !toast.actions.is_empty() {
+        let has_icon = is_error || toast.kind.is_some();
+        let has_buttons = !toast.actions.is_empty() || toast.dismissable;
+        let max_w = if has_icon || has_buttons {
             px(440.)
         } else {
             px(340.)
@@ -589,20 +742,28 @@ impl PaneFlowApp {
                 .w(max_w)
                 .into_any_element()
                 .layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
-            capsule_extra_padding(size.height.as_f32(), is_error, !toast.actions.is_empty())
+            capsule_extra_padding(size.height.as_f32(), has_icon, has_buttons)
         };
 
         let hold_ms = toast.hold_ms;
-        let static_motion = toast.id == STANDING_TOAST_ID || toast_motion_is_static(cx);
+        let sticky = toast.sticky;
+        let takes_over = toast.takes_over;
+        let over_a_dialog = self.about_dialog.is_some();
+        let static_motion =
+            toast.id == STANDING_TOAST_ID || (sticky && takes_over) || toast_motion_is_static(cx);
         let rest = 20.0 + self.clone_bubble_clearance();
         let frame = div()
             .id(SharedString::from(format!("copy-toast-{}", toast.id)))
             .debug_selector(|| "toast-frame".into())
-            .when(toast.id == STANDING_TOAST_ID, |toast_el| {
-                toast_el
-                    .role(gpui::Role::Status)
-                    .aria_label(SharedString::from(toast.message.clone()))
-            })
+            .when(over_a_dialog, |toast_el| toast_el.occlude())
+            .when(
+                toast.id == STANDING_TOAST_ID || toast.about_updates,
+                |toast_el| {
+                    toast_el
+                        .role(gpui::Role::Status)
+                        .aria_label(SharedString::from(toast.message.clone()))
+                },
+            )
             .absolute()
             .right(px(18.))
             .bottom(px(18.))
@@ -621,25 +782,45 @@ impl PaneFlowApp {
             toast_el
                 .with_animations(
                     SharedString::from(format!("copy-toast-anim-{}", toast.id)),
-                    vec![
-                        Animation::new(std::time::Duration::from_millis(TOAST_ENTER_MS))
-                            .with_easing(ease_in_out),
-                        Animation::new(std::time::Duration::from_millis(hold_ms)),
-                        Animation::new(std::time::Duration::from_millis(TOAST_EXIT_MS))
-                            .with_easing(ease_in_out),
-                    ],
+                    toast_stages(hold_ms, sticky),
                     move |toast_el, stage, delta| {
+                        let stage = if takes_over && stage == 0 {
+                            TOAST_HOLD_STAGE
+                        } else {
+                            stage
+                        };
                         let (opacity, lift) = toast_frame(stage, delta);
                         toast_el.opacity(opacity).bottom(px(rest + lift))
                     },
                 )
                 .into_any_element()
         };
-        deferred(toast_el).priority(2).into_any_element()
+        deferred(toast_el)
+            .with_priority(if over_a_dialog {
+                TOAST_OVER_DIALOG_PRIORITY
+            } else {
+                TOAST_PRIORITY
+            })
+            .into_any_element()
     }
 }
 
 const TOAST_HOLD_STAGE: usize = 1;
+const TOAST_PRIORITY: usize = 2;
+const TOAST_OVER_DIALOG_PRIORITY: usize = 11;
+
+fn toast_stages(hold_ms: u64, sticky: bool) -> Vec<Animation> {
+    let stage = |ms| Animation::new(std::time::Duration::from_millis(ms));
+    let enter = stage(TOAST_ENTER_MS).with_easing(ease_in_out);
+    if sticky {
+        return vec![enter];
+    }
+    vec![
+        enter,
+        stage(hold_ms),
+        stage(TOAST_EXIT_MS).with_easing(ease_in_out),
+    ]
+}
 
 fn toast_motion_is_static(cx: &gpui::App) -> bool {
     cx.reduce_motion() || crate::ui_primitives::reduce_motion()
@@ -697,6 +878,9 @@ mod tests {
     fn every_toast_action_names_its_button_and_its_outcome() {
         let actions = [
             ToastAction::RetryUpdate,
+            ToastAction::CheckForUpdates,
+            ToastAction::DownloadUpdate,
+            ToastAction::RelaunchNow,
             ToastAction::OpenReleasesPage(String::new()),
             ToastAction::OpenReleaseNotes(String::new()),
             ToastAction::ReopenTab(1),

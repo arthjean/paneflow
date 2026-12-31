@@ -76,15 +76,13 @@ impl Layer {
     }
 }
 
-pub(crate) fn stars(
-    id: &'static str,
+pub(super) fn stars(
     label: gpui::TextLayout,
-    glyph_width: gpui::Pixels,
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) -> AnyElement {
     let start = *window
-        .use_keyed_state(id, cx, |_, _| std::time::Instant::now())
+        .use_keyed_state("sidebar-stars-start", cx, |_, _| std::time::Instant::now())
         .read(cx);
     canvas(
         |_, _, _| {},
@@ -101,9 +99,7 @@ pub(crate) fn stars(
                     css_ease_in_out(((elapsed - 0.15) / 0.35).clamp(0., 1.)),
                 )
             };
-            let mut text = label.bounds();
-            text.origin.x -= glyph_width;
-            text.size.width += glyph_width;
+            let text = label.bounds();
             for layer in LAYERS.iter() {
                 let dy = layer.offset(seconds);
                 let transform = TransformationMatrix::unit()

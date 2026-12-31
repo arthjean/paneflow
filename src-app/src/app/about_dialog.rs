@@ -3,12 +3,14 @@ use gpui::{
     KeyDownEvent, ParentElement, Pixels, Styled, Window, accesskit::Role, div, prelude::*, px,
 };
 
+use std::time::SystemTime;
+
 use crate::PaneFlowApp;
+use crate::app::self_update_flow::{ManualUpdateCheck, SystemPackageKind, UpdateState};
 use crate::settings::components::{MODAL_PADDING, modal_backdrop, modal_card, modal_key};
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::BODY;
+use crate::ui_primitives::{BODY, TooltipDelayExt as _, text_tooltip};
 use crate::update::checker::UpdateStatus;
-use crate::window_chrome::title_bar::{SystemPackageKind, UpdatePill};
 
 const DIALOG_WIDTH: Pixels = px(320.);
 const DIALOG_TITLE: Pixels = px(16.);
@@ -21,9 +23,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BUILD_DATE: &str = env!("PANEFLOW_BUILD_DATE");
 const COPYRIGHT_HOLDER: &str = "Arthur Jean";
 const CHECK_FOR_UPDATES: &str = "Check for Updates";
-const CHECKING_FOR_UPDATES: &str = "Checking…";
+const CHECKING_FOR_UPDATES: &str = "Checking for Updates…";
 const UP_TO_DATE: &str = "Up to Date";
-const UPDATE_AVAILABLE_BLUE: u32 = 0x1a6ff6;
 const DISABLED_FILL_ALPHA: f32 = 0.5;
 const DISABLED_INK_ALPHA: f32 = 0.7;
 const MONTHS: [&str; 12] = [
@@ -62,41 +63,38 @@ pub(crate) enum AboutUpdateAction {
 pub(crate) struct AboutUpdateButton {
     pub(crate) label: String,
     pub(crate) action: Option<AboutUpdateAction>,
-    pub(crate) emphasized: bool,
 }
 
 pub(crate) fn about_update_button(
-    pill: Option<&UpdatePill>,
-    status: Option<&UpdateStatus>,
+    state: Option<UpdateState>,
+    last_check: Option<ManualUpdateCheck>,
+    checked_here: bool,
 ) -> AboutUpdateButton {
     use AboutUpdateAction::{Check, Install};
-    let (label, action, emphasized) = match pill {
-        Some(UpdatePill::Checking) => (CHECKING_FOR_UPDATES.to_string(), None, false),
-        Some(UpdatePill::UpToDate) => (UP_TO_DATE.to_string(), None, false),
-        Some(UpdatePill::CheckFailed) => ("Try Again".to_string(), Some(Check), false),
-        Some(UpdatePill::Available(version)) => {
-            (format!("Update to {version}"), Some(Install), true)
+    let checking = last_check == Some(ManualUpdateCheck::Checking);
+    let (label, action) = match state {
+        Some(UpdateState::ReadyToRestart) => ("Restart to Update", Some(Install)),
+        Some(UpdateState::Restarting) => ("Restarting…", None),
+        Some(UpdateState::Downloading) => ("Downloading Update…", None),
+        Some(UpdateState::Installing) => ("Installing Update…", None),
+        _ if checking => (CHECKING_FOR_UPDATES, None),
+        Some(UpdateState::Available | UpdateState::InstallFailed) => {
+            ("Install Update", Some(Install))
         }
-        Some(UpdatePill::Downloading) => ("Downloading…".to_string(), None, false),
-        Some(UpdatePill::Installing) => ("Installing…".to_string(), None, false),
-        Some(UpdatePill::ReadyToRestart) => ("Restart to Update".to_string(), Some(Install), true),
-        Some(UpdatePill::Restarting) => ("Restarting…".to_string(), None, false),
-        Some(UpdatePill::InstallFailed) => ("Retry Update".to_string(), Some(Install), false),
-        Some(UpdatePill::SystemManaged(SystemPackageKind::RpmOstree)) => {
-            ("Update via rpm-ostree".to_string(), Some(Install), false)
+        Some(UpdateState::SystemManaged(SystemPackageKind::RpmOstree)) => {
+            ("Update via rpm-ostree", Some(Install))
         }
-        Some(UpdatePill::SystemManaged(SystemPackageKind::Other)) => (
-            "Update via Package Manager".to_string(),
-            Some(Install),
-            false,
-        ),
-        None if status == Some(&UpdateStatus::UpToDate) => (UP_TO_DATE.to_string(), None, false),
-        None => (CHECK_FOR_UPDATES.to_string(), Some(Check), false),
+        Some(UpdateState::SystemManaged(SystemPackageKind::Other)) => {
+            ("Update via Package Manager", Some(Install))
+        }
+        None if checked_here && last_check == Some(ManualUpdateCheck::UpToDate) => {
+            (UP_TO_DATE, None)
+        }
+        None => (CHECK_FOR_UPDATES, Some(Check)),
     };
     AboutUpdateButton {
-        label,
+        label: label.to_string(),
         action,
-        emphasized,
     }
 }
 
@@ -113,6 +111,10 @@ fn about_update_control(
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM);
     let label = button.label.clone();
+    let shown = {
+        let label = label.clone();
+        div().debug_selector(|| label.clone()).child(label.clone())
+    };
     if button.action.is_none() {
         return shell
             .rounded(crate::ui_primitives::ROW_RADIUS)
@@ -120,36 +122,29 @@ fn about_update_control(
             .text_color(ui.text_muted_color.opacity(DISABLED_INK_ALPHA))
             .role(Role::Button)
             .aria_label(label.clone())
-            .child(label);
+            .child(shown);
     }
-    let (resting, ink) = if button.emphasized {
-        (
-            gpui::Hsla::from(gpui::rgb(UPDATE_AVAILABLE_BLUE)),
-            gpui::white(),
-        )
-    } else {
-        (ui.surface_hover_color, ui.text_color)
-    };
     crate::ui_primitives::squircle_skin(
-        shell.cursor(gpui::CursorStyle::Arrow).text_color(ink),
+        shell
+            .cursor(gpui::CursorStyle::Arrow)
+            .text_color(ui.text_color),
         "about-check-updates-squircle",
         crate::ui_primitives::ROW_RADIUS,
-        Some(resting),
+        Some(ui.surface_hover_color),
         None,
     )
-    .child(if button.emphasized {
-        crate::ui_primitives::button_hover_on_fill()
-    } else {
-        crate::ui_primitives::button_hover()
-    })
-    .accessible_control(Role::Button, label.clone())
-    .child(label)
+    .child(crate::ui_primitives::button_hover())
+    .role(Role::Button)
+    .aria_label(label)
+    .child(shown)
     .on_activate(on_click)
 }
 
 pub(crate) struct AboutDialog {
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
+    checked_here: bool,
+    last_checked: Option<SystemTime>,
 }
 
 impl PaneFlowApp {
@@ -163,8 +158,32 @@ impl PaneFlowApp {
         self.about_dialog = Some(AboutDialog {
             focus,
             return_focus,
+            checked_here: false,
+            last_checked: None,
         });
         cx.notify();
+        let read = cx.background_spawn(async {
+            crate::update::last_check::read_in(&paneflow_home::paneflow_home()?)
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = read.await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(dialog) = app.about_dialog.as_mut() {
+                    dialog.last_checked = dialog.last_checked.max(saved);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn note_update_checked(&mut self, status: &UpdateStatus) {
+        if matches!(status, UpdateStatus::Checking | UpdateStatus::Failed(_)) {
+            return;
+        }
+        if let Some(dialog) = self.about_dialog.as_mut() {
+            dialog.last_checked = Some(SystemTime::now());
+        }
     }
 
     fn close_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,9 +216,11 @@ impl PaneFlowApp {
         let ui = crate::theme::active_palette();
         let built = build_date_label(BUILD_DATE);
         let update_button = about_update_button(
-            self.update_pill().as_ref(),
-            self.self_update.update_status.as_ref(),
+            self.update_state(),
+            self.self_update.manual_check,
+            dialog.checked_here,
         );
+        let last_checked = dialog.last_checked;
         let update_action = update_button.action;
         let line = |text: String| {
             div()
@@ -273,21 +294,38 @@ impl PaneFlowApp {
                     ),
             )
             .child(div().pt(px(16.)).child(line(copyright)))
-            .child(div().pt(px(20.)).child(about_update_control(
-                &update_button,
-                ui,
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    match update_action {
-                        Some(AboutUpdateAction::Check) => this.request_update_check(cx),
-                        Some(AboutUpdateAction::Install) => {
-                            this.self_update.manual_check = None;
-                            this.kickoff_self_update_install(cx);
-                        }
-                        None => {}
-                    }
-                    cx.stop_propagation();
-                }),
-            )));
+            .child(
+                div().pt(px(20.)).child(
+                    about_update_control(
+                        &update_button,
+                        ui,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if let Some(dialog) = this.about_dialog.as_mut() {
+                                dialog.checked_here =
+                                    update_action == Some(AboutUpdateAction::Check);
+                            }
+                            match update_action {
+                                Some(AboutUpdateAction::Check) => this.request_update_check(cx),
+                                Some(AboutUpdateAction::Install) => {
+                                    this.kickoff_self_update_install(cx)
+                                }
+                                None => {}
+                            }
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .when_some(last_checked, |control, checked| {
+                        control
+                            .relative()
+                            .delayed_tooltip(move |trigger, window, cx| {
+                                text_tooltip(crate::update::last_check::tooltip(
+                                    checked,
+                                    SystemTime::now(),
+                                ))(trigger, window, cx)
+                            })
+                    }),
+                ),
+            );
 
         let card = modal_card(
             "about-dialog",
@@ -315,103 +353,100 @@ impl PaneFlowApp {
 #[cfg(test)]
 mod tests {
     use super::{AboutUpdateAction, AboutUpdateButton, about_update_button, build_date_label};
-    use crate::update::checker::UpdateStatus;
-    use crate::window_chrome::title_bar::{SystemPackageKind, UpdatePill};
-
-    fn button(
-        label: &str,
-        action: Option<AboutUpdateAction>,
-        emphasized: bool,
-    ) -> AboutUpdateButton {
-        AboutUpdateButton {
-            label: label.to_string(),
-            action,
-            emphasized,
-        }
-    }
+    use crate::app::self_update_flow::{ManualUpdateCheck, SystemPackageKind, UpdateState};
 
     #[test]
     fn the_update_button_follows_the_update_state() {
         use AboutUpdateAction::{Check, Install};
-        let available = UpdateStatus::Available {
-            version: "0.21.0".to_string(),
-            url: String::new(),
-            asset_url: None,
-            asset_format: None,
-        };
+        use ManualUpdateCheck::{Available, Checking, Failed, UpToDate};
+        let release = || Some(UpdateState::Available);
+        let system = |kind| Some(UpdateState::SystemManaged(kind));
         let cases = [
-            (None, None, button("Check for Updates", Some(Check), false)),
+            (None, None, false, "Check for Updates", Some(Check)),
             (
                 None,
-                Some(&UpdateStatus::Failed),
-                button("Check for Updates", Some(Check), false),
+                Some(UpToDate),
+                false,
+                "Check for Updates",
+                Some(Check),
             ),
+            (None, Some(UpToDate), true, "Up to Date", None),
+            (None, Some(Failed), true, "Check for Updates", Some(Check)),
+            (None, Some(Checking), true, "Checking for Updates…", None),
+            (None, Some(Checking), false, "Checking for Updates…", None),
             (
+                release(),
+                Some(Checking),
+                true,
+                "Checking for Updates…",
                 None,
-                Some(&UpdateStatus::UpToDate),
-                button("Up to Date", None, false),
+            ),
+            (release(), None, false, "Install Update", Some(Install)),
+            (
+                release(),
+                Some(Available),
+                true,
+                "Install Update",
+                Some(Install),
             ),
             (
-                Some(UpdatePill::UpToDate),
-                Some(&UpdateStatus::UpToDate),
-                button("Up to Date", None, false),
-            ),
-            (
-                Some(UpdatePill::Checking),
+                Some(UpdateState::Downloading),
+                Some(Available),
+                true,
+                "Downloading Update…",
                 None,
-                button("Checking…", None, false),
             ),
             (
-                Some(UpdatePill::CheckFailed),
+                Some(UpdateState::Installing),
                 None,
-                button("Try Again", Some(Check), false),
+                false,
+                "Installing Update…",
+                None,
             ),
             (
-                Some(UpdatePill::Available("0.21.0".to_string())),
-                Some(&available),
-                button("Update to 0.21.0", Some(Install), true),
+                Some(UpdateState::ReadyToRestart),
+                None,
+                false,
+                "Restart to Update",
+                Some(Install),
             ),
             (
-                Some(UpdatePill::Downloading),
-                Some(&available),
-                button("Downloading…", None, false),
+                Some(UpdateState::Restarting),
+                None,
+                false,
+                "Restarting…",
+                None,
             ),
             (
-                Some(UpdatePill::Installing),
-                Some(&available),
-                button("Installing…", None, false),
+                Some(UpdateState::InstallFailed),
+                None,
+                false,
+                "Install Update",
+                Some(Install),
             ),
             (
-                Some(UpdatePill::ReadyToRestart),
-                Some(&available),
-                button("Restart to Update", Some(Install), true),
+                system(SystemPackageKind::Other),
+                None,
+                false,
+                "Update via Package Manager",
+                Some(Install),
             ),
             (
-                Some(UpdatePill::Restarting),
-                Some(&available),
-                button("Restarting…", None, false),
-            ),
-            (
-                Some(UpdatePill::InstallFailed),
-                Some(&available),
-                button("Retry Update", Some(Install), false),
-            ),
-            (
-                Some(UpdatePill::SystemManaged(SystemPackageKind::Other)),
-                Some(&available),
-                button("Update via Package Manager", Some(Install), false),
-            ),
-            (
-                Some(UpdatePill::SystemManaged(SystemPackageKind::RpmOstree)),
-                Some(&available),
-                button("Update via rpm-ostree", Some(Install), false),
+                system(SystemPackageKind::RpmOstree),
+                None,
+                false,
+                "Update via rpm-ostree",
+                Some(Install),
             ),
         ];
-        for (pill, status, expected) in cases {
+        for (state, last_check, checked_here, label, action) in cases {
             assert_eq!(
-                about_update_button(pill.as_ref(), status),
-                expected,
-                "{pill:?} {status:?}"
+                about_update_button(state, last_check, checked_here),
+                AboutUpdateButton {
+                    label: label.to_string(),
+                    action,
+                },
+                "{state:?} {last_check:?} {checked_here}"
             );
         }
     }

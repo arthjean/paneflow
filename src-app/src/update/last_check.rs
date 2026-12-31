@@ -47,6 +47,25 @@ pub(crate) fn label(checked: Option<SystemTime>, now: SystemTime) -> String {
     format!("Last Checked: {count} {unit}{plural} Ago")
 }
 
+const AGE_UNITS: [(u64, &str); 6] = [
+    (31_536_000, "year"),
+    (2_592_000, "month"),
+    (604_800, "week"),
+    (86_400, "day"),
+    (3_600, "hour"),
+    (60, "minute"),
+];
+
+pub(crate) fn tooltip(checked: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(checked).unwrap_or_default().as_secs();
+    let Some((span, unit)) = AGE_UNITS.into_iter().find(|(span, _)| seconds >= *span) else {
+        return "Last Checked: now".to_string();
+    };
+    let count = seconds / span;
+    let plural = if count == 1 { "" } else { "s" };
+    format!("Last Checked: {count} {unit}{plural} ago")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,5 +96,25 @@ mod tests {
             label(read, checked - Duration::from_secs(30)),
             "Last Checked: Just Now"
         );
+    }
+
+    #[test]
+    fn the_about_tooltip_ages_in_the_largest_whole_unit() {
+        let checked = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (later, shown) in [
+            (0, "now"),
+            (59, "now"),
+            (60, "1 minute ago"),
+            (7_200, "2 hours ago"),
+            (86_400, "1 day ago"),
+            (604_800 * 2, "2 weeks ago"),
+            (2_592_000, "1 month ago"),
+            (31_536_000 * 3, "3 years ago"),
+        ] {
+            assert_eq!(
+                tooltip(checked, checked + Duration::from_secs(later)),
+                format!("Last Checked: {shown}")
+            );
+        }
     }
 }

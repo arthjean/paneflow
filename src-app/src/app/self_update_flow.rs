@@ -1,6 +1,6 @@
 use gpui::{ClipboardItem, Context, Window};
 
-use crate::window_chrome::title_bar::{SystemPackageKind, UpdatePill};
+use crate::app::notifications::UpdateToast;
 use crate::{DismissUpdate, PaneFlowApp, StartSelfUpdate, TOAST_HOLD_MS, ToastAction, update};
 use update::checker::UpdateStatus;
 
@@ -36,39 +36,49 @@ pub(crate) enum ManualUpdateCheck {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemPackageKind {
+    RpmOstree,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateState {
+    Available,
+    Downloading,
+    Installing,
+    ReadyToRestart,
+    Restarting,
+    InstallFailed,
+    SystemManaged(SystemPackageKind),
+}
+
 pub(crate) fn settle_manual_check(status: &UpdateStatus) -> Option<ManualUpdateCheck> {
     match status {
         UpdateStatus::Checking => None,
         UpdateStatus::Available { .. } => Some(ManualUpdateCheck::Available),
         UpdateStatus::UpToDate => Some(ManualUpdateCheck::UpToDate),
-        UpdateStatus::Failed => Some(ManualUpdateCheck::Failed),
+        UpdateStatus::Failed(_) => Some(ManualUpdateCheck::Failed),
     }
 }
 
-pub(crate) fn resolve_update_pill(
-    manual_check: Option<ManualUpdateCheck>,
+pub(crate) fn resolve_update_state(
     update_status: Option<&UpdateStatus>,
     self_update_status: &update::SelfUpdateStatus,
     install_method: &update::install_method::InstallMethod,
-) -> Option<UpdatePill> {
-    match manual_check {
-        Some(ManualUpdateCheck::Checking) => return Some(UpdatePill::Checking),
-        Some(ManualUpdateCheck::UpToDate) => return Some(UpdatePill::UpToDate),
-        Some(ManualUpdateCheck::Failed) => return Some(UpdatePill::CheckFailed),
-        Some(ManualUpdateCheck::Available) | None => {}
-    }
-    let Some(UpdateStatus::Available { version, .. }) = update_status else {
+) -> Option<UpdateState> {
+    if !matches!(update_status, Some(UpdateStatus::Available { .. })) {
         return None;
-    };
+    }
     if let Some(kind) = system_managed_kind(install_method) {
-        return Some(UpdatePill::SystemManaged(kind));
+        return Some(UpdateState::SystemManaged(kind));
     }
     Some(match self_update_status {
-        update::SelfUpdateStatus::Idle => UpdatePill::Available(version.clone()),
-        update::SelfUpdateStatus::Downloading => UpdatePill::Downloading,
-        update::SelfUpdateStatus::Installing => UpdatePill::Installing,
-        update::SelfUpdateStatus::ReadyToRestart => UpdatePill::ReadyToRestart,
-        update::SelfUpdateStatus::Errored => UpdatePill::InstallFailed,
+        update::SelfUpdateStatus::Idle => UpdateState::Available,
+        update::SelfUpdateStatus::Downloading => UpdateState::Downloading,
+        update::SelfUpdateStatus::Installing => UpdateState::Installing,
+        update::SelfUpdateStatus::ReadyToRestart => UpdateState::ReadyToRestart,
+        update::SelfUpdateStatus::Errored => UpdateState::InstallFailed,
     })
 }
 
@@ -112,12 +122,11 @@ pub(crate) fn is_strict_semver(raw: &str) -> bool {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn update_pill(&self) -> Option<UpdatePill> {
+    pub(crate) fn update_state(&self) -> Option<UpdateState> {
         if self.self_update.restart_requested && self.session_exit_pending {
-            return Some(UpdatePill::Restarting);
+            return Some(UpdateState::Restarting);
         }
-        resolve_update_pill(
-            self.self_update.manual_check,
+        resolve_update_state(
             self.self_update.update_status.as_ref(),
             &self.self_update.self_update_status,
             &self.self_update.install_method,
@@ -125,8 +134,25 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn request_update_check(&mut self, cx: &mut Context<Self>) {
+        let checking = self.self_update.manual_check == Some(ManualUpdateCheck::Checking);
+        match self.self_update.self_update_status {
+            update::SelfUpdateStatus::ReadyToRestart => {
+                self.show_update_toast(UpdateToast::Installed, cx);
+                return;
+            }
+            update::SelfUpdateStatus::Downloading | update::SelfUpdateStatus::Installing => {
+                self.tell_a_check_is_running(cx);
+                return;
+            }
+            update::SelfUpdateStatus::Idle | update::SelfUpdateStatus::Errored => {}
+        }
+        if checking {
+            self.tell_a_check_is_running(cx);
+            return;
+        }
         self.self_update.dismissed_version = None;
         self.self_update.manual_check = Some(ManualUpdateCheck::Checking);
+        self.show_update_toast(UpdateToast::Checking, cx);
         self.self_update.check_trigger.request();
         cx.notify();
     }
@@ -143,30 +169,15 @@ impl PaneFlowApp {
             return;
         };
         self.self_update.manual_check = Some(settled);
+        self.note_update_checked(status);
+        let toast = match status {
+            UpdateStatus::Checking => return,
+            UpdateStatus::UpToDate => UpdateToast::UpToDate,
+            UpdateStatus::Available { .. } => UpdateToast::Available,
+            UpdateStatus::Failed(reason) => UpdateToast::CheckFailed(reason.clone()),
+        };
+        self.show_update_toast(toast, cx);
         cx.notify();
-        if !matches!(
-            settled,
-            ManualUpdateCheck::UpToDate | ManualUpdateCheck::Failed
-        ) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(
-                    crate::app::constants::UPDATE_CHECK_PILL_HOLD_MS,
-                ))
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                if matches!(
-                    app.self_update.manual_check,
-                    Some(ManualUpdateCheck::UpToDate | ManualUpdateCheck::Failed)
-                ) {
-                    app.self_update.manual_check = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn handle_start_self_update(
@@ -175,7 +186,6 @@ impl PaneFlowApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.self_update.manual_check = None;
         self.kickoff_self_update_install(cx);
     }
 
@@ -185,10 +195,6 @@ impl PaneFlowApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.self_update.manual_check.take() == Some(ManualUpdateCheck::Failed) {
-            cx.notify();
-            return;
-        }
         self.emit_update_dismissed();
         if let Some(update::checker::UpdateStatus::Available { version, .. }) =
             self.self_update.update_status.take()
@@ -203,6 +209,7 @@ impl PaneFlowApp {
         self.self_update.quiet_retry = false;
         self.save_session(cx);
         self.emit_update_success();
+        self.show_update_toast(UpdateToast::Installed, cx);
         cx.notify();
     }
 
@@ -210,6 +217,9 @@ impl PaneFlowApp {
         let generation = self.self_update.download_generation.wrapping_add(1);
         self.self_update.download_generation = generation;
         self.self_update.self_update_status = update::SelfUpdateStatus::Downloading;
+        if !self.self_update.quiet_retry {
+            self.show_update_toast(UpdateToast::Downloading, cx);
+        }
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -527,6 +537,7 @@ impl PaneFlowApp {
                             app.self_update.staged_msi = Some(staged);
                             app.self_update.self_update_status =
                                 update::SelfUpdateStatus::ReadyToRestart;
+                            app.withdraw_update_toast(cx);
                             cx.notify();
                             app.request_update_restart(cx);
                         });
@@ -667,6 +678,7 @@ impl PaneFlowApp {
         else {
             return;
         };
+        let asked_by_hand = self.self_update.manual_check == Some(ManualUpdateCheck::Checking);
         self.report_manual_update_check(&incoming, cx);
         let installer_holds_artifact = matches!(
             self.self_update.self_update_status,
@@ -689,6 +701,9 @@ impl PaneFlowApp {
         self.self_update.self_update_status = update::SelfUpdateStatus::Idle;
         self.self_update.update_attempt_count = 0;
         self.self_update.quiet_retries = 0;
+        if !asked_by_hand && self.offered_version().is_some() {
+            self.show_update_toast(UpdateToast::Available, cx);
+        }
         cx.notify();
         self.try_auto_kickoff_install(cx);
     }
@@ -813,7 +828,7 @@ mod tests {
             Some(ManualUpdateCheck::UpToDate)
         );
         assert_eq!(
-            settle_manual_check(&UpdateStatus::Failed),
+            settle_manual_check(&UpdateStatus::Failed(String::new())),
             Some(ManualUpdateCheck::Failed)
         );
         assert_eq!(settle_manual_check(&UpdateStatus::Checking), None);
@@ -835,75 +850,52 @@ mod tests {
     }
 
     #[test]
-    fn a_release_found_by_the_startup_check_raises_the_pill_without_a_manual_check() {
+    fn a_release_found_by_the_startup_check_is_an_available_update() {
         let release = release("9.0.0");
         assert_eq!(
-            resolve_update_pill(
-                None,
-                Some(&release),
-                &update::SelfUpdateStatus::Idle,
-                &msi()
-            ),
-            Some(UpdatePill::Available("9.0.0".to_string()))
+            resolve_update_state(Some(&release), &update::SelfUpdateStatus::Idle, &msi()),
+            Some(UpdateState::Available)
         );
     }
 
     #[test]
-    fn the_pill_follows_the_install_once_the_manual_check_is_consumed() {
+    fn the_update_state_follows_the_install() {
         let release = release("9.0.0");
         let cases = [
             (
                 update::SelfUpdateStatus::Downloading,
-                UpdatePill::Downloading,
+                UpdateState::Downloading,
             ),
-            (update::SelfUpdateStatus::Installing, UpdatePill::Installing),
+            (
+                update::SelfUpdateStatus::Installing,
+                UpdateState::Installing,
+            ),
             (
                 update::SelfUpdateStatus::ReadyToRestart,
-                UpdatePill::ReadyToRestart,
+                UpdateState::ReadyToRestart,
             ),
-            (update::SelfUpdateStatus::Errored, UpdatePill::InstallFailed),
+            (
+                update::SelfUpdateStatus::Errored,
+                UpdateState::InstallFailed,
+            ),
         ];
         for (install, expected) in cases {
             assert_eq!(
-                resolve_update_pill(None, Some(&release), &install, &msi()),
+                resolve_update_state(Some(&release), &install, &msi()),
                 Some(expected)
             );
         }
     }
 
     #[test]
-    fn a_manual_check_in_flight_or_settled_empty_overrides_a_known_release() {
-        let release = release("9.0.0");
-        let idle = update::SelfUpdateStatus::Idle;
-        let cases = [
-            (ManualUpdateCheck::Checking, Some(UpdatePill::Checking)),
-            (ManualUpdateCheck::UpToDate, Some(UpdatePill::UpToDate)),
-            (ManualUpdateCheck::Failed, Some(UpdatePill::CheckFailed)),
-            (
-                ManualUpdateCheck::Available,
-                Some(UpdatePill::Available("9.0.0".to_string())),
-            ),
-        ];
-        for (manual, expected) in cases {
-            assert_eq!(
-                resolve_update_pill(Some(manual), Some(&release), &idle, &msi()),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn no_known_release_raises_no_pill() {
+    fn no_known_release_leaves_no_update_state() {
         let idle = update::SelfUpdateStatus::Idle;
         for status in [
             None,
             Some(UpdateStatus::UpToDate),
-            Some(UpdateStatus::Failed),
+            Some(UpdateStatus::Failed(String::new())),
         ] {
-            assert_eq!(
-                resolve_update_pill(None, status.as_ref(), &idle, &msi()),
-                None
-            );
+            assert_eq!(resolve_update_state(status.as_ref(), &idle, &msi()), None);
         }
     }
 
@@ -917,24 +909,24 @@ mod tests {
                 InstallMethod::SystemPackage {
                     manager: PackageManager::RpmOstree,
                 },
-                Some(UpdatePill::SystemManaged(SystemPackageKind::RpmOstree)),
+                Some(UpdateState::SystemManaged(SystemPackageKind::RpmOstree)),
             ),
             (
                 InstallMethod::SystemPackage {
                     manager: PackageManager::Other,
                 },
-                Some(UpdatePill::SystemManaged(SystemPackageKind::Other)),
+                Some(UpdateState::SystemManaged(SystemPackageKind::Other)),
             ),
             (
                 InstallMethod::SystemPackage {
                     manager: PackageManager::Apt,
                 },
-                Some(UpdatePill::Available("9.0.0".to_string())),
+                Some(UpdateState::Available),
             ),
         ];
         for (method, expected) in cases {
             assert_eq!(
-                resolve_update_pill(None, Some(&release), &idle, &method),
+                resolve_update_state(Some(&release), &idle, &method),
                 expected
             );
         }

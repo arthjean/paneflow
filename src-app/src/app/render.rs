@@ -793,7 +793,7 @@ impl Render for PaneFlowApp {
                     .map(|ws| ws.sidebar_title().to_owned()),
             }
         };
-        let update_pill = self.update_pill();
+        let update_waiting = self.offered_version().is_some();
         let diff_dock_toggle = self
             .diff_dock_toggle_available()
             .then_some(self.diff_dock.open);
@@ -816,7 +816,7 @@ impl Render for PaneFlowApp {
             tb.compact_rail_width = compact_rail_width;
             tb.main_menu_open =
                 self.title_bar_menu_open.is_some() || self.title_bar_customize_menu.is_some();
-            tb.update_pill = update_pill;
+            tb.update_waiting = update_waiting;
             tb.cockpit = true;
             tb.cockpit_material_active = backdrop.is_blended();
             tb.detached = true;

@@ -48,9 +48,9 @@ fn run_update_and_exit() -> i32 {
             eprintln!("paneflow-update: already up to date");
             return 2;
         }
-        UpdateStatus::Failed => {
+        UpdateStatus::Failed(reason) => {
             eprintln!(
-                "paneflow-update: feed unreachable at {} - check PANEFLOW_UPDATE_FEED_URL",
+                "paneflow-update: feed unreachable at {} ({reason}) - check PANEFLOW_UPDATE_FEED_URL",
                 crate::update::checker::update_feed_url()
             );
             return 3;

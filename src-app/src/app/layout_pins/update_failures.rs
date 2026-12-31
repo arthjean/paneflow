@@ -206,3 +206,116 @@ fn pin_an_unsigned_release_never_leads_to_the_releases_page(cx: &mut TestAppCont
         assert!(shown.actions == [ToastAction::RetryUpdate]);
     });
 }
+
+fn click(rig: &mut Rig<'_>, control: &'static str) {
+    rig.cx.run_until_parked();
+    let target = rig
+        .cx
+        .debug_bounds(control)
+        .unwrap_or_else(|| panic!("{control} is painted"))
+        .center();
+    rig.cx.simulate_click(target, gpui::Modifiers::none());
+    rig.cx.run_until_parked();
+}
+
+fn paints(rig: &mut Rig<'_>, label: &'static str) -> bool {
+    rig.cx.run_until_parked();
+    rig.cx.debug_bounds(label).is_some()
+}
+
+#[gpui::test]
+fn pin_a_check_from_the_about_dialog_is_told_in_the_button_and_one_toast(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_check_from_the_about_dialog_is_told_in_the_button_and_one_toast,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.act(|app, _, _| app.self_update.install_method = InstallMethod::Unknown);
+    click(&mut rig, "title-bar-app-icon");
+    assert!(paints(&mut rig, "Check for Updates"));
+
+    click(&mut rig, "about-check-updates");
+    assert_eq!(rig.toasts(), ["Checking for updates…"]);
+    assert!(paints(&mut rig, "Checking for Updates…"));
+    assert!(
+        rig.act(|app, _, _| app._toast_task.is_none()),
+        "the toast stays until the check answers"
+    );
+
+    check_for_updates(&mut rig, UpdateStatus::UpToDate);
+    assert_eq!(rig.toasts(), ["Paneflow is up to date"]);
+    assert!(paints(&mut rig, "Up to Date"));
+
+    click(&mut rig, "about-close");
+    click(&mut rig, "title-bar-app-icon");
+    assert!(paints(&mut rig, "Check for Updates"));
+
+    click(&mut rig, "about-check-updates");
+    check_for_updates(
+        &mut rig,
+        UpdateStatus::Failed("no route to host".to_string()),
+    );
+    assert_eq!(
+        rig.toasts(),
+        ["Update failed\nCouldn't check for updates: no route to host"]
+    );
+    assert!(paints(&mut rig, "Check for Updates"));
+
+    rig.act(|app, _, cx| app.show_toast("Copied", cx));
+    assert_eq!(rig.toasts()[0], "Copied");
+    rig.act(|app, _, cx| app.dismiss_toast(cx));
+    click(&mut rig, "toast-dismiss");
+    assert!(rig.toasts().is_empty());
+    assert!(
+        rig.act(|app, _, _| app.about_dialog.is_some()),
+        "a press on a toast leaves the dialog open"
+    );
+}
+
+#[gpui::test]
+fn pin_the_about_dialog_opens_after_an_earlier_check(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_about_dialog_opens_after_an_earlier_check) {
+        return;
+    }
+    crate::update::last_check::record();
+    let mut rig = Rig::mount_rendered(cx);
+    click(&mut rig, "title-bar-app-icon");
+    assert!(paints(&mut rig, "Check for Updates"));
+    check_for_updates(&mut rig, offered("http://127.0.0.1:9/update.msi"));
+    assert!(paints(&mut rig, "Install Update"));
+}
+
+#[gpui::test]
+fn pin_a_release_found_in_the_background_shows_a_toast_and_a_dot_on_the_app_icon(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_release_found_in_the_background_shows_a_toast_and_a_dot_on_the_app_icon,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.act(|app, _, _| {
+        app.self_update.install_method = InstallMethod::WindowsMsi {
+            install_path: Default::default(),
+        };
+    });
+    assert!(!paints(&mut rig, "title-bar-update-dot"));
+
+    check_for_updates(&mut rig, offered("http://127.0.0.1:9/update.msi"));
+    assert_eq!(rig.toasts(), ["An update is available"]);
+    assert!(paints(&mut rig, "title-bar-update-dot"));
+    let icon = rig.cx.debug_bounds("title-bar-app-icon-glyph").unwrap();
+    let dot = rig.cx.debug_bounds("title-bar-update-dot").unwrap();
+    assert_eq!(dot.center(), icon.top_right());
+    assert_eq!(dot.size, gpui::size(gpui::px(8.), gpui::px(8.)));
+
+    click(&mut rig, "toast-dismiss");
+    assert!(rig.toasts().is_empty());
+    check_for_updates(&mut rig, offered("http://127.0.0.1:9/update.msi"));
+    assert!(rig.toasts().is_empty(), "a known release is told once");
+    assert!(paints(&mut rig, "title-bar-update-dot"));
+    click(&mut rig, "title-bar-app-icon");
+    assert!(paints(&mut rig, "Install Update"));
+}
