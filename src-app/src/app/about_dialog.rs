@@ -23,6 +23,7 @@ const COPYRIGHT_HOLDER: &str = "Arthur Jean";
 const CHECK_FOR_UPDATES: &str = "Check for Updates";
 const CHECKING_FOR_UPDATES: &str = "Checking…";
 const UP_TO_DATE: &str = "Up to Date";
+const UPDATE_AVAILABLE_BLUE: u32 = 0x1a6ff6;
 const DISABLED_FILL_ALPHA: f32 = 0.5;
 const DISABLED_INK_ALPHA: f32 = 0.7;
 const MONTHS: [&str; 12] = [
@@ -123,9 +124,7 @@ fn about_update_control(
     }
     let (resting, ink) = if button.emphasized {
         (
-            gpui::Hsla::from(gpui::rgb(
-                crate::window_chrome::title_bar::UPDATE_AVAILABLE_BLUE,
-            )),
+            gpui::Hsla::from(gpui::rgb(UPDATE_AVAILABLE_BLUE)),
             gpui::white(),
         )
     } else {

@@ -68,6 +68,43 @@ impl Contour for PathBuilder {
     }
 }
 
+#[derive(Default)]
+struct SvgPath(String);
+
+impl SvgPath {
+    fn push(&mut self, command: char, points: &[Point<Pixels>]) {
+        self.0.push(command);
+        for to in points {
+            self.0
+                .push_str(&format!("{} {} ", f32::from(to.x), f32::from(to.y)));
+        }
+    }
+}
+
+impl Contour for SvgPath {
+    fn move_to(&mut self, to: Point<Pixels>) {
+        self.push('M', &[to]);
+    }
+
+    fn line_to(&mut self, to: Point<Pixels>) {
+        self.push('L', &[to]);
+    }
+
+    fn cubic_to(&mut self, to: Point<Pixels>, control_a: Point<Pixels>, control_b: Point<Pixels>) {
+        self.push('C', &[control_a, control_b, to]);
+    }
+
+    fn close(&mut self) {
+        self.push('Z', &[]);
+    }
+}
+
+pub(crate) fn squircle_svg_path(bounds: Bounds<Pixels>, radius: Pixels) -> String {
+    let mut path = SvgPath::default();
+    super::interface_style::with_rounded_shape(|| trace(&mut path, bounds, Corners::all(radius)));
+    path.0
+}
+
 fn trace(contour: &mut impl Contour, bounds: Bounds<Pixels>, radii: Corners<Pixels>) {
     let radii = [
         radii.top_right,

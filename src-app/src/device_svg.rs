@@ -108,6 +108,23 @@ fn parsed_tree(path: &'static str) -> Option<Arc<resvg::usvg::Tree>> {
     })
 }
 
+pub(crate) fn rasterize_source(source: &str, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    let options = resvg::usvg::Options {
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|path, _| {
+                let data = crate::assets::Assets::get(path)?.data.into_owned();
+                Some(resvg::usvg::ImageKind::WEBP(Arc::new(data)))
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(source, &options)
+        .inspect_err(|error| log::warn!("device svg: {error}"))
+        .ok()?;
+    rasterize(&tree, width, height)
+}
+
 fn rasterize(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Option<Arc<RenderImage>> {
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
     let intrinsic = tree.size();

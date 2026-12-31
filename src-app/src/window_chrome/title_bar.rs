@@ -11,7 +11,10 @@ use gpui::{
 
 use crate::{
     app::constants::{SIDEBAR_WIDTH, TITLE_BAR_CONTROL_SIZE, TITLE_BAR_EDGE_INSET},
-    ui_primitives::{ROW_RADIUS, comet_spinner, squircle_skin},
+    ui_primitives::{
+        BODY, BODY_EMPHASIS, ROW_RADIUS, brand_gradient::brand_gradient_fill, comet_spinner,
+        squircle_skin,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,56 +66,61 @@ pub enum UpdatePill {
     SystemManaged(SystemPackageKind),
 }
 
-pub(crate) const UPDATE_AVAILABLE_BLUE: u32 = 0x1a6ff6;
+const UPDATE_PILL_GLYPH: gpui::Pixels = px(12.);
+const UPDATE_PILL_GAP: gpui::Pixels = px(5.);
 
 impl TitleBar {
-    fn render_update_pill(&self, ui: crate::theme::ColorPalette) -> Option<AnyElement> {
+    fn render_update_pill(
+        &self,
+        ui: crate::theme::ColorPalette,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<AnyElement> {
         let pill = self.update_pill.clone()?;
         let white = gpui::white();
-        let blue = gpui::Hsla::from(gpui::rgb(UPDATE_AVAILABLE_BLUE));
-        let (label, fill, ink): (String, gpui::Hsla, gpui::Hsla) = match &pill {
+        let (label, fill, ink): (String, Option<gpui::Hsla>, gpui::Hsla) = match &pill {
             UpdatePill::Checking => (
                 "Checking for updates…".to_string(),
-                ui.surface_hover_color,
+                Some(ui.surface_hover_color),
                 ui.text_color,
             ),
             UpdatePill::UpToDate => (
                 "Paneflow is up to date".to_string(),
-                ui.added_color.opacity(0.12),
+                Some(ui.added_color.opacity(0.12)),
                 ui.added_color,
             ),
             UpdatePill::CheckFailed => (
                 "Retry update check".to_string(),
-                ui.deleted_color.opacity(0.12),
+                Some(ui.deleted_color.opacity(0.12)),
                 ui.deleted_color,
             ),
-            UpdatePill::Available(version) => (format!("v{version} available"), blue, white),
+            UpdatePill::Available(version) => (format!("v{version} available"), None, white),
             UpdatePill::Downloading => (
                 "Downloading update…".to_string(),
-                ui.surface_hover_color,
+                Some(ui.surface_hover_color),
                 ui.text_color,
             ),
             UpdatePill::Installing => (
                 "Installing update…".to_string(),
-                ui.surface_hover_color,
+                Some(ui.surface_hover_color),
                 ui.text_color,
             ),
             UpdatePill::ReadyToRestart | UpdatePill::Restarting => {
-                ("Restart to update".to_string(), blue, white)
+                ("Restart to update".to_string(), None, white)
             }
             UpdatePill::InstallFailed => (
                 "Retry update".to_string(),
-                ui.deleted_color.opacity(0.12),
+                Some(ui.deleted_color.opacity(0.12)),
                 ui.deleted_color,
             ),
             UpdatePill::SystemManaged(SystemPackageKind::RpmOstree) => (
                 "Update via rpm-ostree".to_string(),
-                ui.surface_hover_color,
+                Some(ui.surface_hover_color),
                 ui.text_color,
             ),
             UpdatePill::SystemManaged(SystemPackageKind::Other) => (
                 "Update via package manager".to_string(),
-                ui.surface_hover_color,
+                Some(ui.surface_hover_color),
                 ui.text_color,
             ),
         };
@@ -133,61 +141,69 @@ impl TitleBar {
             .flex_row()
             .items_center()
             .justify_center()
-            .gap(px(5.))
-            .px(px(10.))
-            .h(px(24.))
+            .gap(UPDATE_PILL_GAP)
             .text_color(ink)
-            .text_size(px(12.))
-            .font_weight(gpui::FontWeight::MEDIUM)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         #[cfg(test)]
         let shell = shell.debug_selector(|| "update-pill".into());
-        let mut element = squircle_skin(shell, "update-pill-group", ROW_RADIUS, Some(fill), None)
-            .when(interactive, |button| {
-                button.child(crate::ui_primitives::button_hover_on_fill())
-            });
+        let label = gpui::SharedString::from(label);
+        let text = gpui::StyledText::new(label.clone());
+        let element = match fill {
+            Some(fill) => squircle_skin(
+                shell
+                    .px(px(10.))
+                    .h(px(24.))
+                    .text_size(BODY)
+                    .font_weight(gpui::FontWeight::MEDIUM),
+                "update-pill-group",
+                ROW_RADIUS,
+                Some(fill),
+                None,
+            ),
+            None => shell
+                .relative()
+                .when(interactive, |button| {
+                    button.active(|style| style.opacity(0.75))
+                })
+                .px(px(24.))
+                .h(px(28.))
+                .text_size(BODY_EMPHASIS)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(brand_gradient_fill(ROW_RADIUS))
+                .child(crate::app::star_prompt::stars(
+                    "update-pill-stars-start",
+                    text.layout().clone(),
+                    UPDATE_PILL_GLYPH + UPDATE_PILL_GAP,
+                    window,
+                    cx,
+                )),
+        }
+        .when(interactive, |button| {
+            button.child(crate::ui_primitives::button_hover_on_fill())
+        });
 
+        let icon = |path: &'static str, color: gpui::Hsla| {
+            svg()
+                .size(UPDATE_PILL_GLYPH)
+                .flex_none()
+                .path(path)
+                .text_color(color)
+                .into_any_element()
+        };
         let glyph = match &pill {
             UpdatePill::Checking
             | UpdatePill::Downloading
             | UpdatePill::Installing
-            | UpdatePill::Restarting => Some(comet_spinner(px(12.), ink)),
-            UpdatePill::Available(_) => Some(
-                svg()
-                    .size(px(12.))
-                    .flex_none()
-                    .path("icons/download.svg")
-                    .text_color(white)
-                    .into_any_element(),
-            ),
-            UpdatePill::ReadyToRestart => Some(
-                svg()
-                    .size(px(12.))
-                    .flex_none()
-                    .path("icons/refresh.svg")
-                    .text_color(white)
-                    .into_any_element(),
-            ),
-            UpdatePill::SystemManaged(_) => Some(
-                svg()
-                    .size(px(12.))
-                    .flex_none()
-                    .path("icons/tool.svg")
-                    .text_color(ui.text_muted_color)
-                    .into_any_element(),
-            ),
-            UpdatePill::CheckFailed | UpdatePill::InstallFailed => Some(
-                svg()
-                    .size(px(12.))
-                    .flex_none()
-                    .path("icons/triangle-alert.svg")
-                    .text_color(ink)
-                    .into_any_element(),
-            ),
+            | UpdatePill::Restarting => Some(comet_spinner(UPDATE_PILL_GLYPH, ink)),
+            UpdatePill::Available(_) => Some(icon("icons/download.svg", ink)),
+            UpdatePill::ReadyToRestart => Some(icon("icons/refresh.svg", ink)),
+            UpdatePill::SystemManaged(_) => Some(icon("icons/tool.svg", ui.text_muted_color)),
+            UpdatePill::CheckFailed | UpdatePill::InstallFailed => {
+                Some(icon("icons/triangle-alert.svg", ink))
+            }
             UpdatePill::UpToDate => None,
         };
-        let label = gpui::SharedString::from(label);
-        element = element.children(glyph).child(label.clone());
+        let element = element.children(glyph).child(text);
 
         let element = match pill {
             UpdatePill::Available(_)
@@ -443,7 +459,7 @@ impl TitleBar {
         };
         let right_controls_present = right_controls.is_some();
 
-        let update_pill = self.render_update_pill(ui);
+        let update_pill = self.render_update_pill(ui, window, cx);
 
         let diff_dock_toggle = self.diff_dock_open.map(|open| {
             let toggle_diff_dock_handle = cx.entity().downgrade();
