@@ -64,6 +64,22 @@ impl Lab<'_> {
 }
 
 #[gpui::test]
+fn a_workspace_of_another_server_keeps_the_menu_and_the_window_controls(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_workspace_of_another_server_keeps_the_menu_and_the_window_controls) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let page = lab.painted("remote-panel").expect("the remote page");
+    assert_eq!(page.top(), gpui::px(0.), "no bar tops the page in Classic");
+    assert!(lab.painted("title-bar-main-menu-trigger").is_some());
+    if cfg!(target_os = "windows") {
+        let close = lab.painted("wc-close-r").expect("the close button");
+        assert_eq!(close.right(), page.right());
+    }
+    lab.leave();
+}
+
+#[gpui::test]
 fn a_detached_terminal_of_another_server_is_listed_put_back_and_closed(cx: &mut TestAppContext) {
     if ran_in_its_own_home(a_detached_terminal_of_another_server_is_listed_put_back_and_closed) {
         return;

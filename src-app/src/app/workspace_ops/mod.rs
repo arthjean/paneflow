@@ -170,6 +170,7 @@ impl PaneFlowApp {
     ) -> bool {
         self.dismiss_transient_surfaces();
         self.tab_strip.close_sidebar();
+        self.onboarding.release_workspace();
 
         match focus_target {
             WorkspaceFocusTarget::FirstPane => {

@@ -161,6 +161,11 @@ pub fn step_of_a_server_not_stopping() -> Option<&'static str> {
 }
 
 #[cfg(test)]
+pub(crate) fn fail_for_test(message: &str) {
+    record(WorkerBoot::Failed(message.into()));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

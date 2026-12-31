@@ -233,17 +233,14 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
-    fn render_theme_strip(
+    pub(crate) fn render_theme_tiles(
         &self,
         appearance: PaletteAppearance,
-        active: PaletteAppearance,
-        ui: crate::theme::ColorPalette,
-        ink: Ink,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> gpui::Div {
+        let ui = crate::theme::active_palette();
+        let ink = Ink::of(ui);
         let chosen = self.chosen_theme(appearance);
-        let handle = self.theme_strips.handle(appearance).clone();
-        let glide = self.theme_strips.glide(appearance).clone();
         let mut row = div().flex().flex_row().gap(px(THEME_TILE_GAP));
         for palette in crate::theme::palettes_with_appearance(appearance) {
             let name = palette.name;
@@ -253,7 +250,23 @@ impl PaneFlowApp {
                 }),
             ));
         }
-        let strip = theme_strip_scroller(appearance, &handle, &glide, row);
+        theme_strip_scroller(
+            appearance,
+            self.theme_strips.handle(appearance),
+            self.theme_strips.glide(appearance),
+            row,
+        )
+    }
+
+    fn render_theme_strip(
+        &self,
+        appearance: PaletteAppearance,
+        active: PaletteAppearance,
+        ui: crate::theme::ColorPalette,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let strip = self.render_theme_tiles(appearance, cx);
 
         let mut header = div().flex().flex_row().items_center().gap(px(8.)).child(
             div()

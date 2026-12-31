@@ -38,6 +38,7 @@ const INACTIVE_WINDOW_TEXT: f32 = 0.5;
 const SPRING_BLINK_AFTER: Duration = Duration::from_millis(330);
 const SPRING_BLINK_STEP: Duration = Duration::from_millis(80);
 const SPRING_OPEN_AFTER: Duration = Duration::from_millis(650);
+const ONBOARDING_TAB: u64 = u64::MAX;
 const SWITCH_WORKSPACE_LABEL: &str = "Switch workspace";
 const NEW_TAB_LABEL: &str = "New tab";
 
@@ -403,6 +404,10 @@ impl PaneFlowApp {
             .into_any_element()
     }
 
+    fn onboarding_fills_the_panel(&self, cx: &gpui::App) -> bool {
+        self.onboarding_placement(cx) == Some(crate::app::onboarding::Placement::WholePanel)
+    }
+
     fn render_strip_workspace_button(
         &self,
         ui: crate::theme::ColorPalette,
@@ -414,26 +419,29 @@ impl PaneFlowApp {
         let press = cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_workspace_switcher(window, cx);
         });
-        let named = self
-            .active_workspace()
-            .filter(|_| self.tab_strip.window_width >= WORKSPACE_BUTTON_FROM_WINDOW)
-            .map(|ws| SharedString::from(ws.sidebar_title().to_owned()));
-        let Some(name) = named else {
-            return sidebar_palette_button(
-                "tab-strip-workspace",
-                group,
-                "icons/folder-open.svg",
-                open,
-                ui,
+        let onboarding = self.onboarding_fills_the_panel(cx);
+        let (icon, title) = if onboarding {
+            (
+                "icons/gallery-vertical-end.svg",
+                Some(SharedString::from("Onboarding")),
             )
-            .role(Role::Button)
-            .aria_label(SWITCH_WORKSPACE_LABEL)
-            .delayed_tooltip(crate::ui_primitives::text_tooltip(SWITCH_WORKSPACE_LABEL))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_activate(press)
-            .into_any_element();
+        } else {
+            let title = self
+                .active_workspace()
+                .map(|ws| SharedString::from(ws.sidebar_title().to_owned()));
+            ("icons/folder-open.svg", title)
         };
-        let host = host_name();
+        let named = title.filter(|_| self.tab_strip.window_width >= WORKSPACE_BUTTON_FROM_WINDOW);
+        let Some(name) = named else {
+            return sidebar_palette_button("tab-strip-workspace", group, icon, open, ui)
+                .role(Role::Button)
+                .aria_label(SWITCH_WORKSPACE_LABEL)
+                .delayed_tooltip(crate::ui_primitives::text_tooltip(SWITCH_WORKSPACE_LABEL))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_activate(press)
+                .into_any_element();
+        };
+        let host = (!onboarding).then(host_name);
         let strength = if window.is_window_active() {
             1.
         } else {
@@ -441,7 +449,10 @@ impl PaneFlowApp {
         };
         let ink = move |alpha: f32| ui.text_color.opacity(alpha * strength);
         let (title_rest, host_rest) = (0.7, 0.5);
-        let label = format!("{SWITCH_WORKSPACE_LABEL} ({name} on {host})");
+        let label = host.as_ref().map_or_else(
+            || format!("{SWITCH_WORKSPACE_LABEL} ({name})"),
+            |host| format!("{SWITCH_WORKSPACE_LABEL} ({name} on {host})"),
+        );
         div()
             .id("tab-strip-workspace")
             .debug_selector(|| "tab-strip-workspace".into())
@@ -465,7 +476,7 @@ impl PaneFlowApp {
             .on_activate(press)
             .child(
                 svg()
-                    .path("icons/folder-open.svg")
+                    .path(icon)
                     .flex_none()
                     .size(px(NEW_TAB_GLYPH))
                     .text_color(ink(title_rest))
@@ -486,15 +497,15 @@ impl PaneFlowApp {
                             .group_hover(group, move |line| line.text_color(ink(1.)))
                             .child(name),
                     )
-                    .child(
+                    .children(host.map(|host| {
                         div()
                             .truncate()
                             .text_size(px(10.))
                             .line_height(px(13.))
                             .text_color(ink(host_rest))
                             .group_hover(group, move |line| line.text_color(ink(0.7)))
-                            .child(host),
-                    ),
+                            .child(host)
+                    })),
             )
             .into_any_element()
     }
@@ -514,7 +525,7 @@ impl PaneFlowApp {
             || NEW_TAB_LABEL.to_owned(),
             |key| format!("{NEW_TAB_LABEL}  {key}"),
         );
-        let inactive = self.shown_workspace_idx().is_none();
+        let inactive = self.shown_workspace_idx().is_none() || self.onboarding_fills_the_panel(cx);
         let group = "tab-strip-new-tab-group";
         div()
             .flex_none()
@@ -532,7 +543,9 @@ impl PaneFlowApp {
                     .delayed_tooltip(crate::ui_primitives::text_tooltip(tooltip))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.handle_new_tab(&crate::NewTab, window, cx);
+                        if !this.onboarding_fills_the_panel(cx) {
+                            this.handle_new_tab(&crate::NewTab, window, cx);
+                        }
                     }))
                     .child(
                         svg()
@@ -554,6 +567,9 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.onboarding_fills_the_panel(cx) {
+            return Some(self.render_strip_onboarding_tab(ui, window, cx));
+        }
         let ws_idx = self.shown_workspace_idx()?;
         let ws = self.workspaces.get(ws_idx)?;
         let ids: Vec<u64> = ws.tabs().iter().map(|tab| tab.id).collect();
@@ -603,6 +619,81 @@ impl PaneFlowApp {
             .sidebar_tab_style
             .unwrap_or_else(|| self.cached_config.resolved_interface_style())
             .into()
+    }
+
+    fn render_strip_onboarding_tab(
+        &self,
+        ui: crate::theme::ColorPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = crate::app::onboarding::greeting();
+        let tab_shape = self.strip_tab_shape();
+        let glass = self.cached_config.glass_panes_enabled();
+        let ink = ui.text_color.opacity(if window.is_window_active() {
+            1.
+        } else {
+            INACTIVE_WINDOW_TEXT
+        });
+        let close = cx.listener(|this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.close_onboarding(cx);
+        });
+        let tab = div()
+            .id("strip-onboarding-tab")
+            .debug_selector(|| "strip-onboarding-tab".into())
+            .relative()
+            .size_full()
+            .px(px(TAB_PADDING_X))
+            .role(Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(true)
+            .animated_hover_element(move |tab, reveal| {
+                let content = div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(TAB_ICON_GAP))
+                    .child(crate::pane_group::paneflow_badge(
+                        ui.is_light(),
+                        gpui::size(px(ICON_CARD_WIDTH), px(ICON_CARD_HEIGHT)),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
+                            .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
+                            .text_color(ink)
+                            .child(title),
+                    )
+                    .child(div().flex_none().w(px(TAB_CLOSE_ROOM * reveal)));
+                let button =
+                    (reveal > 0.).then(|| strip_close_button(ONBOARDING_TAB, reveal, ui, close));
+                tab.extend(
+                    [
+                        interface_style::scoped(tab_shape, || sidebar_tab_surface(ui, glass)),
+                        content.into_any_element(),
+                    ]
+                    .into_iter()
+                    .chain(button),
+                );
+            })
+            .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic);
+        div()
+            .id("tab-strip-tabs")
+            .role(Role::TabList)
+            .aria_label("Tabs")
+            .occlude()
+            .flex_initial()
+            .w(px(TAB_WIDTH))
+            .min_w(px(TAB_MIN_WIDTH))
+            .h_full()
+            .ml(px(TAB_GAP))
+            .child(tab)
+            .into_any_element()
     }
 
     fn render_strip_tab(

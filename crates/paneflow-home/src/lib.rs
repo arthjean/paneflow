@@ -310,6 +310,14 @@ pub fn star_prompt_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("star-prompt.json"))
 }
 
+pub fn onboarding_path() -> Option<PathBuf> {
+    paneflow_home().map(|home| home.join("onboarding.json"))
+}
+
+pub fn onboarding_dir() -> Option<PathBuf> {
+    paneflow_home().map(|home| home.join("onboarding"))
+}
+
 pub fn language_server_trust_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("language-server-trust.json"))
 }

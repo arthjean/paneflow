@@ -132,7 +132,7 @@ Nerd Font as the default.
 
 ### 3.1 The shell
 
-The Classic interface style, the default, lays the window out edge to edge:
+The Classic interface style lays the window out edge to edge:
 three full-height columns separated by 1 px lines, with the headers of the top
 panes and the dock tabs in the title band.
 
@@ -179,7 +179,7 @@ Section 4.9 lists what Classic changes.
 | Window | Client-side decorations on every platform | Default 1200 by 800, minimum 800 by 500, corner radius 10, border 1, resize border 10, shadow black 0.4 blurred 5 when floating | `src-app/src/window_state.rs`, `src-app/src/app/constants.rs`, `src-app/src/window_chrome/csd.rs` |
 | Title bar | Drag region, the app icon (`icons/paneflow-app-icon.svg`, the Paneflow mark on every platform: two panes joined by one flowing stroke, warm orange at the top right cooling through pink and lavender to sky blue at the bottom left, a 96 px raster of the portable master, a 16 px glyph centered in a 20 px control) before the main menu while the sidebar shows, the main menu, the sidebar's actions (over a compact sidebar, the main menu alone, centered over the tiles, or after the traffic lights on macOS), workspace name, diff dock toggle, caption controls | Height max(1.75 rem, 32 px); control size 20; edge inset 8; control spacing 12; macOS brand padding 80 for the traffic lights | `src-app/src/window_chrome/title_bar.rs` |
 | Primary sidebar | Workspaces rail in Agents, navigation in Settings | The Workspaces rail sits on the left, or on the right when `tab_placement` is `right`, is 240 wide by default and resizes by the edge facing the panes from 44 up to what leaves the main panel 200 px, collapsing below 22, with a detent on the default; the Settings navigation is a fixed 300; slides in 150 ms | `src-app/src/app/sidebar/mod.rs`, `src-app/src/app/sidebar/resize.rs`, `src-app/src/app/render.rs` |
-| Tab bar | The tabs of the shown workspace when `tab_placement` is `above` or `below`: the title bar's leading controls, Show Activity, Command Palette, the workspace button, the tabs, then New tab | Full width, 38 high with 6 px kept on the window side, so tabs are 32 high; tabs are 240 wide and shrink to 80 before the bar scrolls, 4 px apart. The bar looks the same in Rounded and Classic, except its tabs, which follow **Sidebar tabs**. New tab is a 26 by 24 px header button with the hover of the others. Above, it takes the place of the title row: the panes start 4 px under it, and the window controls are 42 high so they end on the panes' top edge (a 1 px divider there in Classic). Below, the panes rise to the window top. The sidebar then opens over the panes on demand | `src-app/src/app/sidebar/tab_strip.rs` |
+| Tab bar | The tabs of the shown workspace when `tab_placement` is `above` (the default) or `below`: the title bar's leading controls, Show Activity, Command Palette, the workspace button, the tabs, then New tab | Full width, 38 high with 6 px kept on the window side, so tabs are 32 high; tabs are 240 wide and shrink to 80 before the bar scrolls, 4 px apart. The bar looks the same in Rounded and Classic, except its tabs, which follow **Sidebar tabs**. New tab is a 26 by 24 px header button with the hover of the others. Above, it takes the place of the title row: the panes start 4 px under it, and the window controls are 42 high so they end on the panes' top edge (a 1 px divider there in Classic). Below, the panes rise to the window top. The sidebar then opens over the panes on demand | `src-app/src/app/sidebar/tab_strip.rs` |
 | Main panel | The inset card that holds the pane grid or a Settings page | Inset 4 on right and bottom, and on the left only when the sidebar is hidden; radius 10; four corner masks painted in the shell color, transparent while a chrome material is active, so no surface inside the panel paints its own square background | `src-app/src/app/render.rs`, `src-app/src/window_chrome/mod.rs` |
 | Pane grid | Split tree of panes, one per workspace tab | Each pane is at least 80 px wide and tall. See 5.3 for spacing. | `src-app/src/layout/tree.rs`, `src-app/src/layout/render.rs` |
 | File tree | The full width of the dock's Files tab; inside a file tab, below its shared toolbar, to the right of the editor | Beside a file: width 256 by default, resized from 160 to 560 by its left edge (7 px hit area, 1 px visible rule, arrow keys step 16, Home and End jump to the bounds), never leaving less than 256 for the editor and staying at 160 when the dock cannot hold both; remembered in `window-state.json` as `files_tree_width` | `src-app/src/app/files_sidebar/mod.rs`, `src-app/src/app/files_sidebar/integration.rs` |
@@ -374,7 +374,8 @@ reporting no limits draws the bare track and never tints the capsule.
 | Window | 10 | round | 1 px `divider_color` on free edges |
 | Main panel | 10 | round, masked | none |
 | Tiled panes and the right diff dock | 10 in Rounded (`PANEL_CORNER_RADIUS`) | Circular corners in Rounded, shared straight edges in Classic | Attention outlines the whole pane. |
-| Floating panes and welcome screen | 8 (`PANE_RADIUS`) | squircle | 1 px border |
+| Floating panes | 8 (`PANE_RADIUS`) | squircle | 1 px border |
+| Empty state and onboarding | 8 (`PANE_RADIUS`) in Rounded, 0 in Classic | squircle | none |
 | System Info dialog | 20 | squircle | 1 px `divider_color` at 0.6 |
 | Toast | full in Rounded, 12 in Classic | circular | Glass rim when enabled. Otherwise only Classic has a 1 px edge. |
 | Key mode badge | 14 | squircle, a capsule at 28 px | none |
@@ -606,7 +607,7 @@ the flag. Feedback is never removed, only its interpolation.
 ### 4.9 Interface styles
 
 `interface_style` (Settings, Interface, **Interface style**) selects the
-layout and shape language of the whole app. Classic is the default; a config
+layout and shape language of the whole app. Rounded is the default; a config
 that still says `paneflow`, the former name of Rounded, selects Rounded. `ui_primitives/interface_style.rs` holds the
 active style, set at boot, on every config reload, and when the setting
 changes, which also refreshes every window. Color roles, type, spacing outside
@@ -614,8 +615,8 @@ menus, and motion are shared by every style.
 
 | Style | Corners | Floating surfaces |
 | --- | --- | --- |
-| Classic (default) | Circular corners on a 6, 8, 12, 14 scale, in the edge-to-edge shell described below | A `text_color` edge at 0.07; toasts carry a deeper two-layer shadow (0 4 16 at 0.16, 0 1 4 at 0.12), and menus and select popups the panel shadow of the shadow inventory below |
-| Rounded | The continuous corners and radii of 4.4 on the chrome; circular corners on a 6, 8, 12, 14 scale on menus, select popups, the usage bubble and settings cards | A `text_color` edge at 0.12 on menus and select popups, which carry the panel shadow of the shadow inventory below; toasts carry a two-layer shadow (0 6 20 at 0.10, 0 1 3 at 0.10); a `divider_color` edge at 0.6 and no shadow elsewhere |
+| Classic | Circular corners on a 6, 8, 12, 14 scale, in the edge-to-edge shell described below | A `text_color` edge at 0.07; toasts carry a deeper two-layer shadow (0 4 16 at 0.16, 0 1 4 at 0.12), and menus and select popups the panel shadow of the shadow inventory below |
+| Rounded (default) | The continuous corners and radii of 4.4 on the chrome; circular corners on a 6, 8, 12, 14 scale on menus, select popups, the usage bubble and settings cards | A `text_color` edge at 0.12 on menus and select popups, which carry the panel shadow of the shadow inventory below; toasts carry a two-layer shadow (0 6 20 at 0.10, 0 1 3 at 0.10); a `divider_color` edge at 0.6 and no shadow elsewhere |
 
 Settings, Interface groups **Glass** and **Background style** under
 **Background** and **Reduce motion** under
@@ -716,7 +717,7 @@ Classic overrides, each behind `interface_style::pick`, `classic()` or
 | --- | --- | --- |
 | Menus and context menus | Radius 14, padding 6, rows 28 tall at radius 8 with no gap: 6 plus 8 keeps a row concentric in the surface. Labels are 13 px Medium with a 10 px inset on both sides; shortcuts are 12 px Medium in `text_muted_color`; dividers are `text_color` at 0.12 with the same 10 px inset and 4 px above and below; the submenu chevron is 16 px and overhangs the inset by 4 px. In Geist, 13 px Medium reproduces the label width and stem weight measured on Claude Code desktop, which sets 14 px Medium in the system font. Every value comes from `menu_text_size`, `menu_text_weight`, `menu_row_inset`, `menu_shortcut`, `menu_divider` and `menu_chevron` | `settings/components.rs` |
 | Toast | Radius 12 on the menu surface with the edge and shadow, padding 14 by 10, one row: the 16 px error glyph, the message in Medium, then the actions as raised buttons in the inverse fill on the trailing edge | `app/notifications.rs` |
-| Window corners | The shell is edge to edge, so a flush pane card, the diff dock card or the Settings panel can sit in a corner of the window. GPUI clips content to rectangles only, so a surface that does rounds that corner itself to 9, the 10 of the client-side window inside its 1 px border, and only where the window draws that corner round (client decorations on that side, not tiled, maximized or fullscreen) and nothing stands between the surface and the window edge: no primary sidebar on the left, and the panes in the title band at the top. Every other flush corner stays square. The main window sets which corners qualify on each frame (`title_band::TitleBand::window_corners`), and `flush_corner_radii` reads it | `app/render.rs`, `layout/edges.rs`, `window_chrome/title_band.rs` |
+| Window corners | The shell is edge to edge, so a flush pane card, the diff dock card or the Settings panel can sit in a corner of the window. GPUI clips content to rectangles only, so a surface that does rounds that corner itself to 9, the 10 of the client-side window inside its 1 px border, and only where the window draws that corner round (client decorations on that side, not tiled, maximized or fullscreen) and nothing stands between the surface and the window edge: no primary sidebar on the left, and no tab bar at the top. Every other flush corner stays square. The main window sets which corners qualify on each frame (`title_band::TitleBand::window_corners`), and `flush_corner_radii` reads it | `app/render.rs`, `layout/edges.rs`, `window_chrome/title_band.rs` |
 | Pane tabs | Radius 8 instead of the capsule, in the pane and in the dock; the close slot is a radius 4 square | `pane_group.rs` |
 | Pane drop veil | Radius 8 | `pane_group.rs` |
 | Settings card | Radius 12 and no border, as on a surface | `settings/components.rs` |
@@ -739,7 +740,7 @@ Classic also changes the shell, after T3 Code: `flush_shell` in
 | Title band | The title bar paints bare, its background and drag region only, under the panel. The shell overlays the brand (app icon while the sidebar shows, main menu) at the top left and the trailing controls (update pill, dock toggle, caption controls) at the top right | `render_brand`, `render_trailing` in `window_chrome/title_bar.rs` |
 | Pane headers | Every pane header is as tall as the title bar instead of 44. The pane grid starts at the top of the window, so the headers of the top row sit in the title band. The top-left header starts its tabs 13 px past the menu button when the sidebar is hidden, and the top-right header keeps its actions 8 px clear of the trailing controls when no dock is open; both widths are measured by zero-size probes. The empty part of a top-row header drags the window and zooms it on a double-click, while tabs, the new tab button and the header actions keep the press | `window_chrome/title_band.rs`, `pane_group.rs` |
 | Dock | The dock tab strip sits in the title band above the dock column, on the dock card background, followed by the trailing controls. The dock column has no header row and no card border, and the strip starts past the brand when the dock fills the panel with the sidebar hidden | `render_diff_dock_title_strip` in `app/diff_dock/mod.rs` |
-| Settings, welcome, empty workspace | A plain title band with a 1 px `divider_color` line under it | `app/render.rs` |
+| Settings, onboarding, empty state, empty workspace, remote workspace | The page background fills the title band up to the window's top edge, with no bar and no line. The content starts one title bar height lower, and the trailing controls sit on the page background. Only the tab bar placed above keeps a 1 px `divider_color` line under it | `app/render.rs`, `render_terminal_card` in `app/welcome.rs` |
 
 Toggles, status dots, avatars, segmented pills, and the usage ring keep their
 full radius in every style. The window and the main panel keep radius 10.
@@ -786,7 +787,7 @@ the window's left edge do. Once the sidebar is hidden the trigger stands 16 px
 from the window's edge (after the traffic lights on macOS), and over a pane
 header a 1 by 16 px `divider_color` rule stands 7 px past it, with the first
 tab 5 px after the rule, in both styles. The rule fades in as the sidebar
-collapses and stays away on the welcome screen and in Settings. The trigger's
+collapses and stays away on the empty state and in Settings. The trigger's
 menu holds `New
 Workspace` and `Settings`, then `Help`, a submenu with the documentation,
 What's New, Automations, Troubleshooting and System Info, then `Check for
@@ -2122,7 +2123,7 @@ it, and Escape or a press outside closes the menu. Toggles keep the menu
 open. A submenu opens on hover or click 4 px beside its parent, on the side
 that fits in the window, with its first row level with the row that opened
 it.
-Panels that are not menus, the pane palette list, the theme picker and the Welcome rows, keep the 28 px
+Panels that are not menus, the pane palette list and the theme picker, keep the 28 px
 `select_item` row. Tooltips are squircle 14 on the title
 bar color, padding 8 by 6, small text, shown after 800 ms through
 `delayed_tooltip`.
@@ -2279,25 +2280,120 @@ and the interfaces it needs.
 When the server sets part of the saved layout aside, the window says so once in the layout
 notice dialog of 3.3.
 
-### 5.9 Welcome and empty states
+### 5.9 Onboarding and empty states
 
-Paneflow opens on this screen whenever it has no workspace to show: a first
-run, or a session that restored nothing. It never fabricates a workspace from
-the directory it was launched in.
+With no workspace open, the panel shows the empty state. Paneflow never
+fabricates a workspace from the directory it was launched in.
 
-With no workspace open, the welcome card uses the terminal background and
-centers a 460 px column. It shows a 44 px app
-icon beside a 16 px Semibold headline and an 11 px muted line, `Welcome back
-to Paneflow` when the machine has recent workspaces and `Welcome to
-Paneflow` otherwise, then `Get started`, then either `Recent workspaces` or
-`Configure`, then one 11 px muted line naming the agent CLIs found on the
-machine. A section is an 11 px Semibold muted eyebrow followed by a hairline
-that fills the rest of the row, then 28 px rows on the `select_item` skin,
-each a 14 px muted glyph, the label, and the binding at 11 px muted on the
-trailing edge. Recent workspaces cap at five rows and answer `secondary-1` to
-`secondary-5`, which are free precisely because no workspace is open; the
-list lives in `~/.paneflow/recents.json`, is capped at eight, and drops
-folders that no longer exist.
+The empty state fills the panel with the terminal background and centers one
+column with a 6 px gap: a 32 px muted terminal glyph, `No open session` at
+18.7 Semibold, one 13.3 px muted line, and one secondary `New session` button
+whose tooltip is its binding. It offers a single action: folders, clones, and
+commands stay in the sidebar and the command palette. `secondary-1` to
+`secondary-5` still open the recent workspaces, from `~/.paneflow/recents.json`.
+
+The onboarding takes the place of the empty state on a first run: the server
+answered, it holds no workspace, and the machine has no recent workspace.
+`~/.paneflow/onboarding.json` keeps the outcome (`pending` with its step,
+`done`, or `not_needed`), so a walkthrough left halfway resumes on its step.
+`Open onboarding…` in the command palette opens it again over the current
+workspace, and choosing a workspace puts it away.
+
+| Step | Content |
+| --- | --- |
+| Welcome | App icon at 192, title at 34 Bold, a large primary `Continue`, a `Skip for now` link |
+| Styling | A preview of the app, then color scheme, interface style, background, the Glass switch, and the theme strip of the shown appearance. A choice applies at once |
+| Integrations | A demo of an agent at work in Paneflow, then a bar that installs the skill for every supported agent on the machine |
+| Migrate | The path from the old terminal to Paneflow through the chosen agent, the installed agents, `Copy Prompt`, and `Skip`. Left out when no other terminal has a config file |
+| Devices | One session at work on a monitor and a laptop at once, then a bar with `Set Up Now…`, which opens Settings, Devices |
+| Finish | The app icon among agent tiles on the sky, up to three bindings as keycaps, `Start Using Paneflow` |
+
+- The page carries the header of a pane: the monochrome Paneflow mark at 16,
+  `Get Started with Paneflow`, and a close button that puts the onboarding
+  away. The title stays the same on every step.
+- With the tabs above or below, the workspace button reads `Onboarding` and the
+  bar shows one selected tab, `Welcome, <user>`, with the Paneflow tile of
+  icons.paneflow.dev. Its close button also puts the onboarding away. New tab
+  is off while the page is up.
+- The column is the panel width less 40, between 260 and 560, centered both
+  ways, in a page that scrolls when it is taller than the panel.
+- Heroes are 72 px settings tiles. Titles are 26 Bold and subtitles 15 muted.
+- Content sits in a card with radius 10 on `text_color` at 0.025.
+- Buttons are pills: 32 high, 40 when large.
+- The Styling card has radius 20, padding 20, and `text_color` at 0.04. Its
+  preview is 520 by 236 with radius 14 and a 1 px black or white edge at 0.1.
+  It shrinks to 164 high before the page scrolls.
+- Integrations has no hero: its card starts with the demo. The card has radius
+  24, padding 10, and `text_color` at 0.04. The demo is 540 by 300 with radius
+  14, on the sky of the current appearance, and shrinks to 200 high before the
+  page scrolls. Its window follows the interface style.
+- The demo shows one pane until the skill is installed. The install then opens
+  Codex on the right (420 ms) and a terminal below it (after 340 ms), and the
+  first agent reports each step. It plays only after an install on this page.
+  With reduced motion, or a skill already installed, it shows the final state.
+- Migrate has no hero and uses the same card. Its scene is 540 by 250 on the same
+  sky and shrinks to 176 high before the page scrolls. On the left, a 202 by 146
+  card shows the first terminal found, its real file name, and three example
+  bindings in its syntax, with `+N` when there are more terminals. On the right,
+  the same bindings in `init.lua`. The chosen agent sits between them in a 64 px
+  circle.
+- A new agent replaces the old one in the circle in 300 ms: both change scale
+  from or to 0.25 and fade. White dots run from the terminal to Paneflow for
+  2.7 s after a choice, then for as long as the agent works. They move 20 times
+  per second, never on every frame.
+- Devices has no hero and uses the same card. Its scene is 540 by 300 on the
+  same sky and shrinks to 200 high before the page scrolls. The hardware is
+  aluminum, silver in light and gray in dark, with a thin bezel, a faint glare,
+  and a shadow on the ground. The panes on both screens are live UI in the
+  current theme and interface style.
+- The session plays when the step opens: five parts fade in over 300 ms each, at
+  the same moment on both screens, and the last one lands after 3.6 s. `Play
+  again` replays it. The window redraws only during a fade. With reduced motion,
+  the session is complete and `Play again` is gone.
+- Finish starts with the same card, above the title. Its scene is 540 by 244 on
+  the same sky and shrinks to 160 high before the page scrolls. The app icon sits
+  in three pale rings, between six tilted agent tiles. Under the scene, the
+  bindings share one row, or stack when the column is under 480.
+- When the step opens, the icon lands from 1.12 in 500 ms, the tiles fly out from
+  the center in 600 ms, 40 ms apart, and the rings spread in 1 s. With reduced
+  motion, everything is in place.
+- A keycap is 24 high with radius 7, a 1 px black or white edge at 0.1, and a 2 px
+  lip of the same color.
+- With two agents or more, a segmented control 38 high picks one. Below a 480
+  column it shows the tiles without their names. The primary button names the
+  agent (`Migrate with Codex`), and `Skip` (`S`) moves on. With no agent, an
+  arrow takes the circle, and `Continue` moves on.
+- During the migration the bar under the scene shows its state and
+  `Cancel Migration`. A check joins the circle once the config is migrated.
+- `Continue` is secondary while the skill can be installed, so `Install` is the
+  only primary button.
+- A first run starts in the light theme. A theme already set in the
+  configuration stays.
+- The preview draws a small Paneflow window in the chosen light and dark
+  themes, over the clouds of the paneflow.dev hero by day and by night
+  (`icons/onboarding/sky-*.webp`). Light shows the day, Dark the night,
+  and System both, cut by a slanted white line. A scheme change wipes that line
+  across in 450 ms. The Blended tint is lighter than in the app, so the
+  difference reads at this size.
+- A segmented control is 330 wide on a `text_color` track at 0.07, with fully
+  rounded ends and padding 3. Its segments are 34 high with a 16 px icon and a
+  13 Medium label. Below a 480 column the label sits above the control.
+- The knob of a segmented control slides to the chosen segment. Its leading
+  edge lands in 260 ms and its trailing edge in 420 ms, both on
+  `cubic-bezier(0.2, 0, 0, 1)`, and the labels change color where it covers
+  them. A new choice starts from where the knob is.
+- A step change lasts 250 ms. The old page fades out over the new one while the
+  hero, the title, the subtitle, and the footer buttons slide from their old
+  place to the new one. Reduce motion turns both off, with the preview wipe,
+  the knob slide, the agent change, the dots, and the finish pop.
+- Enter, Space, and Right continue. Shift+Space, Left, and Escape go back, and
+  Escape on Welcome skips. Right does nothing on Finish. Tab and Shift+Tab move
+  between the agents of Migrate, and S skips it.
+
+During a migration the panel splits: the onboarding keeps 55 % on the left and
+the agent runs in a session on the right. Paneflow copies `init.lua` first, and
+`Cancel Migration` closes that session and puts the file back. The step reports
+success only after a configuration reload without a problem.
 
 The Workspaces rail states the same choice in 192 px: an 11 px muted caption,
 an `Open folder` row with its binding, an `or` at 10 px between two

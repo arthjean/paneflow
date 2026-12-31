@@ -591,11 +591,7 @@ impl PaneFlowApp {
             let action_slug = slug.clone();
             let result = smol::unblock(move || {
                 if install {
-                    let binaries = integration_binaries(
-                        &action_slug,
-                        paneflow_bootstrap::extract::ensure_home_helpers_extracted,
-                    )?;
-                    paneflow_agent_integrations::install_integration(&action_slug, &binaries, false)
+                    install_for(&action_slug)
                 } else {
                     paneflow_agent_integrations::remove_integration(&action_slug)
                 }
@@ -1196,6 +1192,16 @@ pub(crate) fn input_box_sized(
     .text_size(px(if mono { kit::SIZE_SM } else { kit::SIZE_MD }))
     .text_color(ui.text_color)
     .child(input)
+}
+
+pub(crate) fn install_for(
+    slug: &str,
+) -> Result<paneflow_agent_integrations::IntegrationStatus, String> {
+    let binaries = integration_binaries(
+        slug,
+        paneflow_bootstrap::extract::ensure_home_helpers_extracted,
+    )?;
+    paneflow_agent_integrations::install_integration(slug, &binaries, false)
 }
 
 fn integration_binaries(

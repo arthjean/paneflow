@@ -176,6 +176,15 @@ opt-level = 3
 [profile.dev.package.weezl]
 opt-level = 3
 
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

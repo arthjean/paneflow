@@ -753,8 +753,8 @@ impl PaneFlowConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InterfaceStyle {
-    #[default]
     Classic,
+    #[default]
     #[serde(alias = "paneflow")]
     Rounded,
 }
@@ -780,8 +780,8 @@ impl InterfaceStyle {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TabPlacement {
-    Above,
     #[default]
+    Above,
     Left,
     Right,
     Below,
@@ -1103,33 +1103,33 @@ mod tests {
     }
 
     #[test]
-    fn interface_style_defaults_to_classic_and_tolerates_garbage() {
+    fn interface_style_defaults_to_rounded_and_tolerates_garbage() {
         let config: PaneFlowConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
-        let config: PaneFlowConfig =
-            serde_json::from_str(r#"{"interface_style": "rounded"}"#).unwrap();
         assert_eq!(config.resolved_interface_style(), InterfaceStyle::Rounded);
+        let config: PaneFlowConfig =
+            serde_json::from_str(r#"{"interface_style": "classic"}"#).unwrap();
+        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
         for retired in ["crisp", "cursor", "claude"] {
             let json = serde_json::json!({ "interface_style": retired });
             let config: PaneFlowConfig = serde_json::from_value(json).unwrap();
-            assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
+            assert_eq!(config.resolved_interface_style(), InterfaceStyle::Rounded);
         }
         let config: PaneFlowConfig =
             serde_json::from_str(r#"{"interface_style": "brutalist"}"#).unwrap();
-        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
+        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Rounded);
         let config: PaneFlowConfig = serde_json::from_str(r#"{"interface_style": 2}"#).unwrap();
-        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
+        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Rounded);
     }
 
     #[test]
-    fn tabs_sit_in_the_left_sidebar_until_a_known_placement_says_otherwise() {
+    fn tabs_sit_above_the_panes_until_a_known_placement_says_otherwise() {
         for json in [
             r#"{}"#,
             r#"{"tab_placement": "diagonal"}"#,
             r#"{"tab_placement": 2}"#,
         ] {
             let config: PaneFlowConfig = serde_json::from_str(json).unwrap();
-            assert_eq!(config.resolved_tab_placement(), TabPlacement::Left);
+            assert_eq!(config.resolved_tab_placement(), TabPlacement::Above);
         }
     }
 

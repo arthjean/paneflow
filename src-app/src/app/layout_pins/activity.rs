@@ -625,7 +625,7 @@ fn pin_a_retired_group_by_status_config_loads_and_shows_the_workspace_tree(
     }
     std::fs::write(
         &path,
-        r#"{"theme": "One Dark", "sidebar_group_by": "status"}"#,
+        r#"{"theme": "One Dark", "sidebar_group_by": "status", "tab_placement": "left"}"#,
     )
     .expect("the config is written");
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);

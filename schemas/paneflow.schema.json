@@ -435,7 +435,7 @@
       "type": ["string", "null"],
       "description": "Classic uses the edge-to-edge shell. Rounded uses the inset shell and continuous corners. The former name 'paneflow' still selects 'rounded'. Hot-reloads.",
       "enum": ["classic", "rounded", null],
-      "default": "classic"
+      "default": "rounded"
     },
     "sidebar_tab_style": {
       "type": ["string", "null"],
@@ -453,7 +453,7 @@
       "type": ["string", "null"],
       "description": "Where tabs are shown: in a bar above or below the panes, or in the sidebar on the left or right. Hot-reloads.",
       "enum": ["above", "left", "right", "below", null],
-      "default": "left"
+      "default": "above"
     },
     "sidebar_loader": {
       "type": ["string", "null"],

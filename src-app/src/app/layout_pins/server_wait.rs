@@ -146,6 +146,35 @@ fn pin_a_window_names_the_stop_it_waits_for_wherever_the_user_goes_until_it_ends
 }
 
 #[gpui::test]
+fn pin_tabs_above_the_panes_still_name_the_stop_the_window_waits_for(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_tabs_above_the_panes_still_name_the_stop_the_window_waits_for)
+    {
+        return;
+    }
+    let mut rig = Rig::mount_with_the_default_layout(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let mut server = Running::open(&home);
+    server.tell_to_stop();
+    start_waiting(&mut rig);
+    await_text(&mut rig, STOPPING_WITHOUT_A_SIDEBAR);
+    server.shut();
+    await_the_end_of_the_wait(&mut rig);
+    assert!(!on_screen(&mut rig, STOPPING_WITHOUT_A_SIDEBAR));
+}
+
+#[gpui::test]
+fn pin_tabs_above_the_panes_still_offer_to_retry_a_failed_start(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_tabs_above_the_panes_still_offer_to_retry_a_failed_start) {
+        return;
+    }
+    let mut rig = Rig::mount_with_the_default_layout(cx);
+    assert!(!on_screen(&mut rig, "worker-failure"));
+    worker_bootstrap::fail_for_test("the endpoint is already in use");
+    rig.act(|_, _, cx| cx.notify());
+    assert!(on_screen(&mut rig, "worker-failure"));
+}
+
+#[gpui::test]
 fn pin_a_window_waiting_with_a_pane_still_draws_and_quits(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_a_window_waiting_with_a_pane_still_draws_and_quits) {
         return;

@@ -365,6 +365,15 @@ pub(crate) fn stretched_badge(
     icon_badge(badge_tile(agent, light), light, badge, stretch)
 }
 
+pub(crate) fn paneflow_badge(light: bool, badge: gpui::Size<Pixels>) -> AnyElement {
+    let tile = if light {
+        "icons/tiles/paneflow.svg"
+    } else {
+        "icons/tiles/paneflow-dark.svg"
+    };
+    icon_badge(tile, light, badge, gpui::size(1., 1.))
+}
+
 pub(crate) fn pane_tab_fills_active() -> bool {
     crate::ui_primitives::interface_style::classic()
 }

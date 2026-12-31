@@ -552,7 +552,7 @@ mod tests {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                if rel == "terminal/types.rs" {
+                if ["terminal/types.rs", "app/onboarding/migration.rs"].contains(&rel.as_str()) {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();

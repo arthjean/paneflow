@@ -162,6 +162,8 @@ pub(crate) fn sidebar_title_action_slots(
     (room / SIDEBAR_HEADER_BUTTON_WIDTH).floor().max(0.) as usize
 }
 
+const WORKER_FAILURE_WIDTH: f32 = 300.;
+
 fn worker_notice_shell(fill: gpui::Hsla) -> gpui::Div {
     div()
         .flex_none()
@@ -868,9 +870,42 @@ impl PaneFlowApp {
         Some(match crate::worker_bootstrap::notice()? {
             crate::worker_bootstrap::Notice::Waiting(step) => self.render_server_wait(step, ui),
             crate::worker_bootstrap::Notice::Failed(message) => {
-                self.render_worker_failure(message, ui, cx)
+                let compact = sidebar_is_compact(self.sidebar_width());
+                self.render_worker_failure(message, compact, ui, cx)
             }
         })
+    }
+
+    pub(crate) fn render_worker_failure_over_the_panes(
+        &self,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let crate::worker_bootstrap::Notice::Failed(message) = crate::worker_bootstrap::notice()?
+        else {
+            return None;
+        };
+        let fill = gpui::Hsla {
+            a: 1.,
+            ..ui.title_bar_color
+        };
+        Some(
+            div()
+                .absolute()
+                .right(px(18.))
+                .bottom(px(18.))
+                .w(px(WORKER_FAILURE_WIDTH))
+                .occlude()
+                .debug_selector(|| "worker-failure".into())
+                .child(
+                    crate::settings::components::menu_surface_filled(div(), fill, ui)
+                        .w_full()
+                        .pt(px(SIDEBAR_ROW_MARGIN_X))
+                        .pb(px(SIDEBAR_ROW_MARGIN_X - 4.))
+                        .child(self.render_worker_failure(message, false, ui, cx)),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_server_wait(&self, step: &'static str, ui: crate::theme::ColorPalette) -> AnyElement {
@@ -901,11 +936,12 @@ impl PaneFlowApp {
     fn render_worker_failure(
         &self,
         message: String,
+        compact: bool,
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = SharedString::from(message.clone());
-        if sidebar_is_compact(self.sidebar_width()) {
+        if compact {
             let retry = sidebar_compact_tile(
                 "worker-retry",
                 sidebar_row_radius(),

@@ -8,6 +8,7 @@ mod ids;
 mod key_modes;
 mod keyboard_copy;
 mod lua;
+mod onboarding;
 mod ownership;
 #[cfg(windows)]
 mod pane_restarts;
@@ -99,8 +100,21 @@ pub(super) fn draw_the_window_controls_in_the_app() -> bool {
     !cfg!(target_os = "macos")
 }
 
+fn put_the_tabs_in_a_classic_sidebar() {
+    let path = paneflow_config::loader::config_path().expect("a config path");
+    if path.exists() {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).expect("the config directory");
+    }
+    let layout = serde_json::json!({ "interface_style": "classic", "tab_placement": "left" });
+    std::fs::write(path, layout.to_string()).expect("the config is written");
+}
+
 pub(super) fn forget_the_previous_pin() {
     assert_isolated_home();
+    put_the_tabs_in_a_classic_sidebar();
     #[cfg(target_os = "linux")]
     crate::window_chrome::csd::override_decorations_for_test(None);
     crate::layout_ids::restart_below_the_placeholders();
@@ -174,6 +188,13 @@ impl<'a> Rig<'a> {
 
     pub(super) fn mount_rendered(cx: &'a mut TestAppContext) -> Self {
         forget_the_previous_pin();
+        Self::mount_window(cx, FakeHost::default(), Startup::Conformance, true)
+    }
+
+    pub(super) fn mount_with_the_default_layout(cx: &'a mut TestAppContext) -> Self {
+        forget_the_previous_pin();
+        let path = paneflow_config::loader::config_path().expect("a config path");
+        std::fs::remove_file(path).expect("the config is removed");
         Self::mount_window(cx, FakeHost::default(), Startup::Conformance, true)
     }
 

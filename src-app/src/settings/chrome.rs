@@ -389,13 +389,7 @@ fn settings_nav_tab(
     .aria_selected(tab.selected)
     .aria_position_in_set(tab.position)
     .aria_size_of_set(tab.count)
-    .child(settings_nav_tile(
-        if tab.item.section == SettingsSection::Interface && ui.is_light() {
-            "icons/settings/nav/interface-light.svg"
-        } else {
-            tab.item.icon
-        },
-    ))
+    .child(settings_nav_tile(tab.item.icon))
     .child(
         div()
             .flex_1()
@@ -1043,7 +1037,6 @@ mod tests {
             "show activity",
             &[]
         ));
-        assert!(crate::assets::Assets::get("icons/settings/nav/interface-light.svg").is_some());
     }
 
     #[test]

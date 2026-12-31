@@ -303,10 +303,9 @@ impl PaneFlowApp {
         .detach();
 
         crate::workspace::worktree::set_worktrees_root(cached_config.worktrees.dir_path());
-        let theme_mode = crate::ThemeMode::from_config(
-            cached_config.theme_mode.as_deref(),
-            cached_config.theme.as_deref(),
-        );
+        let recent_workspaces = crate::app::recents::load();
+        let onboarding = crate::app::onboarding::OnboardingView::load();
+        let theme_mode = onboarding.theme_mode(&cached_config, !recent_workspaces.is_empty());
 
         crate::startup_trace::mark("app_fields_prepared");
         if startup.runs_desktop_services() {
@@ -510,8 +509,9 @@ impl PaneFlowApp {
             fleet_search_pending_focus: false,
             branch_prompt: None,
             branch_prompt_focus: cx.focus_handle(),
-            recent_workspaces: crate::app::recents::load(),
+            recent_workspaces,
             star_prompt: crate::app::star_prompt::load(),
+            onboarding,
             welcome_focus: cx.focus_handle(),
             clone_repo: None,
             clone_job: None,

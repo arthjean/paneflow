@@ -833,6 +833,7 @@ impl PaneFlowApp {
         }
         if self.layout.sync.holds_every_view() {
             self.layout.sync.settling_after_a_cut = false;
+            self.decide_onboarding(cx);
         }
     }
 

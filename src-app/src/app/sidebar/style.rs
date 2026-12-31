@@ -89,7 +89,7 @@ pub(super) fn sidebar_row_fills(active: bool) -> (Option<gpui::Hsla>, Option<gpu
     }
 }
 
-fn relative_luminance(color: gpui::Hsla) -> f32 {
+pub(crate) fn relative_luminance(color: gpui::Hsla) -> f32 {
     let rgb = color.to_rgb();
     0.2126 * rgb.r.clamp(0., 1.).powf(2.2)
         + 0.7152 * rgb.g.clamp(0., 1.).powf(2.2)

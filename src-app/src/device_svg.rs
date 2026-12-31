@@ -113,6 +113,10 @@ pub(crate) fn rasterize_source(source: &str, width: u32, height: u32) -> Option<
         image_href_resolver: resvg::usvg::ImageHrefResolver {
             resolve_string: Box::new(|path, _| {
                 let data = crate::assets::Assets::get(path)?.data.into_owned();
+                if path.ends_with(".svg") {
+                    let tree = resvg::usvg::Tree::from_data(&data, &Default::default());
+                    return tree.ok().map(resvg::usvg::ImageKind::SVG);
+                }
                 Some(resvg::usvg::ImageKind::WEBP(Arc::new(data)))
             }),
             ..Default::default()

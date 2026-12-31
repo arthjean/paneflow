@@ -530,11 +530,11 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
 }
 
 #[gpui::test]
-fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place(
+fn pin_the_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place(
     cx: &mut TestAppContext,
 ) {
     if super::ran_in_its_own_home(
-        pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place,
+        pin_the_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place,
     ) {
         return;
     }
@@ -569,7 +569,7 @@ fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_
         let card_top = if style == paneflow_config::schema::InterfaceStyle::Rounded {
             px(crate::app::constants::PANEL_INSET)
         } else {
-            content_top
+            px(0.)
         };
         assert_eq!(
             panel.top(),

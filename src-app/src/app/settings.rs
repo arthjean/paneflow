@@ -698,10 +698,9 @@ impl PaneFlowApp {
                 super::settings::normalized_shell_setting(
                     self.cached_config.default_shell.as_deref(),
                 ) != super::settings::normalized_shell_setting(config.default_shell.as_deref());
-            let theme_mode = crate::ThemeMode::from_config(
-                config.theme_mode.as_deref(),
-                config.theme.as_deref(),
-            );
+            let knows_a_workspace =
+                !self.workspaces.is_empty() || !self.recent_workspaces.is_empty();
+            let theme_mode = self.onboarding.theme_mode(&config, knows_a_workspace);
             crate::theme::set_active_theme(config.theme.as_deref());
             self.reconcile_telemetry_consent(&config, cx);
             crate::workspace::worktree::set_worktrees_root(config.worktrees.dir_path());

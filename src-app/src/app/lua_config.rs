@@ -46,12 +46,22 @@ pub(crate) struct LuaConfigView {
     pub(crate) actions: Vec<ActionSummary>,
     pub(crate) shortcuts: crate::keybindings::ShortcutTable,
     status: Option<ConfigStatus>,
+    reloads: u64,
     pub(crate) reachable: bool,
     outage_noticed: bool,
     last_notice: Option<String>,
 }
 
 impl LuaConfigView {
+    pub(super) fn reloads(&self) -> u64 {
+        self.reloads
+    }
+
+    pub(super) fn last_reload(&self) -> Option<(u64, bool)> {
+        let status = self.status.as_ref()?;
+        Some((self.reloads, status.ok && status.problems.is_empty()))
+    }
+
     pub(crate) fn categories(&self) -> Vec<String> {
         let mut categories: Vec<String> = Vec::new();
         for action in &self.actions {
@@ -453,6 +463,7 @@ impl PaneFlowApp {
                 self.relabel_shortcuts(cx);
                 self.notify_config_status(&status, reloaded, cx);
                 self.lua_config.status = Some(status);
+                self.lua_config.reloads += u64::from(reloaded);
                 cx.notify();
             }
         }

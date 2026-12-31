@@ -1718,6 +1718,14 @@ pub(crate) const COMMANDS: &[Command] = &[
         }),
     },
     Command {
+        label: "Open onboarding…",
+        icon: Some("icons/palette/sparkles.svg"),
+        keywords: "setup get started tour walkthrough welcome",
+        needs: Needs::Always,
+        section: Section::Paneflow,
+        kind: Kind::Run(|app, window, cx| app.open_onboarding(window, cx)),
+    },
+    Command {
         label: "System info…",
         icon: Some("icons/palette/computer.svg"),
         keywords: "help diagnostics version gpu",
