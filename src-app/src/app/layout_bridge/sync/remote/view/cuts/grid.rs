@@ -256,8 +256,7 @@ fn the_dock_of_a_local_workspace_leaves_with_it_and_comes_back(cx: &mut TestAppC
         lab.app.read_with(lab.cx, |app, _| app.diff_dock_visible())
     };
     lab.show_the_local_workspace();
-    lab.app
-        .update(lab.cx, |app, cx| app.toggle_diff_dock(cx));
+    lab.app.update(lab.cx, |app, cx| app.toggle_diff_dock(cx));
     assert!(dock(&mut lab));
 
     let workspace = lab.workspace;
