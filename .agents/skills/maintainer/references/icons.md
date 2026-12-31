@@ -42,11 +42,12 @@ Both wrap the render as a base64 `<image>` that resvg decodes.
 
 ## App icon variants
 
-Settings > Themes > App icon offers four icons. **Default** is the
-installed icon of the platform. **Dawn**, **Dusk** and **Gleam** set the mark on
-a tile, and never reach the ICO, the ICNS, or Linux hicolor:
+Settings > General > App icon offers four icons. **Nebula**,
+stored as `default` and called Default below, is the installed icon of the
+platform. **Aurora**, **Eclipse** and **Nova** set the mark on a tile, and never reach the ICO, the ICNS, or Linux hicolor:
 `src-app/src/app_icon.rs` applies them to the running app from the PNGs under
-`src-app/assets/icons/app/`. A retired name in `app_icon` resolves to Default.
+`src-app/assets/icons/app/`. A retired name in `app_icon` resolves to Default,
+except `dawn`, `dusk` and `gleam`, the former names of these three tiles.
 
 On Windows the app also encodes those PNGs into
 `icons/paneflow-<name>-<hash>.ico` in the Paneflow home and points the user's

@@ -78,7 +78,7 @@ mod tests {
             sidebar_loader: Some(SidebarLoader::Helix),
             sidebar_loader_tint: Some(true),
             glass_panes: Some(false),
-            app_icon: Some(AppIcon::Dusk),
+            app_icon: Some(AppIcon::Eclipse),
             pane_buttons: PaneButtonsConfig {
                 split_right: Some(true),
                 split_down: Some(true),

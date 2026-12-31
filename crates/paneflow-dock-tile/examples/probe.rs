@@ -30,7 +30,7 @@ mod probe {
     };
     use paneflow_dock_tile::{CLASS_NAME, contract, image_path, publish_to};
 
-    const SAMPLE_ICON: &str = "dusk";
+    const SAMPLE_ICON: &str = "eclipse";
     const NOTIFICATION_DEADLINE: Duration = Duration::from_secs(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.05;
 

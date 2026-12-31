@@ -950,29 +950,32 @@ impl SidebarLoader {
 pub enum AppIcon {
     #[default]
     Default,
-    Dawn,
-    Dusk,
-    Gleam,
+    #[serde(alias = "dawn")]
+    Aurora,
+    #[serde(alias = "dusk")]
+    Eclipse,
+    #[serde(alias = "gleam")]
+    Nova,
 }
 
 impl AppIcon {
-    pub const ALL: &'static [Self] = &[Self::Default, Self::Dawn, Self::Dusk, Self::Gleam];
+    pub const ALL: &'static [Self] = &[Self::Default, Self::Aurora, Self::Eclipse, Self::Nova];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Default",
-            Self::Dawn => "Dawn",
-            Self::Dusk => "Dusk",
-            Self::Gleam => "Gleam",
+            Self::Default => "Nebula",
+            Self::Aurora => "Aurora",
+            Self::Eclipse => "Eclipse",
+            Self::Nova => "Nova",
         }
     }
 
     pub fn wire_str(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::Dawn => "dawn",
-            Self::Dusk => "dusk",
-            Self::Gleam => "gleam",
+            Self::Aurora => "aurora",
+            Self::Eclipse => "eclipse",
+            Self::Nova => "nova",
         }
     }
 }
@@ -1283,8 +1286,8 @@ mod tests {
     fn app_icon_falls_back_to_default_for_retired_and_unknown_names() {
         let config: PaneFlowConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.resolved_app_icon(), AppIcon::Default);
-        let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": "dusk"}"#).unwrap();
-        assert_eq!(config.resolved_app_icon(), AppIcon::Dusk);
+        let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": "eclipse"}"#).unwrap();
+        assert_eq!(config.resolved_app_icon(), AppIcon::Eclipse);
         for retired in ["duo", "glass", "black-solid", "nostalgia", "plaid"] {
             let json = serde_json::json!({ "app_icon": retired, "font_size": 15.0 });
             let config: PaneFlowConfig = serde_json::from_value(json).unwrap();
@@ -1293,6 +1296,19 @@ mod tests {
         }
         let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": 2}"#).unwrap();
         assert_eq!(config.resolved_app_icon(), AppIcon::Default);
+    }
+
+    #[test]
+    fn an_app_icon_chosen_under_its_former_name_is_kept() {
+        for (former, icon) in [
+            ("dawn", AppIcon::Aurora),
+            ("dusk", AppIcon::Eclipse),
+            ("gleam", AppIcon::Nova),
+        ] {
+            let json = serde_json::json!({ "app_icon": former });
+            let config: PaneFlowConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(config.resolved_app_icon(), icon, "{former}");
+        }
     }
 
     #[test]

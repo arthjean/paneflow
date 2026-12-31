@@ -1764,7 +1764,7 @@ page, and reduced motion jumps. 15 px under the names a 6 px thumb in
 drags. A card pads 16, 12 at the bottom. Picking a tile sets the theme of that
 appearance (`light_theme` or `dark_theme`) without changing the mode, so the
 window repaints only when the tile's appearance is the one it shows.
-In General, the App icon row shows its four icons (Default, Dawn, Dusk, Gleam) at once, under
+In General, the App icon row shows its four icons (Nebula, Aurora, Eclipse, Nova) at once, under
 its title: a 40 px icon centered in an 88 by 64 card, 16 px
 apart, wrapping when the page is narrow. The cards share the plate, the
 selection ring and the centered name of the theme tiles, and picking one applies

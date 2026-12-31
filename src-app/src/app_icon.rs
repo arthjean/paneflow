@@ -30,9 +30,9 @@ static SHORTCUTS_SYNCED: AtomicBool = AtomicBool::new(false);
 fn code(icon: AppIcon) -> u8 {
     match icon {
         AppIcon::Default => 0,
-        AppIcon::Dawn => 1,
-        AppIcon::Dusk => 2,
-        AppIcon::Gleam => 3,
+        AppIcon::Aurora => 1,
+        AppIcon::Eclipse => 2,
+        AppIcon::Nova => 3,
     }
 }
 
@@ -49,9 +49,9 @@ fn applied() -> AppIcon {
 fn asset_slug(icon: AppIcon) -> Option<&'static str> {
     match icon {
         AppIcon::Default => None,
-        AppIcon::Dawn => Some("dawn"),
-        AppIcon::Dusk => Some("dusk"),
-        AppIcon::Gleam => Some("gleam"),
+        AppIcon::Aurora => Some("aurora"),
+        AppIcon::Eclipse => Some("eclipse"),
+        AppIcon::Nova => Some("nova"),
     }
 }
 
@@ -356,9 +356,9 @@ mod windows {
         };
         let exe = std::env::current_exe().unwrap();
         for (icon, index) in [
-            (AppIcon::Dawn, -102),
-            (AppIcon::Dusk, -103),
-            (AppIcon::Gleam, -101),
+            (AppIcon::Aurora, -102),
+            (AppIcon::Eclipse, -103),
+            (AppIcon::Nova, -101),
             (AppIcon::Default, 0),
         ] {
             apply_native(hwnd.0, icon);

@@ -1125,11 +1125,9 @@ mod tests {
                 .flex()
                 .flex_row()
                 .gap(px(APP_ICON_CARD_GAP))
-                .children(
-                    AppIcon::ALL.iter().map(|&icon| {
-                        app_icon_card(icon, icon == AppIcon::Dusk, 1., ui, Ink::of(ui))
-                    }),
-                )
+                .children(AppIcon::ALL.iter().map(|&icon| {
+                    app_icon_card(icon, icon == AppIcon::Eclipse, 1., ui, Ink::of(ui))
+                }))
         }
     }
 
@@ -1140,10 +1138,10 @@ mod tests {
         cx.run_until_parked();
         let painted = crate::ui_primitives::squircle::squircle_builds_since(builds);
         for (selector, chosen) in [
-            ("app-icon-card-Default", false),
-            ("app-icon-card-Dawn", false),
-            ("app-icon-card-Dusk", true),
-            ("app-icon-card-Gleam", false),
+            ("app-icon-card-Nebula", false),
+            ("app-icon-card-Aurora", false),
+            ("app-icon-card-Eclipse", true),
+            ("app-icon-card-Nova", false),
         ] {
             let card = cx.debug_bounds(selector).expect("the card is painted");
             assert_eq!(card.size, gpui::size(px(88.), px(64.)));

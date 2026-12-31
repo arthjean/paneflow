@@ -9,7 +9,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 MASTERS = ROOT / "assets/icons/master"
 APP_ICONS = ROOT / "src-app/assets/icons"
-VARIANTS = ("dawn", "dusk", "gleam")
+VARIANTS = ("aurora", "eclipse", "nova")
 BITMAP_SIZES = (16, 24, 32, 40, 48, 64, 96, 128)
 PREVIEW_SIZES = (40, 64, 96, 128)
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -20,8 +20,8 @@ TILE_BOX = (100, 100, 924, 924)
 SHADOW_ALPHA = 80
 RUNTIME_SIZE = 128
 RUNTIME_BODY = 106
-ABOUT_SIZE = 256
-ABOUT_BODY = 204
+ABOUT_SIZE = 512
+ABOUT_BODY = 408
 TITLE_BAR_SIZE = 96
 
 
