@@ -381,6 +381,31 @@ fn pin_the_tab_bar_paints_the_same_in_both_styles(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pin_a_pane_tab_keeps_the_same_space_above_below_and_beside_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_pane_tab_keeps_the_same_space_above_below_and_beside_it) {
+        return;
+    }
+    let mut shell = Shell::mount(cx, 1);
+    for (style, inset) in [(InterfaceStyle::Rounded, 3.), (InterfaceStyle::Classic, 6.)] {
+        for placement in [
+            TabPlacement::Above,
+            TabPlacement::Below,
+            TabPlacement::Right,
+        ] {
+            shell.place(placement, style);
+            let header = shell.bounds("pane-tab-bar");
+            let tab = shell.bounds("pane-tab-0");
+            let case = format!("{placement:?} in {style:?}");
+            assert_eq!(tab.top() - header.top(), px(inset), "above: {case}");
+            assert_eq!(header.bottom() - tab.bottom(), px(inset), "below: {case}");
+            if placement == TabPlacement::Above {
+                assert_eq!(tab.left() - header.left(), px(inset), "beside: {case}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn pin_the_new_tab_button_of_the_bar_lights_up_like_the_other_buttons(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
         pin_the_new_tab_button_of_the_bar_lights_up_like_the_other_buttons,
