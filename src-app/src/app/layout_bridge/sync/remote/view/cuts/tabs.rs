@@ -238,3 +238,38 @@ fn a_tab_of_a_server_that_is_cut_off_is_kept_and_says_why(cx: &mut TestAppContex
     lab.session("both tabs kept", |ws| ws.tabs.len() == 2);
     lab.leave();
 }
+
+#[gpui::test]
+fn the_other_sessions_of_a_computer_close_once_their_question_is_answered(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(the_other_sessions_of_a_computer_close_once_their_question_is_answered) {
+        return;
+    }
+    const QUESTION: &str = "close-other-workspaces";
+    let mut lab = Lab::open(cx);
+    lab.still_motion();
+    let heading = lab.heading();
+    lab.choose(&heading, "remote-menu-close-others");
+    assert!(lab.painted(QUESTION).is_none(), "nothing else to close");
+    lab.cx.simulate_keystrokes("escape");
+
+    let kept = lab.workspace;
+    lab.a_second_session();
+    lab.choose(&heading, "remote-menu-close-others");
+    assert!(lab.painted(QUESTION).is_some());
+    lab.cx.simulate_keystrokes("escape");
+    lab.pump("the question dismissed", |_, _| true);
+    assert!(lab.painted(QUESTION).is_none());
+    assert_eq!(lab.sessions().len(), 2);
+
+    lab.choose(&heading, "remote-menu-close-others");
+    lab.painted(QUESTION).unwrap();
+    lab.cx.simulate_keystrokes("enter");
+    lab.pump("the other session closed", |app, _| {
+        let host = &app.remote_hosts.hosts[0];
+        host.sync.is_settled() && host.rows().len() == 1
+    });
+    assert_eq!(lab.sessions(), [kept]);
+    let locals = lab.app.read_with(lab.cx, |app, _| app.workspaces.len());
+    assert_eq!(locals, 1, "the workspaces of this computer stay");
+    lab.leave();
+}

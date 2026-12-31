@@ -1,6 +1,7 @@
 use gpui::{Pixels, Point, Stateful};
 use paneflow_layout::{Slot, TabId, Workspace as RemoteLayout};
 
+use super::context_menu::CLOSE_OTHER_WORKSPACES;
 use super::detached::REMOTE_NOT_CONNECTED;
 use super::drag_row::DragSpot;
 use super::drop::GroupKey;
@@ -60,6 +61,7 @@ enum RemoteRowAction {
     MarkUnread,
     MarkRead,
     CloseSession,
+    CloseOtherSessions,
 }
 
 fn named_pane(tab: &paneflow_layout::Tab) -> Option<Slot<'_>> {
@@ -1027,6 +1029,14 @@ impl PaneFlowApp {
                     MenuItem::new("Close Workspace", RemoteRowAction::CloseSession)
                         .id("remote-menu-close")
                         .icon(icon::CLOSE),
+                )
+                .item(
+                    if rows.len() > 1 {
+                        MenuItem::new(CLOSE_OTHER_WORKSPACES, RemoteRowAction::CloseOtherSessions)
+                    } else {
+                        MenuItem::disabled(CLOSE_OTHER_WORKSPACES)
+                    }
+                    .id("remote-menu-close-others"),
                 ),
         )
     }
@@ -1074,6 +1084,9 @@ impl PaneFlowApp {
                 self.mark_records(&records, unread, cx);
             }
             RemoteRowAction::CloseSession => self.close_remote_workspace(row.at.clone(), cx),
+            RemoteRowAction::CloseOtherSessions => {
+                self.ask_to_close_the_remote_others(row.at.clone(), cx);
+            }
         }
     }
 }

@@ -356,6 +356,8 @@ impl SidebarSelectionMotion {
 enum Closing {
     Picks(Vec<SidebarPick>),
     Remote(RemoteWorkspace),
+    AllBut(u64),
+    AllRemoteBut(RemoteWorkspace),
 }
 
 struct SelectionCloseDialog {
@@ -365,6 +367,7 @@ struct SelectionCloseDialog {
 }
 
 const CLOSE_WORKSPACE: &str = "Close workspace";
+const CLOSE_OTHER_WORKSPACES: &str = "Close other workspaces";
 
 struct CloseQuestion {
     title: String,
@@ -841,6 +844,33 @@ impl PaneFlowApp {
         }
     }
 
+    pub(super) fn workspaces_beside(&self, kept: u64) -> Vec<SidebarPick> {
+        let Some(kept) = self.workspaces.iter().find(|ws| ws.id == kept) else {
+            return Vec::new();
+        };
+        self.workspaces
+            .iter()
+            .filter(|ws| ws.id != kept.id && ws.space == kept.space)
+            .map(|ws| SidebarPick::Workspace(ws.id))
+            .collect()
+    }
+
+    pub(super) fn ask_to_close_the_others(&mut self, kept: u64, cx: &mut Context<Self>) {
+        if !self.workspaces_beside(kept).is_empty() {
+            self.open_selection_close_dialog(Closing::AllBut(kept), cx);
+        }
+    }
+
+    pub(super) fn ask_to_close_the_remote_others(
+        &mut self,
+        kept: RemoteWorkspace,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.remote_hosts.workspaces_beside(&kept).is_empty() {
+            self.open_selection_close_dialog(Closing::AllRemoteBut(kept), cx);
+        }
+    }
+
     fn open_selection_close_dialog(&mut self, closing: Closing, cx: &mut Context<Self>) {
         if self.sidebar_selection.dialog.is_some() {
             return;
@@ -1013,12 +1043,11 @@ impl PaneFlowApp {
         self.return_focus(&dialog.return_focus, window, cx);
         let picks = match dialog.closing {
             Closing::Picks(picks) => picks,
-            Closing::Remote(remote) => {
-                if !self.remote_hosts.close_workspace(&remote) {
-                    self.show_toast(REMOTE_NOT_CONNECTED, cx);
-                }
-                cx.notify();
-                return;
+            Closing::AllBut(kept) => self.workspaces_beside(kept),
+            Closing::Remote(remote) => return self.close_remote_workspaces(&[remote], cx),
+            Closing::AllRemoteBut(kept) => {
+                let others = self.remote_hosts.workspaces_beside(&kept);
+                return self.close_remote_workspaces(&others, cx);
             }
         };
         let picks: Vec<SidebarPick> = picks
@@ -1027,6 +1056,16 @@ impl PaneFlowApp {
             .collect();
         if !picks.is_empty() {
             self.close_sidebar_picks(picks, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_remote_workspaces(&mut self, closed: &[RemoteWorkspace], cx: &mut Context<Self>) {
+        if !closed
+            .iter()
+            .all(|remote| self.remote_hosts.close_workspace(remote))
+        {
+            self.show_toast(REMOTE_NOT_CONNECTED, cx);
         }
         cx.notify();
     }
@@ -1067,7 +1106,42 @@ impl PaneFlowApp {
         match dialog.closing.clone() {
             Closing::Picks(picks) => self.render_picks_close_dialog(&picks, cx),
             Closing::Remote(remote) => self.render_remote_close_dialog(&remote, window, cx),
+            Closing::AllBut(kept) => {
+                let others = self.workspaces_beside(kept).len();
+                self.render_close_others_dialog(others, "this computer", window, cx)
+            }
+            Closing::AllRemoteBut(kept) => {
+                let others = self.remote_hosts.workspaces_beside(&kept).len();
+                let (host, _) = self.remote_hosts.names(&kept).unwrap_or_default();
+                self.render_close_others_dialog(others, &host, window, cx)
+            }
         }
+    }
+
+    fn render_close_others_dialog(
+        &mut self,
+        others: usize,
+        computer: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if others == 0 {
+            self.dismiss_selection_close_dialog(window, cx);
+            return div().into_any_element();
+        }
+        let ui = crate::theme::active_palette();
+        let closed = if others == 1 {
+            "1 other workspace".to_owned()
+        } else {
+            format!("{others} other workspaces")
+        };
+        let header = modal_header(
+            ui,
+            format!("{CLOSE_OTHER_WORKSPACES}?"),
+            format!("This closes {closed} on {computer} and stops all running programs."),
+        )
+        .debug_selector(|| "close-other-workspaces".into());
+        self.close_dialog_around(header, CLOSE_OTHER_WORKSPACES, ui, cx)
     }
 
     fn render_remote_close_dialog(
@@ -1183,6 +1257,17 @@ impl PaneFlowApp {
                  with its tabs. Files, branches and worktrees on disk are kept."
             },
         );
+        let body = div().child(header).child(list).child(explanation);
+        self.close_dialog_around(body, asked.confirm, ui, cx)
+    }
+
+    fn close_dialog_around(
+        &self,
+        body: gpui::Div,
+        confirm: &'static str,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let footer = modal_footer()
             .child(secondary_button(
                 "selection-close-cancel",
@@ -1194,12 +1279,12 @@ impl PaneFlowApp {
                 }),
             ))
             .child(
-                destructive_button("selection-close-confirm", asked.confirm).on_activate(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                destructive_button("selection-close-confirm", confirm).on_activate(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
                         this.confirm_selection_close(window, cx);
                         cx.stop_propagation();
-                    }),
-                ),
+                    },
+                )),
             );
 
         let card = modal_card(
@@ -1207,11 +1292,7 @@ impl PaneFlowApp {
             SELECTION_DIALOG_WIDTH,
             SELECTION_DIALOG_RADIUS,
             ui,
-            div()
-                .child(header)
-                .child(list)
-                .child(explanation)
-                .child(footer),
+            div().child(body).child(footer),
         )
         .track_focus(&self.sidebar_selection.dialog_focus)
         .on_key_down(cx.listener(Self::handle_selection_close_key_down));

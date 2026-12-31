@@ -183,6 +183,20 @@ impl RemoteHosts {
         Some((item.host.label.clone(), row.title.clone()))
     }
 
+    pub(crate) fn workspaces_beside(&self, kept: &RemoteWorkspace) -> Vec<RemoteWorkspace> {
+        let Some(item) = self.host_of(kept) else {
+            return Vec::new();
+        };
+        item.rows()
+            .iter()
+            .filter(|row| row.workspace_id != kept.workspace)
+            .map(|row| RemoteWorkspace {
+                host: kept.host.clone(),
+                workspace: row.workspace_id,
+            })
+            .collect()
+    }
+
     pub(in crate::app::layout_bridge) fn take_close_asked(&mut self) -> Option<RemoteWorkspace> {
         self.close_asked.take()
     }

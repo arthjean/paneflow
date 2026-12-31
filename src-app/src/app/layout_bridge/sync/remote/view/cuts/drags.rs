@@ -24,7 +24,7 @@ impl Lab<'_> {
         self.painted(selector).expect(selector)
     }
 
-    fn a_second_session(&mut self) -> u64 {
+    pub(super) fn a_second_session(&mut self) -> u64 {
         call(
             &self.server.as_ref().unwrap().endpoint,
             "workspace.create",
@@ -48,7 +48,7 @@ impl Lab<'_> {
         })
     }
 
-    fn sessions(&mut self) -> Vec<u64> {
+    pub(super) fn sessions(&mut self) -> Vec<u64> {
         self.app.read_with(self.cx, |app, _| {
             let rows = app.remote_hosts.hosts[0].rows();
             rows.iter().map(|row| row.workspace_id).collect()

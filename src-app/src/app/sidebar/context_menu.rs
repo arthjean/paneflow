@@ -64,6 +64,7 @@ pub(crate) const EDITOR_MENU_ENTRIES: &[EditorMenuEntry] = &[
     },
 ];
 
+pub(super) const CLOSE_OTHER_WORKSPACES: &str = "Close Other Workspaces";
 const SPACE_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 #[derive(Clone)]
@@ -88,6 +89,7 @@ pub(crate) enum WorkspaceMenuAction {
     ToggleMute,
     Detached(super::detached::DetachedAction),
     Close,
+    CloseOthers,
 }
 
 #[derive(Clone)]
@@ -365,6 +367,14 @@ impl PaneFlowApp {
                     .mnemonic('d')
             }))
             .item(MenuItem::new("Close Workspace", WorkspaceMenuAction::Close).icon(icon::CLOSE))
+            .item(
+                if self.workspaces_beside(workspace.id).is_empty() {
+                    MenuItem::disabled(CLOSE_OTHER_WORKSPACES)
+                } else {
+                    MenuItem::new(CLOSE_OTHER_WORKSPACES, WorkspaceMenuAction::CloseOthers)
+                }
+                .id("workspace-menu-close-others"),
+            )
     }
 
     fn space_menu(&self, idx: usize) -> ActionMenu<WorkspaceMenuAction> {
@@ -560,6 +570,11 @@ impl PaneFlowApp {
                 self.run_detached_action(action.clone(), window, cx)
             }
             WorkspaceMenuAction::Close => self.close_workspace_at(idx, window, cx),
+            WorkspaceMenuAction::CloseOthers => {
+                if let Some(kept) = self.workspaces.get(idx).map(|ws| ws.id) {
+                    self.ask_to_close_the_others(kept, cx);
+                }
+            }
         }
     }
 

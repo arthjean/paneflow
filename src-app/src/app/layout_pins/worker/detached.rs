@@ -360,3 +360,48 @@ fn pin_quitting_leaves_the_server_and_a_detached_terminal_running(cx: &mut TestA
     assert!(kept.live, "the program was stopped");
     finish(&mut rig, server);
 }
+
+#[gpui::test]
+fn pin_the_other_workspaces_close_once_their_question_is_answered(cx: &mut TestAppContext) {
+    if super::super::ran_in_its_own_home(
+        pin_the_other_workspaces_close_once_their_question_is_answered,
+    ) {
+        return;
+    }
+    let (home, mut rig, server, _) = mount_with_two_panes(cx);
+    for name in ["beta", "gamma"] {
+        call(&home, "workspace.create", json!({"name": name}));
+    }
+    pump(&mut rig, "three workspaces", |app| {
+        app.workspaces.len() == 3
+    });
+    let question = || "close-other-workspaces".to_string();
+    let ask = |rig: &mut Rig<'_>| {
+        rig.act(|app, window, cx| {
+            let beta = app.workspaces.iter().position(|ws| ws.title == "beta");
+            let action = crate::app::sidebar::context_menu::WorkspaceMenuAction::CloseOthers;
+            app.run_workspace_menu_action(beta.expect("beta"), &action, window, cx);
+        });
+    };
+    ask(&mut rig);
+    assert!(painted(&mut rig, question()).is_some());
+    rig.cx.simulate_keystrokes("escape");
+    pump(&mut rig, "the question dismissed", settled);
+    assert_eq!(server_view(&home).state.workspaces.len(), 3);
+
+    ask(&mut rig);
+    painted(&mut rig, question());
+    rig.cx.simulate_keystrokes("enter");
+    let deadline = Instant::now() + PATIENCE;
+    while server_view(&home).state.workspaces.len() > 1 {
+        rig.cx.executor().advance_clock(Duration::from_millis(250));
+        rig.cx.run_until_parked();
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert!(Instant::now() < deadline, "the others never closed");
+    }
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.workspaces(), ["*beta"]);
+    ask(&mut rig);
+    assert!(painted(&mut rig, question()).is_none(), "beta is alone");
+    finish(&mut rig, server);
+}
