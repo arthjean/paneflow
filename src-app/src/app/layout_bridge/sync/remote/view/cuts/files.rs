@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use super::*;
 use crate::app::notifications::ToastAction;
 use crate::app::remote_files::FakeDownloads;
+use crate::terminal::LinkedFile;
 
 pub(super) struct Downloads {
     folder: tempfile::TempDir,
@@ -110,6 +111,82 @@ fn a_file_of_the_host_opens_from_one_copy_until_that_copy_is_edited(cx: &mut Tes
     lab.said("Could not download “notes.txt”\n");
     assert!(downloads.opened().is_empty());
     assert_eq!(downloads.kept(), 2);
+    lab.leave();
+}
+
+impl Lab<'_> {
+    fn quick_look(&mut self, paths: &[&Path]) {
+        let pane = self.shown_panes()[0];
+        let files = paths
+            .iter()
+            .map(|path| LinkedFile::OnItsHost(path.to_string_lossy().into_owned()))
+            .collect();
+        let terminal = self.terminal_of(pane);
+        self.cx.update(|window, cx| {
+            let window = window.window_handle();
+            terminal.update(cx, |_, cx| {
+                cx.emit(TerminalEvent::QuickLook { files, window })
+            });
+        });
+    }
+
+    fn previews(&mut self, said: &[&str]) {
+        self.pump(&said.join(", "), |app, cx| {
+            app.quick_look
+                .as_ref()
+                .is_some_and(|view| view.read(cx).told() == said)
+        });
+    }
+}
+
+#[gpui::test]
+fn quick_look_shows_files_of_the_host_and_opens_the_one_on_view(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(quick_look_shows_files_of_the_host_and_opens_the_one_on_view) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let downloads = Downloads::of(&mut lab);
+    let pane = lab.shown_panes()[0];
+    lab.click_into(pane);
+    let typed_into = lab.focused();
+    let notes = lab.home.path().join("notes.txt");
+    let gone = lab.home.path().join("gone.txt");
+    std::fs::write(&notes, "one\ntwo").unwrap();
+
+    lab.quick_look(&[]);
+    lab.said("There are no file links on screen to preview.");
+
+    lab.quick_look(&[&notes, &gone]);
+    lab.previews(&[
+        "notes.txt",
+        "1 of 2",
+        "TXT text",
+        "2 lines",
+        "7 bytes",
+        "Remote",
+    ]);
+    assert!(lab.focused() != typed_into);
+    lab.cx.simulate_keystrokes("right");
+    lab.pump("the missing file", |app, cx| {
+        let told = app.quick_look.as_ref().unwrap().read(cx).refusal();
+        told.is_some_and(|reason| reason.starts_with("Could not download it: "))
+    });
+    lab.cx.simulate_keystrokes("right");
+    lab.previews(&[
+        "notes.txt",
+        "1 of 2",
+        "TXT text",
+        "2 lines",
+        "7 bytes",
+        "Remote",
+    ]);
+    assert_eq!(downloads.kept(), 0);
+
+    lab.cx.simulate_keystrokes("enter");
+    lab.said("Opened a copy of “notes.txt”");
+    assert_eq!(downloads.opened(), [downloads.copy("notes.txt")]);
+    assert!(lab.app.read_with(lab.cx, |app, _| app.quick_look.is_none()));
+    assert!(lab.focused() == typed_into);
     lab.leave();
 }
 

@@ -204,6 +204,7 @@ fn redraw_group_on_change(
         | TerminalEvent::OpenMarkdownPath(_)
         | TerminalEvent::OpenForwardedPage(_)
         | TerminalEvent::OpenRemoteFile(_)
+        | TerminalEvent::QuickLook { .. }
         | TerminalEvent::OpenWorkspaceLink(_)
         | TerminalEvent::OpenCodePath { .. }
         | TerminalEvent::PickCodePath { .. }

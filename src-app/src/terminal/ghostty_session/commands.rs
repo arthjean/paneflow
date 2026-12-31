@@ -318,6 +318,13 @@ pub(super) fn handle_terminal_command(
         RuntimeMessage::HyperlinkPressed { point, seen, reply } => {
             let _ = reply.send(hyperlink_zone_at(inner, terminal, gate, point, &seen));
         }
+        RuntimeMessage::HyperlinksSeen { cells, reply } => {
+            let links = cells
+                .iter()
+                .filter_map(|(point, seen)| hyperlink_zone_at(inner, terminal, gate, *point, seen))
+                .collect();
+            let _ = reply.send(links);
+        }
         #[cfg(test)]
         RuntimeMessage::ExtractScrollback(reply) => {
             let _ = reply.send(

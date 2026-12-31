@@ -34,6 +34,7 @@ pub(crate) struct RemoteFile {
 pub(crate) enum Unopened {
     OnItsHost(RemoteFile),
     Here(PathBuf),
+    OfThisComputer(PathBuf),
 }
 
 enum Fetched {
@@ -51,6 +52,7 @@ impl PaneFlowApp {
         match unopened {
             Unopened::OnItsHost(file) => self.fetch_remote_file(file, true, cx),
             Unopened::Here(path) => self.open_fetched_file(path, cx),
+            Unopened::OfThisComputer(path) => self.open_file_of_this_computer(path, cx),
         }
     }
 
@@ -136,7 +138,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn host_label(&self, host: &str) -> String {
+    pub(crate) fn host_label(&self, host: &str) -> String {
         self.remote_hosts
             .host(host)
             .map_or(host, |item| &item.host.label)
@@ -152,7 +154,7 @@ impl PaneFlowApp {
         );
     }
 
-    fn ask_before_opening(
+    pub(crate) fn ask_before_opening(
         &mut self,
         name: &str,
         why: &str,
@@ -180,6 +182,22 @@ impl PaneFlowApp {
                     Err(error) => (format!("Could not open “{name}”\n{error}"), FAILED_MS),
                 };
                 app.push_toast(message, vec![ToastAction::ShowInFolder(path)], hold_ms, cx);
+            },
+        );
+    }
+
+    pub(crate) fn open_file_of_this_computer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let opens = path.clone();
+        let open = opener(cx);
+        spawn_blocking_then(
+            cx,
+            move || open(&opens),
+            move |app, opened, cx| {
+                if let Err(error) = opened {
+                    let path = path.to_string_lossy();
+                    let message = format!("Could not open “{}”\n{error}", last_part(&path));
+                    app.push_toast(message, Vec::new(), FAILED_MS, cx);
+                }
             },
         );
     }

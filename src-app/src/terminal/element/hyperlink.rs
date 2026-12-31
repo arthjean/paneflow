@@ -131,6 +131,48 @@ pub fn detect_remote_paths(
 
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown"];
 
+pub fn files_named_on_line(line_text: &str, cwd: Option<&Path>) -> Vec<(usize, PathBuf)> {
+    let offset_of = |part: &str| part.as_ptr().addr() - line_text.as_ptr().addr();
+    line_text
+        .split(|letter: char| letter.is_whitespace() || WIDE_MARKS.contains(letter))
+        .filter_map(|token| {
+            let (start, kept) = without_the_marks_around(token);
+            let path = without_the_place_in_the_file(kept);
+            let is_named = has_path_separator(path) || Path::new(path).extension().is_some();
+            let leads_away =
+                path.contains("://") || path.starts_with("//") || path.starts_with("\\\\");
+            if !is_named || leads_away || contains_control_char(path) {
+                return None;
+            }
+            let found = existing_file(&named_path(path, cwd)?)?;
+            Some((offset_of(token) + start, found))
+        })
+        .collect()
+}
+
+pub fn file_of_a_local_url(url: &str) -> Option<PathBuf> {
+    let path = paneflow_terminal_ghostty::osc7::path_of_a_file_url(url)?;
+    let path = path
+        .strip_prefix('/')
+        .filter(|rest| is_windows_absolute(rest))
+        .unwrap_or(&path);
+    if path.starts_with("//") || path.starts_with("\\\\") || contains_control_char(path) {
+        return None;
+    }
+    let path = Path::new(path);
+    existing_file(path).or_else(|| {
+        let _shares = paneflow_git::user_open::refuse_a_hidden_share(path).ok()?;
+        path.is_dir().then(|| path.to_path_buf())
+    })
+}
+
+pub fn opens_in_the_app(path: &Path) -> Option<HyperlinkSource> {
+    if canonical_has_md_extension(path) {
+        return Some(HyperlinkSource::FilePath);
+    }
+    canonical_has_code_extension(path).then_some(HyperlinkSource::CodePath)
+}
+
 fn markdown_extension_regex() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {

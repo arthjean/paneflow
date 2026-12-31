@@ -15,6 +15,8 @@ mod input;
 pub(crate) use input::Prefill;
 pub mod kitty;
 pub(crate) mod link_fallback;
+mod linked_files;
+pub(crate) use linked_files::LinkedFile;
 mod marks;
 pub(crate) mod palette;
 mod path_picker;

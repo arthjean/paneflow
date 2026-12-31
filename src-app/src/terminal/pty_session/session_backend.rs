@@ -230,6 +230,16 @@ impl TerminalSessionBackend {
         self.ghostty.request_hyperlink_at(point, seen)
     }
 
+    pub(crate) fn lines_on_screen(&self) -> Vec<GridLineText> {
+        self.ghostty.lines_on_screen()
+    }
+
+    pub(crate) fn request_links_on_screen(
+        &self,
+    ) -> Option<std::sync::mpsc::Receiver<Vec<crate::terminal::types::HyperlinkZone>>> {
+        self.ghostty.request_links_on_screen()
+    }
+
     pub(crate) fn line_text_seen(&self, point: Point, seen: &SeenCell) -> Option<GridLineText> {
         self.ghostty.line_text_seen(point, seen)
     }

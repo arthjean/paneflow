@@ -1281,6 +1281,14 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("toggle_search"),
     },
     Command {
+        label: "Quick Look",
+        icon: Some("icons/eye.svg"),
+        keywords: "preview peek file image text link open view on screen",
+        needs: Needs::Terminal,
+        section: Section::Panes,
+        kind: Kind::Action("quick_look"),
+    },
+    Command {
         label: "Search next match",
         icon: Some("icons/palette/arrow-down-01.svg"),
         keywords: "find forward",

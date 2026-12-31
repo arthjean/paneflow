@@ -395,6 +395,7 @@ struct PaneFlowApp {
     usage: crate::app::usage::UsagePanel,
     about_dialog: Option<crate::app::about_dialog::AboutDialog>,
     set_aside_dialog: crate::app::set_aside_dialog::SetAsideDialog,
+    quick_look: Option<gpui::Entity<crate::app::quick_look::QuickLookView>>,
     system_info_dialog: Option<crate::app::system_info_dialog::SystemInfoDialog>,
     quit_dialog: Option<crate::app::quit_dialog::QuitDialog>,
     quit_dialog_focus: FocusHandle,

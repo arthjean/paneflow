@@ -31,7 +31,7 @@ path = "tests/main.rs"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", features = ["font-kit"] }
 
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "jpeg", "gif", "webp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "jpeg", "gif", "webp", "ico", "tga", "hdr", "pnm"] }
 
 resvg = { version = "0.46.0", default-features = false, features = ["raster-images"] }
 

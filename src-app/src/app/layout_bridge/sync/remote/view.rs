@@ -714,6 +714,10 @@ impl RemoteHosts {
                             if let TerminalEvent::OpenForwardedPage(address) = event {
                                 app.forward_port_of(&id, address.clone(), true, cx);
                             }
+                            if let TerminalEvent::QuickLook { files, window } = event {
+                                let host = Some(id.clone());
+                                app.show_quick_look(files.clone(), &source, host, *window, cx);
+                            }
                             if let TerminalEvent::OpenRemoteFile(path) = event {
                                 let file = RemoteFile {
                                     host: id.clone(),

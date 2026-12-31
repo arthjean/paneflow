@@ -67,6 +67,10 @@ pub(super) enum RuntimeMessage {
         seen: ghostty::SeenCell,
         reply: SyncSender<Option<HyperlinkZone>>,
     },
+    HyperlinksSeen {
+        cells: Vec<(Point, ghostty::SeenCell)>,
+        reply: SyncSender<Vec<HyperlinkZone>>,
+    },
     #[cfg(test)]
     ExtractScrollback(SyncSender<Result<Option<String>, String>>),
     #[cfg(test)]

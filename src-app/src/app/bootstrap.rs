@@ -511,6 +511,7 @@ impl PaneFlowApp {
             about_dialog: None,
             set_aside_dialog: crate::app::set_aside_dialog::SetAsideDialog::new(cx.focus_handle()),
             system_info_dialog: None,
+            quick_look: None,
             quit_dialog: None,
             quit_dialog_focus: cx.focus_handle(),
             fleet_search: None,

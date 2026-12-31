@@ -428,6 +428,12 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Search,
     },
     ActionMeta {
+        name: "quick_look",
+        factory: || Box::new(crate::QuickLook),
+        description: "Quick Look at the file links on screen",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
         name: "font_size_increase",
         factory: || Box::new(FontSizeIncrease),
         description: "Increase pane font size",
@@ -653,6 +659,7 @@ pub(super) fn context_for_action(name: &str) -> Option<&'static str> {
         | "jump_next_prompt"
         | "toggle_search"
         | "insert_path"
+        | "quick_look"
         | "clear_scroll_history"
         | "reset_terminal" => Some("Terminal"),
         "toggle_fleet_search" | "search_next" | "search_prev" | "dismiss_search" => {

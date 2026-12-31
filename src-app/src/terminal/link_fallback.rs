@@ -175,6 +175,7 @@ async fn walk_within_deadline(
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct LooseLinkScope {
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) root: Option<PathBuf>,

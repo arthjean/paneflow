@@ -1066,6 +1066,54 @@ impl GhosttySession {
         Some(answer)
     }
 
+    pub(super) fn lines_on_screen(&self) -> Vec<GridLineText> {
+        let (rows, offset) = {
+            let state = self.inner.state.read();
+            (state.content.rows, state.content.display_offset)
+        };
+        let Ok(offset) = i32::try_from(offset) else {
+            return Vec::new();
+        };
+        (0..rows)
+            .filter_map(|row| i32::try_from(row).ok())
+            .filter_map(|row| self.line_text_at(Point::new(row - offset, 0)))
+            .collect()
+    }
+
+    pub(super) fn request_links_on_screen(
+        &self,
+    ) -> Option<std::sync::mpsc::Receiver<Vec<HyperlinkZone>>> {
+        let cells: Vec<_> = {
+            let state = self.inner.state.read();
+            let content = &state.content;
+            let offset = i32::try_from(content.display_offset).ok()?;
+            content
+                .cells
+                .chunks(content.cols.max(1))
+                .flat_map(|row| {
+                    row.iter().enumerate().filter(|(column, cell)| {
+                        let follows = column.checked_sub(1).is_some_and(|at| row[at].hyperlink);
+                        cell.hyperlink && !follows
+                    })
+                })
+                .filter_map(|(_, cell)| {
+                    let point = Point::new(cell.point.line.0 - offset, cell.point.column.0);
+                    let seen = content.viewport.cell_at(point.line.0, point.column.0)?;
+                    Some((point, seen))
+                })
+                .collect()
+        };
+        if cells.is_empty() {
+            return None;
+        }
+        let (reply, answer) = sync_channel(1);
+        self.inner
+            .mailbox
+            .try_send_control(RuntimeMessage::HyperlinksSeen { cells, reply })
+            .ok()?;
+        Some(answer)
+    }
+
     pub(super) fn line_text_seen(
         &self,
         point: Point,

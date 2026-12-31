@@ -103,6 +103,7 @@ actions!(
         ClosePortForward,
         CloneRepository,
         InsertPath,
+        QuickLook,
         ForkConversation
     ]
 );

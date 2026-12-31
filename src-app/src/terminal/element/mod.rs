@@ -47,8 +47,8 @@ pub(crate) use font::{
 use geometry::CellGeometry;
 pub use hyperlink::{
     detect_code_paths_on_line_mapped, detect_file_paths_on_line_mapped, detect_remote_paths,
-    detect_urls_on_line_mapped, is_url_scheme_openable, loose_code_paths, loose_code_zone,
-    match_loose_path,
+    detect_urls_on_line_mapped, file_of_a_local_url, files_named_on_line, is_url_scheme_openable,
+    loose_code_paths, loose_code_zone, match_loose_path, opens_in_the_app,
 };
 use sprites::{Sprite, is_private_use, sprite_for};
 

@@ -48,6 +48,7 @@ pub(crate) mod pane_seen;
 pub(crate) mod port_forwards;
 pub(crate) mod prompts;
 pub mod pull_request;
+pub(crate) mod quick_look;
 pub mod quit_dialog;
 pub mod recents;
 pub(crate) mod remote_files;

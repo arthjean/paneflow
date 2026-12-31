@@ -1685,6 +1685,10 @@ pub enum TerminalEvent {
     OpenMarkdownPath(std::path::PathBuf),
     OpenForwardedPage(crate::port_forward::Address),
     OpenRemoteFile(String),
+    QuickLook {
+        files: Vec<super::LinkedFile>,
+        window: gpui::AnyWindowHandle,
+    },
     OpenWorkspaceLink(String),
     OpenCodePath {
         path: std::path::PathBuf,
@@ -2362,6 +2366,9 @@ impl Render for TerminalView {
             }))
             .on_action(cx.listener(|this, _: &crate::ToggleSearch, window, cx| {
                 this.open_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::QuickLook, window, cx| {
+                this.quick_look(window.window_handle(), cx);
             }))
             .on_action(cx.listener(|this, _: &crate::DismissSearch, window, cx| {
                 this.close_search(window, cx);

@@ -524,3 +524,83 @@ fn a_program_reads_the_cell_under_the_pointer_at_every_size(cx: &mut gpui::TestA
         }
     }
 }
+
+fn quick_looked(
+    terminal: &Entity<TerminalView>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<crate::terminal::LinkedFile> {
+    let told = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = std::rc::Rc::clone(&told);
+    cx.update(|window, cx| {
+        cx.subscribe(terminal, move |_, event: &TerminalEvent, _| {
+            if let TerminalEvent::QuickLook { files, .. } = event {
+                *seen.borrow_mut() = Some(files.clone());
+            }
+        })
+        .detach();
+        let window = window.window_handle();
+        terminal.update(cx, |view, cx| view.quick_look(window, cx));
+    });
+    settle_until(cx, "the files on screen", |_| told.borrow().is_some());
+    told.take().unwrap()
+}
+
+#[gpui::test]
+fn quick_look_finds_the_files_on_screen_in_reading_order(cx: &mut gpui::TestAppContext) {
+    use crate::terminal::LinkedFile;
+
+    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("out")).unwrap();
+    for name in ["out/plot.png", "notes.md", "main.rs", "linked.bin"] {
+        std::fs::write(folder.path().join(name), "x").unwrap();
+    }
+    let linked = folder.path().join("linked.bin");
+    let address = linked.to_string_lossy().replace('\\', "/");
+    let address = address.trim_start_matches('/');
+    paint(
+        &terminal,
+        cx,
+        &format!(
+            "\x1b[2J\x1b[Hsaved out/plot.png, notes.md\r\n\x1b]8;;file:///{address}\x1b\\here\x1b]8;;\x1b\\ gone.md https://a.example/b.png\r\nmain.rs:3 and notes.md"
+        ),
+    );
+    terminal.update(cx, |view, _| {
+        view.terminal.current_cwd = Some(folder.path().to_string_lossy().into_owned());
+    });
+    let found = quick_looked(&terminal, cx);
+    let names: Vec<_> = found
+        .iter()
+        .map(|file| match file {
+            LinkedFile::Here { path, line, .. } => {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, *line)
+            }
+            LinkedFile::OnItsHost(path) => panic!("{path} is on this computer"),
+        })
+        .collect();
+    let named = |name: &str, line| (name.to_owned(), line);
+    assert_eq!(
+        names,
+        [
+            named("plot.png", None),
+            named("notes.md", None),
+            named("linked.bin", None),
+            named("main.rs", Some(3)),
+        ]
+    );
+
+    terminal.update(cx, |view, _| view.terminal.remote = true);
+    paint(
+        &terminal,
+        cx,
+        "\x1b[2J\x1b[H\x1b]8;;file://devbox/srv/my%20plot.png\x1b\\open\x1b]8;;\x1b\\ out/a.log:3 plain",
+    );
+    assert_eq!(
+        quick_looked(&terminal, cx),
+        ["/srv/my plot.png", "out/a.log"].map(|path| LinkedFile::OnItsHost(path.into()))
+    );
+
+    terminal.update(cx, |view, _| view.terminal.on_another_host = true);
+    assert!(quick_looked(&terminal, cx).is_empty());
+}

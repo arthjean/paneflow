@@ -1,5 +1,6 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use paneflow_api::methods::terminal_files::{DOWNLOAD, DownloadReady};
@@ -21,7 +22,32 @@ const FOLDER: &str = "Paneflow";
 const UNNAMED_HOST: &str = "Remote Host";
 const UNNAMED_FILE: &str = "file";
 const INTERRUPTED: &str = "The connection to the server was interrupted.";
+const CANCELLED: &str = "The download was cancelled.";
 const NOT_SENT: &str = "The host did not send the file.";
+
+#[derive(Default)]
+pub(crate) struct Progress {
+    received: AtomicU64,
+    size: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+impl Progress {
+    pub(crate) fn share(&self) -> f32 {
+        match self.size.load(Ordering::Relaxed) {
+            0 => 0.,
+            size => (self.received.load(Ordering::Relaxed) as f64 / size as f64) as f32,
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
 
 pub(crate) struct Wanted {
     pub(crate) link: Link,
@@ -75,9 +101,11 @@ fn reason_of(code: EndCode) -> &'static str {
 
 impl Wanted {
     pub(crate) fn fetch(&self, downloads: &Path) -> Result<PathBuf, String> {
-        let folder = downloads
-            .join(FOLDER)
-            .join(as_a_file_name(&self.label, UNNAMED_HOST));
+        self.fetch_into(&downloads.join(FOLDER), &Progress::default())
+    }
+
+    pub(crate) fn fetch_into(&self, folder: &Path, progress: &Progress) -> Result<PathBuf, String> {
+        let folder = folder.join(as_a_file_name(&self.label, UNNAMED_HOST));
         std::fs::create_dir_all(&folder).map_err(|error| {
             log::warn!("download folder {}: {error}", folder.display());
             "Paneflow could not create a folder for the download.".to_owned()
@@ -113,7 +141,8 @@ impl Wanted {
             .prefix(".partial-")
             .tempfile_in(&folder)
             .map_err(|error| not_saved(&error))?;
-        receive(&stream, ready.size, &mut partial, not_saved)?;
+        progress.size.store(ready.size, Ordering::Relaxed);
+        receive(&stream, ready.size, &mut partial, progress, not_saved)?;
         let origin = self.origin_of(&ready);
         marks::write(partial.path(), &origin);
         if let Err(error) = partial.as_file().set_modified(origin.modified_at()) {
@@ -171,12 +200,17 @@ fn receive(
     mut stream: &ByteStream,
     size: u64,
     partial: &mut NamedTempFile,
+    progress: &Progress,
     not_saved: impl Fn(&io::Error) -> String,
 ) -> Result<(), String> {
     let mut piece = vec![0; PIECE];
     let mut received = 0;
     while let Ok(count @ 1..) = io::Read::read(&mut stream, &mut piece) {
         received += count as u64;
+        if progress.is_cancelled() {
+            return Err(CANCELLED.to_owned());
+        }
+        progress.received.store(received, Ordering::Relaxed);
         if received > size {
             return Err(NOT_SENT.to_owned());
         }
