@@ -15,6 +15,7 @@ use paneflow_host::host::ForwardedSshAgent;
 use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL, ByteStream, EndCode};
 use paneflow_wire::client::{Control, Opened, hello};
 use paneflow_wire::data::Ticket;
+use paneflow_wire::relay::{Relayed as _, relay, transfer};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -455,7 +456,7 @@ impl Run {
                     remote_bytes(&server, host, *surface, access.as_deref(), connection.id)?;
                 let stream = Arc::new(stream);
                 if connection.stream(Arc::clone(&stream)) {
-                    relay_bytes(socket, &stream);
+                    relay(socket, &stream);
                 }
             }
             Target::Owner => {
@@ -484,7 +485,7 @@ impl Run {
                 lock(&self.active).pending.remove(&reference);
                 let stream = Arc::new(outcome?);
                 if connection.stream(Arc::clone(&stream)) {
-                    relay_bytes(socket, &stream);
+                    relay(socket, &stream);
                 }
             }
         }
@@ -692,7 +693,7 @@ impl RunningSurface for Run {
                         if connection.add(Arc::clone(&socket))
                             && connection.stream(Arc::clone(&bytes))
                         {
-                            relay_bytes(&socket, &bytes);
+                            relay(&*socket, &bytes);
                         }
                     }
                     Err(error) => {
@@ -806,54 +807,6 @@ fn listener_error(address: &str, error: io::Error) -> ServeError {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn transfer(
-    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-    mut write: impl FnMut(&[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut buffer = [0; 16 * 1024];
-    loop {
-        match read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(length) => write(&buffer[..length])?,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn relay_bytes(socket: &Socket, bytes: &ByteStream) {
-    std::thread::scope(|scope| {
-        let reading = std::thread::Builder::new()
-            .name("paneflow-tunnel-to-wire".into())
-            .spawn_scoped(scope, || {
-                match transfer(
-                    |buffer| socket.read(buffer),
-                    |buffer| bytes.write_all(buffer),
-                ) {
-                    Ok(()) => bytes.finish_writing(),
-                    Err(_) => {
-                        bytes.end(EndCode::Aborted);
-                        socket.shutdown(Shutdown::Both);
-                    }
-                }
-            });
-        if reading.is_err() {
-            bytes.end(EndCode::ResourceExhausted);
-            return;
-        }
-        match transfer(|buffer| bytes.read(buffer), |buffer| socket.write(buffer)) {
-            Ok(()) => socket.shutdown(Shutdown::Write),
-            Err(_) => {
-                bytes.end(EndCode::Aborted);
-                socket.shutdown(Shutdown::Both);
-            }
-        }
-    });
-    if bytes.ended().is_none() {
-        bytes.end(EndCode::Ok);
-    }
 }
 
 fn bridge(first: &Socket, second: &Socket) {

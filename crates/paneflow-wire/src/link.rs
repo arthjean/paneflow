@@ -10,8 +10,10 @@ use paneflow_api::retry;
 use serde_json::{Value, json};
 
 use crate::Endpoint;
+use crate::bytes::{self, BYTES_SUBPROTOCOL, ByteStream};
 use crate::client::{Control, Opened};
 use crate::control::{PENDING_REQUESTS_WHEN_UNSTATED, REASON_BUSY};
+use crate::data::Ticket;
 use crate::silence::{ControlWatch, Listening, WatchStep};
 use crate::transport::{Peer, SignsOfLife};
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
@@ -1243,6 +1245,29 @@ impl Link {
             }
             answer => answer.map(Some),
         }
+    }
+
+    pub fn open_bytes(
+        &self,
+        surface: u64,
+        reference: &str,
+        timeout: Duration,
+    ) -> Result<ByteStream, LinkError> {
+        let answer = self.call(
+            "data.connect",
+            json!({
+                "surface_id": surface,
+                "ref": reference,
+                "subprotocol": BYTES_SUBPROTOCOL,
+            }),
+            timeout,
+        )?;
+        let ticket = answer["ticket"]
+            .as_str()
+            .and_then(Ticket::decode)
+            .ok_or_else(|| LinkError::transport(UNREACHABLE, "The server gave no ticket"))?;
+        bytes::open(self.endpoint().clone(), BYTES_SUBPROTOCOL, ticket, timeout)
+            .map_err(|error| LinkError::transport(UNREACHABLE, error.to_string()))
     }
 
     pub fn supports(&self, method: &str, payload: &Value) -> bool {

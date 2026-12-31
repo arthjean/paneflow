@@ -1,7 +1,9 @@
-use std::io::{self, Read, Write};
+use std::io;
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use paneflow_wire::relay::Relayed;
 
 #[cfg(windows)]
 use interprocess::local_socket::{ListenerNonblockingMode, prelude::*};
@@ -148,8 +150,8 @@ pub(super) enum Socket {
     },
 }
 
+#[cfg(windows)]
 impl Socket {
-    #[cfg(windows)]
     fn pipe(pipe: Duplex) -> Self {
         let peer = pipe.peer();
         let (recv, send) = pipe.split();
@@ -159,12 +161,14 @@ impl Socket {
             send: Mutex::new(send),
         }
     }
+}
 
-    pub(super) fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+impl Relayed for Socket {
+    fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Tcp(socket) => (&*socket).read(buffer),
+            Self::Tcp(socket) => Relayed::read(socket, buffer),
             #[cfg(unix)]
-            Self::Unix(socket) => (&*socket).read(buffer),
+            Self::Unix(socket) => Relayed::read(socket, buffer),
             #[cfg(windows)]
             Self::Pipe { recv, .. } => loop {
                 let read = recv
@@ -179,11 +183,11 @@ impl Socket {
         }
     }
 
-    pub(super) fn write(&self, bytes: &[u8]) -> io::Result<()> {
+    fn write(&self, bytes: &[u8]) -> io::Result<()> {
         match self {
-            Self::Tcp(socket) => (&*socket).write_all(bytes),
+            Self::Tcp(socket) => Relayed::write(socket, bytes),
             #[cfg(unix)]
-            Self::Unix(socket) => (&*socket).write_all(bytes),
+            Self::Unix(socket) => Relayed::write(socket, bytes),
             #[cfg(windows)]
             Self::Pipe { send, .. } => send
                 .lock()
@@ -192,15 +196,11 @@ impl Socket {
         }
     }
 
-    pub(super) fn shutdown(&self, how: Shutdown) {
+    fn shutdown(&self, how: Shutdown) {
         match self {
-            Self::Tcp(socket) => {
-                let _ = socket.shutdown(how);
-            }
+            Self::Tcp(socket) => Relayed::shutdown(socket, how),
             #[cfg(unix)]
-            Self::Unix(socket) => {
-                let _ = socket.shutdown(how);
-            }
+            Self::Unix(socket) => Relayed::shutdown(socket, how),
             #[cfg(windows)]
             Self::Pipe { peer, .. } => peer.break_off(),
         }

@@ -12,6 +12,7 @@ pub mod link;
 mod memory;
 pub mod mux;
 mod pool;
+pub mod relay;
 mod retry;
 mod silence;
 pub mod tailnet;

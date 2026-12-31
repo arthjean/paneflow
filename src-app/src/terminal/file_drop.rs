@@ -10,8 +10,7 @@ use gpui::{Context, IntoElement, Render, Styled, Window, div};
 use paneflow_api::methods::surface_type::{Described, DragCell, Dragged};
 use paneflow_api::methods::terminal_files::{Dropped, ItemToSend, MOST_ITEMS_DROPPED, UPLOAD};
 use paneflow_files::{Budget, Plan, shown};
-use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL, ByteStream, EndCode};
-use paneflow_wire::data::Ticket;
+use paneflow_wire::bytes::{ByteStream, EndCode};
 use paneflow_wire::link::{Link, LinkError};
 use serde_json::{Value, json};
 
@@ -301,23 +300,8 @@ fn send_all(
 }
 
 fn open_stream(link: &Link, surface: u64, reference: &str) -> Result<ByteStream, String> {
-    let connected = link
-        .call(
-            "data.connect",
-            json!({
-                "surface_id": surface,
-                "ref": reference,
-                "subprotocol": BYTES_SUBPROTOCOL,
-            }),
-            ANSWER,
-        )
-        .map_err(|error| error.message)?;
-    let ticket = connected["ticket"]
-        .as_str()
-        .and_then(Ticket::decode)
-        .ok_or("The server gave no ticket")?;
-    bytes::open(link.endpoint().clone(), BYTES_SUBPROTOCOL, ticket, ANSWER)
-        .map_err(|error| error.to_string())
+    link.open_bytes(surface, reference, ANSWER)
+        .map_err(|error| error.message)
 }
 
 fn finish(stream: &ByteStream, written: io::Result<()>) -> Result<(), String> {
