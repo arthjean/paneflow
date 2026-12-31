@@ -203,9 +203,24 @@ struct Shared {
     ready: Condvar,
     relaying: AtomicBool,
     generation: u64,
+    farewells: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+fn lock_farewells(shared: &Shared) -> MutexGuard<'_, Vec<std::thread::JoinHandle<()>>> {
+    shared
+        .farewells
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
+    fn close(&self, link: &Link) {
+        for farewell in lock_farewells(self).drain(..) {
+            let _ = farewell.join();
+        }
+        link.close();
+    }
+
     fn lock(&self) -> MutexGuard<'_, Outbox> {
         self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -427,7 +442,7 @@ impl LayoutLink {
                         inbox.send(Incoming::RemoteError(error.message));
                     }
                 }
-                link.close();
+                serving.close(&link);
                 serving.lock().remote = None;
             })
             .map_err(|error| error.to_string())?;
@@ -436,6 +451,10 @@ impl LayoutLink {
 
     pub(crate) fn control(&self) -> Option<Link> {
         self.shared.lock().remote.clone()
+    }
+
+    pub(crate) fn close_after(&self, farewells: Vec<std::thread::JoinHandle<()>>) {
+        lock_farewells(&self.shared).extend(farewells);
     }
 
     pub(crate) fn send(&self, request: Request) {
@@ -455,7 +474,8 @@ impl Drop for LayoutLink {
             outbox.remote.take()
         };
         if let Some(link) = remote {
-            smol::spawn(smol::unblock(move || link.close())).detach();
+            let shared = Arc::clone(&self.shared);
+            smol::spawn(smol::unblock(move || shared.close(&link))).detach();
         }
         self.shared.ready.notify_all();
     }

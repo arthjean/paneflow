@@ -4,8 +4,11 @@ use serde_json::{Value, json};
 
 use paneflow_config::schema::SpaceId;
 
+use crate::app::port_forwards::PortForwardChoice;
 use crate::theme::PaletteAppearance;
 use crate::{PaneFlowApp, SettingsSection, ThemeMode};
+
+pub(crate) const FORWARD_ICON: &str = "icons/palette/link-square-02.svg";
 
 pub(crate) type RunFn = fn(&mut PaneFlowApp, &mut Window, &mut Context<PaneFlowApp>);
 
@@ -24,6 +27,8 @@ pub(crate) enum Needs {
     ManyTabs,
     TerminalHosts,
     RemoteHosts,
+    RemoteWorkspace,
+    PortForwards,
     SurfaceCatalog,
 }
 
@@ -56,6 +61,8 @@ pub(crate) enum Scope {
     TerminalHost,
     AddRemoteHost,
     RemoveRemoteHost,
+    ForwardPort,
+    ClosePortForward,
     SurfaceType,
 }
 
@@ -165,6 +172,7 @@ pub(crate) enum Apply {
     TerminalOn(String),
     AddRemoteHost(String),
     RemoveRemoteHost(String),
+    PortForward(PortForwardChoice),
     CreateSurface(Box<crate::app::surface_creator::SurfaceChoice>),
 }
 
@@ -187,6 +195,7 @@ impl Apply {
             | Apply::TerminalOn(_)
             | Apply::AddRemoteHost(_)
             | Apply::RemoveRemoteHost(_)
+            | Apply::PortForward(_)
             | Apply::CreateSurface(_) => false,
         }
     }
@@ -227,6 +236,8 @@ impl Scope {
             Scope::TerminalHost => "Machine",
             Scope::AddRemoteHost => "Remote host",
             Scope::RemoveRemoteHost => "Remote host to remove",
+            Scope::ForwardPort => "Port to forward",
+            Scope::ClosePortForward => "Port forwards",
             Scope::SurfaceType => "Pane type",
         }
     }
@@ -234,6 +245,9 @@ impl Scope {
     pub(crate) fn placeholder(self) -> String {
         if self == Scope::AddRemoteHost {
             return "Host name or URL".into();
+        }
+        if self == Scope::ClosePortForward {
+            return "Close port forward…".into();
         }
         format!("Select {}…", self.title().to_lowercase())
     }
@@ -282,6 +296,8 @@ impl Scope {
                     apply: Apply::RemoveRemoteHost(item.host.id.clone()),
                 })
                 .collect(),
+            Scope::ForwardPort => port_forward_values(app.ports_to_forward(&app.palette_query(cx))),
+            Scope::ClosePortForward => port_forward_values(app.port_forwards_to_close()),
             Scope::LightTheme => theme_values(app, PaletteAppearance::Light),
             Scope::DarkTheme => theme_values(app, PaletteAppearance::Dark),
             Scope::ThemeMode => mode_values(app),
@@ -321,6 +337,17 @@ impl Scope {
             Scope::Activity => activity_values(app, cx),
         }
     }
+}
+
+fn port_forward_values(choices: Vec<(String, PortForwardChoice)>) -> Vec<ScopeValue> {
+    choices
+        .into_iter()
+        .map(|(label, choice)| ScopeValue {
+            label,
+            current: false,
+            apply: Apply::PortForward(choice),
+        })
+        .collect()
 }
 
 fn theme_values(app: &PaneFlowApp, appearance: PaletteAppearance) -> Vec<ScopeValue> {
@@ -836,6 +863,22 @@ pub(crate) const COMMANDS: &[Command] = &[
         needs: Needs::RemoteHosts,
         section: Section::Workspaces,
         kind: Kind::Scope(Scope::RemoveRemoteHost),
+    },
+    Command {
+        label: "Forward port…",
+        icon: Some(FORWARD_ICON),
+        keywords: "port forward forwarding tunnel localhost open browser ssh -L local remote host",
+        needs: Needs::RemoteWorkspace,
+        section: Section::Workspaces,
+        kind: Kind::Scope(Scope::ForwardPort),
+    },
+    Command {
+        label: "Close port forward…",
+        icon: Some(FORWARD_ICON),
+        keywords: "port forward forwarding tunnel close stop localhost",
+        needs: Needs::PortForwards,
+        section: Section::Workspaces,
+        kind: Kind::Scope(Scope::ClosePortForward),
     },
     Command {
         label: "Split vertical",

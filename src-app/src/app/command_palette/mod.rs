@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::PaneFlowApp;
+use crate::app::port_forwards::NO_PORT_FORWARDS;
 use crate::pane::PaneSurface;
 use crate::settings::components::with_alpha;
 use crate::ui_primitives::compact_pick::{
@@ -25,7 +26,7 @@ use crate::ui_primitives::quick_pick;
 use crate::ui_primitives::squircle::squircle_fill;
 
 use crate::ui_primitives::AccessibleControlExt as _;
-use catalog::{Apply, COMMANDS, Command, Kind, Needs, ScopeValue};
+use catalog::{Apply, COMMANDS, Command, FORWARD_ICON, Kind, Needs, ScopeValue};
 pub(crate) use catalog::{Scope, Section};
 
 const PALETTE_WIDTH: f32 = 560.;
@@ -153,24 +154,26 @@ impl PaneFlowApp {
             self.show_toast("Add a remote host first.", cx);
             return;
         }
-        if !self.command_palette_open {
-            self.open_command_palette(window, cx);
-        }
-        if self.command_palette_open {
-            self.command_palette_section = None;
-            self.command_palette_lua_category = None;
-            self.enter_palette_scope(Scope::TerminalHost, cx);
-        }
+        self.open_palette_at(Scope::TerminalHost, window, cx);
     }
 
     pub(crate) fn open_add_remote_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_at(Scope::AddRemoteHost, window, cx);
+    }
+
+    pub(crate) fn open_palette_at(
+        &mut self,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.command_palette_open {
             self.open_command_palette(window, cx);
         }
         if self.command_palette_open {
             self.command_palette_section = None;
             self.command_palette_lua_category = None;
-            self.enter_palette_scope(Scope::AddRemoteHost, cx);
+            self.enter_palette_scope(scope, cx);
         }
     }
 
@@ -180,6 +183,7 @@ impl PaneFlowApp {
             self.command_palette_section,
             self.command_palette_lua_category.as_deref(),
         ) {
+            (Some(Scope::ForwardPort), _, _) => self.forward_port_placeholder(),
             (Some(scope), _, _) => scope.placeholder(),
             (None, Some(section), _) => section.placeholder(),
             (None, None, Some(category)) => format!("Search {}…", category.to_lowercase()),
@@ -252,6 +256,8 @@ impl PaneFlowApp {
                 self.local_workspace().is_some() && self.remote_hosts.iter().next().is_some()
             }
             Needs::RemoteHosts => self.remote_hosts.iter().next().is_some(),
+            Needs::RemoteWorkspace => self.remote_hosts.active(),
+            Needs::PortForwards => !self.remote_hosts.forwards(None).is_empty(),
             Needs::SurfaceCatalog => {
                 self.remote_hosts.shown().is_none()
                     && self.active_workspace().is_some()
@@ -299,6 +305,12 @@ impl PaneFlowApp {
             Some(scope) => {
                 for (idx, value) in scope.values(self, cx).into_iter().enumerate() {
                     let (source, icon, details, keywords) = match &value.apply {
+                        Apply::PortForward(choice) => (
+                            Source::Value(idx),
+                            Some(FORWARD_ICON),
+                            Some(choice.detail.clone()).filter(|detail| !detail.is_empty()),
+                            choice.keywords(),
+                        ),
                         Apply::CreateSurface(choice) => (
                             Source::SurfaceType(idx),
                             Some(choice.icon()),
@@ -307,6 +319,9 @@ impl PaneFlowApp {
                         ),
                         _ => (Source::Value(idx), None, None, ""),
                     };
+                    let typed = matches!(&value.apply,
+                        Apply::PortForward(choice) if choice.is_what_was_typed());
+                    let query = if typed { "" } else { query };
                     let Some(matched) = search::search(
                         &value.label,
                         keywords,
@@ -317,7 +332,7 @@ impl PaneFlowApp {
                         continue;
                     };
                     ranked.push((
-                        matched.score,
+                        if typed { i64::MAX } else { matched.score },
                         PaletteRow {
                             source,
                             icon,
@@ -662,6 +677,9 @@ impl PaneFlowApp {
             self.command_palette_run(selected, window, cx);
             return;
         }
+        if self.command_palette_scope == Some(Scope::ForwardPort) {
+            return;
+        }
         let label = row.label.clone();
         self.command_palette_input
             .update(cx, |input, cx| input.set_value(label, cx));
@@ -829,6 +847,7 @@ impl PaneFlowApp {
                 Err(reason) => self.show_toast(reason, cx),
             },
             Apply::RemoveRemoteHost(host) => self.ask_to_remove_host(&host, window, cx),
+            Apply::PortForward(choice) => self.choose_port_forward(choice, cx),
             Apply::TerminalOn(host) => {
                 if let Some(target) = self.focused_local_pane() {
                     if let Err(message) = self.open_terminal_in_pane_on(
@@ -901,7 +920,15 @@ impl PaneFlowApp {
             return;
         };
         match command.kind {
-            Kind::Scope(scope) => self.enter_palette_scope(scope, cx),
+            Kind::Scope(scope) => {
+                let refusal = (scope == Scope::ForwardPort)
+                    .then(|| self.refusal_to_forward())
+                    .flatten();
+                match refusal {
+                    Some(reason) => self.show_toast(reason, cx),
+                    None => self.enter_palette_scope(scope, cx),
+                }
+            }
             Kind::Action(name) => {
                 let action = crate::keybindings::action_for_name(name);
                 self.close_command_palette(window, cx);
@@ -1102,13 +1129,15 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
-    pub(crate) fn palette_empty_notice(&self, cx: &App) -> &'static str {
+    pub(crate) fn palette_empty_notice(&self, cx: &App) -> SharedString {
         match self.command_palette_scope {
             Some(Scope::Activity) if Scope::Activity.values(self, cx).is_empty() => {
-                crate::app::activity::NOTHING_NEEDS_YOU
+                crate::app::activity::NOTHING_NEEDS_YOU.into()
             }
-            Some(Scope::AddRemoteHost) => crate::app::remote_hosts::ENTER_AN_ADDRESS,
-            _ => PALETTE_EMPTY,
+            Some(Scope::AddRemoteHost) => crate::app::remote_hosts::ENTER_AN_ADDRESS.into(),
+            Some(Scope::ForwardPort) => self.forward_port_notice().into(),
+            Some(Scope::ClosePortForward) => NO_PORT_FORWARDS.into(),
+            _ => PALETTE_EMPTY.into(),
         }
     }
 

@@ -148,6 +148,13 @@ pub(crate) fn run_open_url_helper_from_args(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
+#[derive(Default)]
+pub(crate) struct OpenedPages(pub(crate) Vec<String>);
+
+#[cfg(test)]
+impl gpui::Global for OpenedPages {}
+
+#[cfg(test)]
 mod open_tests {
     use super::*;
 

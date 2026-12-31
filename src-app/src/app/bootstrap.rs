@@ -63,6 +63,15 @@ impl PaneFlowApp {
         crate::instance::claim_or_exit();
         crate::startup_trace::mark("instance_claimed");
         let requests = perform_queue::start();
+        cx.on_app_quit(|app, _| {
+            let closing = app.remote_hosts.close_every_forward();
+            smol::unblock(move || {
+                for forward in closing {
+                    let _ = forward.join();
+                }
+            })
+        })
+        .detach();
         cx.on_app_quit(|_, cx| {
             let language_servers =
                 crate::app::diff_dock::code::language_server::client_for_quit(cx);

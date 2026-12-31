@@ -65,6 +65,7 @@ mod pane_group;
 mod pane_state;
 mod pane_text;
 mod perform_queue;
+mod port_forward;
 mod probe_log;
 #[cfg(test)]
 mod redraw_guard;

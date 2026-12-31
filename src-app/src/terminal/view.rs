@@ -1641,6 +1641,7 @@ pub enum TerminalEvent {
     Notice(String),
     NoticeOver(&'static str),
     OpenMarkdownPath(std::path::PathBuf),
+    OpenForwardedPage(crate::port_forward::Address),
     OpenCodePath {
         path: std::path::PathBuf,
         line: Option<u32>,

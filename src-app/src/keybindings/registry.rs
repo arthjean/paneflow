@@ -602,6 +602,18 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
+        name: "forward_port",
+        factory: || Box::new(crate::ForwardPort),
+        description: "Forward a port of the remote host",
+        group: ShortcutGroup::Workspaces,
+    },
+    ActionMeta {
+        name: "close_port_forward",
+        factory: || Box::new(crate::ClosePortForward),
+        description: "Close a port forward",
+        group: ShortcutGroup::Workspaces,
+    },
+    ActionMeta {
         name: "open_settings",
         factory: || Box::new(OpenSettings),
         description: "Settings",

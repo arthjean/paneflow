@@ -2,7 +2,8 @@ pub(super) mod remote;
 #[cfg(test)]
 pub(crate) use remote::DialedHost;
 pub(crate) use remote::{
-    RemoteChange, RemoteHost, RemoteHosts, RemoteTabKey, RemoteWorkspace, THIS_COMPUTER,
+    ForwardNews, ForwardRow, RemoteChange, RemoteHost, RemoteHosts, RemoteTabKey, RemoteWorkspace,
+    THIS_COMPUTER,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -817,6 +818,7 @@ impl PaneFlowApp {
         for message in self.remote_hosts.take_refusals() {
             self.show_toast(message, cx);
         }
+        self.tell_the_forward_news(cx);
         if let Some(until) = self.remote_hosts.action_to_watch() {
             let left = until.saturating_duration_since(std::time::Instant::now());
             cx.spawn(async move |app, cx| {

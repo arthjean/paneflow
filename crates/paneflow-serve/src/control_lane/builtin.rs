@@ -329,6 +329,8 @@ mod tests {
                 "fork_conversation",
                 "check_for_updates",
                 "clone_repository",
+                "forward_port",
+                "close_port_forward",
                 "enter_mode",
                 "exit_mode",
                 "exit_all_modes",

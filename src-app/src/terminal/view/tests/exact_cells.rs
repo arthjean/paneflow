@@ -354,6 +354,34 @@ fn a_link_rewritten_in_place_opens_its_new_address(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
+fn a_local_page_of_a_remote_pane_is_asked_for_through_a_forward(cx: &mut gpui::TestAppContext) {
+    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&asked);
+    cx.update(|_, cx| {
+        cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| {
+            if let TerminalEvent::OpenForwardedPage(address) = event {
+                seen.borrow_mut().push(address.page_at(9));
+            }
+        })
+        .detach();
+    });
+    terminal.update(cx, |view, _| {
+        view.terminal.remote = true;
+        view.open_url = |url| panic!("{url} opened on this computer");
+    });
+    let link = "\x1b[3;1H\x1b]8;;http://127.0.0.1:3000/app\x1b\\open\x1b]8;;\x1b\\";
+    paint(&terminal, cx, &format!("\x1b[2J{link}\x1b[5;1H1"));
+    let position = at(&terminal, cx, 2, 1.5);
+    cx.simulate_mouse_move(position, None, link_modifiers());
+    assert!(hovered_uri(&terminal, cx).is_some());
+    cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
+    cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
+    settle_until(cx, "the asked page", |_| !asked.borrow().is_empty());
+    assert_eq!(*asked.borrow(), ["http://localhost:9/app"]);
+}
+
+#[gpui::test]
 fn a_program_reads_the_cell_under_the_pointer_at_every_size(cx: &mut gpui::TestAppContext) {
     use paneflow_api::methods::surface::{MouseAction, SurfaceEvent};
     use paneflow_terminal_ghostty as ghostty;

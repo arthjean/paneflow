@@ -227,6 +227,13 @@ pub(crate) fn rounded_toast_button(
 
 impl PaneFlowApp {
     pub(crate) fn open_external_url(&mut self, url: String, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if cx.has_global::<crate::external_open::OpenedPages>() {
+            cx.global_mut::<crate::external_open::OpenedPages>()
+                .0
+                .push(url);
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let Err(err) = crate::external_open::open_url_off_thread(url).await else {
                 return;

@@ -704,6 +704,9 @@ impl RemoteHosts {
                             ) {
                                 app.handle_terminal_event(source.clone(), event, cx);
                             }
+                            if let TerminalEvent::OpenForwardedPage(address) = event {
+                                app.forward_port_of(&id, address.clone(), true, cx);
+                            }
                             if matches!(event, TerminalEvent::RemoteSessionMissing)
                                 && let Some(host) = app.remote_hosts.live(&id)
                                 && host

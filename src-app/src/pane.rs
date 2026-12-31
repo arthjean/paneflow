@@ -202,6 +202,7 @@ fn redraw_group_on_change(
         | TerminalEvent::Notice(_)
         | TerminalEvent::NoticeOver(_)
         | TerminalEvent::OpenMarkdownPath(_)
+        | TerminalEvent::OpenForwardedPage(_)
         | TerminalEvent::OpenCodePath { .. }
         | TerminalEvent::PickCodePath { .. }
         | TerminalEvent::TreeFileDropped { .. }

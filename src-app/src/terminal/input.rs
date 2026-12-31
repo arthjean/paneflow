@@ -1207,18 +1207,27 @@ impl TerminalView {
             HyperlinkSource::Osc8 | HyperlinkSource::Regex => {
                 let link = link.clone();
                 let open_url = self.open_url;
+                let remote = self.terminal.remote;
                 cx.spawn(async move |this, cx| {
-                    let opened = smol::unblock(move || {
-                        let link = address_now
+                    let link = smol::unblock(move || {
+                        address_now
                             .and_then(|answer| answer.recv_timeout(PRESSED_LINK_PATIENCE).ok()?)
-                            .unwrap_or(link);
-                        if link.is_openable {
-                            open_url(link.uri)
-                        } else {
-                            Ok(())
-                        }
-                    });
-                    let Err(err) = opened.await else {
+                            .unwrap_or(link)
+                    })
+                    .await;
+                    if !link.is_openable {
+                        return;
+                    }
+                    let forwarded = remote
+                        .then(|| crate::port_forward::Address::of_a_local_page(&link.uri))
+                        .flatten();
+                    if let Some(address) = forwarded {
+                        let _ = this.update(cx, |_, cx| {
+                            cx.emit(TerminalEvent::OpenForwardedPage(address));
+                        });
+                        return;
+                    }
+                    let Err(err) = smol::unblock(move || open_url(link.uri)).await else {
                         return;
                     };
                     log::warn!("terminal: open URL failed: {err}");

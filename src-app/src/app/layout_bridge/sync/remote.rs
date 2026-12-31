@@ -29,6 +29,7 @@ pub(crate) struct RemoteHosts {
     action_timer: Option<Instant>,
     close_asked: Option<RemoteWorkspace>,
     reopening: Option<Reopening>,
+    forward_news: Vec<ForwardNews>,
 }
 
 struct Reopening {
@@ -37,10 +38,12 @@ struct Reopening {
 }
 
 mod detached;
+mod forwards;
 mod tabs;
 mod view;
 
 pub(crate) use detached::RemoteWorkspace;
+pub(crate) use forwards::{ForwardNews, ForwardRow};
 pub(crate) use tabs::{RemoteChange, RemoteTabKey};
 pub(in crate::app::layout_bridge) use view::{PageDrawing, RemotePage, Route};
 
@@ -78,6 +81,7 @@ pub(crate) struct RemoteHost {
     server: Option<HostInstanceToken>,
     control: Option<Link>,
     shortcuts: ShortcutTable,
+    forwards: forwards::Forwards,
     pub(crate) error: Option<String>,
     unsaid: Vec<(String, view::Dropped)>,
 }
@@ -121,6 +125,7 @@ impl RemoteHost {
             server: None,
             control: None,
             shortcuts: ShortcutTable::default(),
+            forwards: Default::default(),
             dial: None,
             new_questions: None,
             questions: None,
@@ -251,6 +256,7 @@ impl RemoteHost {
     }
 
     fn reset(&mut self) {
+        self.end_the_forwards();
         self.stop_asking();
         self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.dial = None;
@@ -278,6 +284,7 @@ impl RemoteHost {
         self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.questions = None;
         self.opening = None;
+        self.forwards.route.lead_to(None);
         if self.declined.load(Ordering::Acquire) {
             self.stop_dialing(REFUSED);
             return;
@@ -300,6 +307,7 @@ impl RemoteHost {
     }
 
     fn stop_dialing(&mut self, reason: &str) {
+        self.end_the_forwards();
         self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.stop_asking();
         self.dial = None;
@@ -324,6 +332,7 @@ impl RemoteHost {
             }
             self.control = Some(link);
         }
+        self.lead_the_forwards();
         self.server = server;
     }
 
@@ -501,6 +510,7 @@ impl RemoteHosts {
             crate::window_state::record_disconnected_host(&item.host.id, false);
             crate::window_state::record_collapsed_host(&item.host.id, false);
             crate::window_state::keep_folded_sessions(&item.host.id, |_| false);
+            item.end_the_forwards();
             item.drop_the_actions_due(view::Dropped::ConnectionLost);
             self.unsaid.append(&mut item.unsaid);
         }
@@ -810,7 +820,7 @@ impl RemoteHosts {
         }
         self.show_the_opened_sessions();
         self.reopen_the_last_host();
-        changed
+        self.read_the_forwards() | changed
     }
 }
 
