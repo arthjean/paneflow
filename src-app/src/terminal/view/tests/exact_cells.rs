@@ -590,6 +590,21 @@ fn quick_look_finds_the_files_on_screen_in_reading_order(cx: &mut gpui::TestAppC
         ]
     );
 
+    let folder_shown = folder.path().join("out");
+    paint(
+        &terminal,
+        cx,
+        &format!(
+            "\x1b[2J\x1b[Hcd {}\r\n...\\out ../gone/out ...\\gone.md C:\\...\\gone\\a.rs",
+            folder_shown.display()
+        ),
+    );
+    assert_eq!(
+        quick_looked(&terminal, cx),
+        [],
+        "a folder or a missing file"
+    );
+
     terminal.update(cx, |view, _| view.terminal.remote = true);
     paint(
         &terminal,

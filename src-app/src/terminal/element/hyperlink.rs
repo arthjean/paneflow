@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use paneflow_git::user_open::OpenRefused;
@@ -293,7 +293,18 @@ fn named_path(path_str: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     Some(candidate)
 }
 
+fn has_an_impossible_name(path: &Path) -> bool {
+    cfg!(windows)
+        && path.components().any(|component| match component {
+            Component::Normal(name) => name.to_string_lossy().trim_matches([' ', '.']).is_empty(),
+            _ => false,
+        })
+}
+
 fn existing_file(candidate: &Path) -> Option<PathBuf> {
+    if has_an_impossible_name(candidate) {
+        return None;
+    }
     let _shares = match paneflow_git::user_open::refuse_a_hidden_share(candidate) {
         Ok(shares) => shares,
         Err(error) => {
