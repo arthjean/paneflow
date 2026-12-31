@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::io::{self, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -35,7 +36,7 @@ pub(super) enum Given {
 
 #[derive(Default)]
 pub(crate) struct SurfaceFileDrag(
-    pub(super) RefCell<Option<DragOrigin>>,
+    pub(super) Rc<RefCell<Option<DragOrigin>>>,
     pub(super) RefCell<Option<Arc<Offer>>>,
 );
 
@@ -518,7 +519,6 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::rc::Rc;
     use std::time::Instant;
 
     use gpui::{
@@ -1025,6 +1025,7 @@ mod tests {
         let shown = carried.shown_paths().unwrap();
         assert_eq!(shown.len(), 1);
         assert!(shown[0].ends_with("far.txt"));
+        assert!(carried.has_a_picture());
         assert!(!shown[0].exists(), "it was copied before the drop");
 
         assert_eq!(carried.drop_on_the_folder(pane.desktop.path()), None);
@@ -1047,6 +1048,7 @@ mod tests {
         fs::create_dir_all(notes.join("deep")).unwrap();
         fs::write(notes.join("deep").join("note.txt"), "a note").unwrap();
         let carried = drag_the_first_row_out(&mut pane, "notes", cx);
+        assert!(carried.has_a_picture());
         assert_eq!(carried.drop_on_the_folder(pane.desktop.path()), None);
         let note = pane.desktop.path().join("notes/deep/note.txt");
         assert_eq!(wait_for_the_copy(&note), "a note");
@@ -1069,6 +1071,7 @@ mod tests {
             fs::canonicalize(&shown[0]).unwrap(),
             fs::canonicalize(&near).unwrap()
         );
+        assert!(carried.has_a_picture());
         assert_eq!(carried.drop_on_the_folder(pane.desktop.path()), None);
         let dropped = pane.desktop.path().join("near.txt");
         assert_eq!(wait_for_the_copy(&dropped), "from here");

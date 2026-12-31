@@ -2,9 +2,15 @@
 mod copy;
 mod offer;
 #[cfg(windows)]
+mod picture;
+#[cfg(windows)]
 pub(super) mod windows;
 
+#[cfg(windows)]
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{Context, ExternalDragPayload, FileDragPaths};
@@ -16,6 +22,9 @@ pub(super) use offer::Offer;
 
 const NOT_READY: &str = "Paneflow is still reading this item. Drag it again in a moment.";
 const ONLY_FROM_HERE: &str = "On this system, you can drag out only the files of this computer. Open the file to copy it here.";
+
+#[cfg(windows)]
+const ICON_SIDE: f32 = 32.0;
 
 static OUTSIDE: Mutex<Option<Arc<Offer>>> = Mutex::new(None);
 
@@ -97,19 +106,44 @@ impl TerminalView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let position = event.event.position;
+        let origin = Rc::clone(&event.drag(cx).0);
         let inside = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
-        if inside.contains(&position) && !windows::is_covered(window) {
+        if !inside.contains(&event.event.position) {
+            self.leave_the_window_with(&origin, window, cx);
             return;
         }
-        let Some(origin) = event.drag(cx).0.borrow_mut().take() else {
+        let Some(own) = windows::WindowInFront::of(window) else {
+            return;
+        };
+        cx.spawn_in(window, async move |view, cx| {
+            if own.is_covered() {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.leave_the_window_with(&origin, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn leave_the_window_with(
+        &mut self,
+        origin: &RefCell<Option<DragOrigin>>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_active_drag() {
+            return;
+        }
+        let Some(origin) = origin.borrow_mut().take() else {
             return;
         };
         cx.stop_active_drag(window);
         let offer = Offer::new(origin);
         leaves_with(Some(Arc::clone(&offer)));
         let (tell, told) = futures::channel::oneshot::channel();
-        windows::start(offer, move |ended| {
+        let side = (ICON_SIDE * window.scale_factor()).round() as i32;
+        windows::start(offer, side, move |ended| {
             leaves_with(None);
             let _ = tell.send(ended);
         });

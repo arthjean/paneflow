@@ -7,16 +7,17 @@ use std::sync::Arc;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_FAIL,
-    E_NOTIMPL, HWND, OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
+    E_INVALIDARG, E_NOTIMPL, HANDLE, HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
 };
 use windows::Win32::System::Com::{
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
-    IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+    IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource,
-    IDropSource_Impl, OleInitialize, OleUninitialize,
+    CF_HDROP, CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop,
+    IDropSource, IDropSource_Impl, OleDuplicateData, OleInitialize, OleUninitialize,
+    ReleaseStgMedium,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{DROPFILES, SHCreateStdEnumFmtEtc};
@@ -28,6 +29,7 @@ use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 
 use super::offer::{Announced, Offer};
+use super::picture::Picture;
 
 const HEADER: usize = size_of::<DROPFILES>();
 
@@ -42,14 +44,20 @@ fn process_under_the_pointer() -> Option<(HWND, u32)> {
     }
 }
 
-pub(super) fn is_covered(window: &gpui::Window) -> bool {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return false;
-    };
-    let RawWindowHandle::Win32(own) = handle.as_raw() else {
-        return false;
-    };
-    process_under_the_pointer().is_some_and(|(shown, _)| shown.0 as isize != own.hwnd.get())
+pub(super) struct WindowInFront(isize);
+
+impl WindowInFront {
+    pub(super) fn of(window: &gpui::Window) -> Option<Self> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(own) => Some(Self(own.hwnd.get())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_covered(&self) -> bool {
+        process_under_the_pointer().is_some_and(|(shown, _)| shown.0 as isize != self.0)
+    }
 }
 
 struct SharedInput {
@@ -109,8 +117,65 @@ impl Gesture {
     }
 }
 
+struct Kept {
+    format: FORMATETC,
+    medium: STGMEDIUM,
+}
+
+impl Kept {
+    fn answers(&self, asked: &FORMATETC) -> bool {
+        self.format.cfFormat == asked.cfFormat && self.format.tymed & asked.tymed != 0
+    }
+
+    fn copy(&self) -> Result<STGMEDIUM> {
+        let u = if self.medium.tymed == TYMED_ISTREAM.0 as u32 {
+            STGMEDIUM_0 {
+                pstm: unsafe { self.medium.u.pstm.clone() },
+            }
+        } else {
+            let copied = unsafe {
+                OleDuplicateData(
+                    HANDLE(self.medium.u.hGlobal.0),
+                    CLIPBOARD_FORMAT(self.format.cfFormat),
+                    GMEM_MOVEABLE,
+                )
+            };
+            if copied.is_invalid() {
+                return Err(Error::from_thread());
+            }
+            STGMEDIUM_0 {
+                hGlobal: HGLOBAL(copied.0),
+            }
+        };
+        Ok(STGMEDIUM {
+            tymed: self.medium.tymed,
+            u,
+            ..Default::default()
+        })
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        unsafe { ReleaseStgMedium(&mut self.medium) };
+    }
+}
+
 #[implement(IDataObject)]
-struct Files(Rc<Gesture>);
+struct Files {
+    gesture: Rc<Gesture>,
+    kept: RefCell<Vec<Kept>>,
+}
+
+impl Files {
+    fn of(gesture: &Rc<Gesture>) -> IDataObject {
+        Self {
+            gesture: Rc::clone(gesture),
+            kept: RefCell::default(),
+        }
+        .into()
+    }
+}
 
 #[implement(IDropSource)]
 struct Source(Rc<Gesture>);
@@ -166,12 +231,15 @@ fn medium_holding(bytes: &[u8]) -> Result<STGMEDIUM> {
 impl IDataObject_Impl for Files_Impl {
     fn GetData(&self, asked: *const FORMATETC) -> Result<STGMEDIUM> {
         if !is_the_format(asked) {
-            return Err(DV_E_FORMATETC.into());
+            let asked = unsafe { asked.as_ref() }.ok_or(E_INVALIDARG)?;
+            let kept = self.kept.borrow();
+            let kept = kept.iter().find(|kept| kept.answers(asked));
+            return kept.ok_or(DV_E_FORMATETC)?.copy();
         }
-        match self.0.path() {
+        match self.gesture.path() {
             Ok(path) => medium_holding(&list_of(&path)),
             Err(reason) => {
-                *self.0.failure.borrow_mut() = Some(reason);
+                *self.gesture.failure.borrow_mut() = Some(reason);
                 Err(E_FAIL.into())
             }
         }
@@ -182,7 +250,9 @@ impl IDataObject_Impl for Files_Impl {
     }
 
     fn QueryGetData(&self, asked: *const FORMATETC) -> HRESULT {
-        if is_the_format(asked) {
+        let is_kept = unsafe { asked.as_ref() }
+            .is_some_and(|asked| self.kept.borrow().iter().any(|kept| kept.answers(asked)));
+        if is_kept || is_the_format(asked) {
             S_OK
         } else {
             DV_E_FORMATETC
@@ -196,15 +266,43 @@ impl IDataObject_Impl for Files_Impl {
         E_NOTIMPL
     }
 
-    fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> {
-        Err(E_NOTIMPL.into())
+    fn SetData(
+        &self,
+        format: *const FORMATETC,
+        medium: *const STGMEDIUM,
+        is_given: BOOL,
+    ) -> Result<()> {
+        let (Some(format), Some(medium)) = (unsafe { (format.as_ref(), medium.as_ref()) }) else {
+            return Err(E_INVALIDARG.into());
+        };
+        let can_be_kept = [TYMED_HGLOBAL, TYMED_ISTREAM]
+            .iter()
+            .any(|kind| kind.0 as u32 == medium.tymed);
+        if !is_given.as_bool() || !can_be_kept {
+            return Err(E_NOTIMPL.into());
+        }
+        let given = Kept {
+            format: *format,
+            medium: medium.clone(),
+        };
+        let mut kept = self.kept.borrow_mut();
+        let before = kept
+            .iter_mut()
+            .find(|kept| kept.format.cfFormat == format.cfFormat);
+        match before {
+            Some(before) => *before = given,
+            None => kept.push(given),
+        }
+        Ok(())
     }
 
     fn EnumFormatEtc(&self, direction: u32) -> Result<IEnumFORMATETC> {
         if direction != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
-        unsafe { SHCreateStdEnumFmtEtc(&[format()]) }
+        let mut formats = vec![format()];
+        formats.extend(self.kept.borrow().iter().map(|kept| kept.format));
+        unsafe { SHCreateStdEnumFmtEtc(&formats) }
     }
 
     fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
@@ -238,13 +336,17 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
-fn drag(offer: Arc<Offer>, window: u32) -> std::result::Result<(), String> {
+fn drag(offer: Arc<Offer>, side: i32, window: u32) -> std::result::Result<(), String> {
     offer.offered().as_ref().map_err(Clone::clone)?;
-    match offer.announced() {
-        Announced::Item { .. } => {}
+    let (path, is_a_folder, is_here) = match offer.announced() {
+        Announced::Item {
+            path,
+            is_a_folder,
+            is_here,
+        } => (path, is_a_folder, is_here),
         Announced::Refused(reason) => return Err(reason),
         Announced::NotYet | Announced::Nothing => return Ok(()),
-    }
+    };
     unsafe { OleInitialize(None) }.map_err(|error| error.message())?;
     let gesture = Rc::new(Gesture {
         offer,
@@ -253,7 +355,16 @@ fn drag(offer: Arc<Offer>, window: u32) -> std::result::Result<(), String> {
         }),
         failure: RefCell::new(None),
     });
-    let files: IDataObject = Files(Rc::clone(&gesture)).into();
+    let files = Files::of(&gesture);
+    let picture = Picture {
+        path: &path,
+        is_a_folder,
+        is_here,
+        side,
+    };
+    if let Err(error) = picture.show_with(&files) {
+        log::warn!("drag: no picture under the pointer: {error}");
+    }
     let source: IDropSource = Source(Rc::clone(&gesture)).into();
     let mut effect = DROPEFFECT_NONE;
     let ended = unsafe { DoDragDrop(&files, &source, DROPEFFECT_COPY, &mut effect) };
@@ -280,10 +391,9 @@ impl Carried {
     }
 
     pub(in crate::terminal) fn shown_paths(&self) -> Result<Vec<std::path::PathBuf>> {
-        use windows::Win32::System::Ole::ReleaseStgMedium;
         use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
-        let files: IDataObject = Files(Rc::clone(&self.0)).into();
+        let files = Files::of(&self.0);
         unsafe {
             let mut medium = files.GetData(&format())?;
             let list = HDROP(medium.u.hGlobal.0);
@@ -299,13 +409,55 @@ impl Carried {
         }
     }
 
+    pub(in crate::terminal) fn has_a_picture(&self) -> bool {
+        use windows::Win32::System::Memory::GlobalSize;
+        use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
+
+        const DRAWN_IMAGE_HEADER: usize = 24;
+
+        let Announced::Item {
+            path,
+            is_a_folder,
+            is_here,
+        } = self.0.offer.announced()
+        else {
+            return false;
+        };
+        let files = Files::of(&self.0);
+        let picture = Picture {
+            path: &path,
+            is_a_folder,
+            is_here,
+            side: 48,
+        };
+        picture.show_with(&files).unwrap();
+        let bits = FORMATETC {
+            cfFormat: unsafe { RegisterClipboardFormatW(windows::core::w!("DragImageBits").0) }
+                as u16,
+            ..format()
+        };
+        unsafe {
+            let Ok(mut medium) = files.GetData(&bits) else {
+                return false;
+            };
+            let memory = medium.u.hGlobal;
+            let held =
+                std::slice::from_raw_parts(GlobalLock(memory).cast::<u8>(), GlobalSize(memory));
+            let pixels = held.get(DRAWN_IMAGE_HEADER..).unwrap_or_default();
+            let is_painted = pixels.len() >= 48 * 48 * 4 && pixels.iter().any(|byte| *byte != 0);
+            let _ = GlobalUnlock(memory);
+            ReleaseStgMedium(&mut medium);
+            is_painted && files.QueryGetData(&bits) == S_OK
+        }
+    }
+
     pub(in crate::terminal) fn drop_on_the_folder(&self, folder: &Path) -> Option<String> {
         use windows::Win32::Foundation::POINTL;
         use windows::Win32::System::Ole::IDropTarget;
         use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
         use windows::core::HSTRING;
 
-        let files: IDataObject = Files(Rc::clone(&self.0)).into();
+        let files = Files::of(&self.0);
         unsafe {
             let item: IShellItem =
                 SHCreateItemFromParsingName(&HSTRING::from(folder), None).unwrap();
@@ -325,6 +477,7 @@ impl Carried {
 
 pub(super) fn start(
     offer: Arc<Offer>,
+    side: i32,
     ended: impl FnOnce(std::result::Result<(), String>) + Send + 'static,
 ) {
     if cfg!(test) {
@@ -333,7 +486,7 @@ pub(super) fn start(
     let window = unsafe { GetCurrentThreadId() };
     let started = std::thread::Builder::new()
         .name("paneflow-drag".to_owned())
-        .spawn(move || ended(drag(offer, window)));
+        .spawn(move || ended(drag(offer, side, window)));
     if let Err(error) = started {
         log::warn!("drag: {error}");
     }
