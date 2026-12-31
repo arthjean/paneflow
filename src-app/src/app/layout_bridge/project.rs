@@ -87,14 +87,7 @@ impl PaneFlowApp {
                 self.layout.tabs.insert(model_tab.id, tab.id);
                 tab.project_name(model_tab.name.as_deref());
                 tab.bind_worktree(saved_worktree(model_tab));
-                let (root, saved) = self.project_tab_tree(model_tab, app_ws, cx);
-                tab.root = root;
-                tab.saved_layout = saved;
-                tab.floating = self.project_layers(model_tab, app_ws, cx);
-                tab.floating_zoomed = model_tab
-                    .floating_zoomed
-                    .and_then(|pane| self.layout.pane(pane));
-                mark_panes(&tab, cx);
+                self.project_tab_panes(&mut tab, model_tab, app_ws, cx);
                 tabs.push(tab);
             }
             tabs_removed |= !old_tabs.is_empty();
@@ -113,6 +106,23 @@ impl PaneFlowApp {
         if tabs_removed || !removed.is_empty() {
             self.release_removed_workspaces(removed, had_workspaces, cx);
         }
+    }
+
+    pub(super) fn project_tab_panes(
+        &mut self,
+        tab: &mut Tab,
+        model_tab: &paneflow_layout::Tab,
+        app_ws: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let (root, saved) = self.project_tab_tree(model_tab, app_ws, cx);
+        tab.root = root;
+        tab.saved_layout = saved;
+        tab.floating = self.project_layers(model_tab, app_ws, cx);
+        tab.floating_zoomed = model_tab
+            .floating_zoomed
+            .and_then(|pane| self.layout.pane(pane));
+        mark_panes(tab, cx);
     }
 
     fn hand_over_the_moved_terminals(&mut self, cx: &mut Context<Self>) {

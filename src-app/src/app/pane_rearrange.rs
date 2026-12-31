@@ -135,7 +135,7 @@ impl PaneFlowApp {
         if self.settings_section.is_some() || self.pending_split_palette().is_some() {
             return None;
         }
-        let tab = self.active_workspace()?.active_tab();
+        let tab = self.shown_tab()?;
         if tab.saved_layout.is_some() {
             return None;
         }

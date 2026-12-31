@@ -13,7 +13,7 @@ pub(crate) enum PaneMotion {
 
 impl LayoutBridge {
     fn slot_reached(&self, from: SlotId, motion: PaneMotion) -> Option<SlotId> {
-        let tab = self.model.state().tab_of_slot(from)?;
+        let tab = self.state_of(from.0).tab_of_slot(from)?;
         match motion {
             PaneMotion::Toward(toward) => {
                 tab.slot_toward(from, toward, false, |slot| tab.seen_rank(slot))

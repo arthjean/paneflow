@@ -253,7 +253,7 @@ impl PaneFlowApp {
         if self.settings_section.is_some() || self.pending_split_palette().is_some() {
             return None;
         }
-        let tab = self.active_workspace()?.active_tab();
+        let tab = self.shown_tab()?;
         let full = tab.saved_layout.as_ref().or(tab.root.as_ref())?;
         let zoomed = tab
             .saved_layout

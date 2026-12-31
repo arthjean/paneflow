@@ -185,6 +185,13 @@ pub(crate) fn display_neighbor(order: &[usize], idx: usize) -> Option<usize> {
 
 impl PaneFlowApp {
     pub(crate) fn shown_workspace_idx(&self) -> Option<usize> {
+        if self.remote_hosts.active() {
+            return None;
+        }
+        self.local_workspace_idx()
+    }
+
+    pub(crate) fn local_workspace_idx(&self) -> Option<usize> {
         shown_index(
             &self.workspaces,
             self.active_idx,
@@ -219,7 +226,7 @@ impl PaneFlowApp {
         if space == self.active_space || !is_declared(&self.cached_config, space.as_ref()) {
             return false;
         }
-        let shown_before = self.shown_workspace_idx();
+        let shown_before = self.local_workspace_idx();
         let target = enter_space(
             &self.workspaces,
             self.active_idx,
@@ -341,7 +348,7 @@ impl PaneFlowApp {
         {
             return;
         }
-        let shown = self.shown_workspace_idx() == Some(idx);
+        let shown = self.local_workspace_idx() == Some(idx);
         let order = Self::compute_display_order(&self.workspaces, self.active_space.as_ref());
         let neighbor = display_neighbor(&order, idx);
         let keeps_environment = environment_differs(

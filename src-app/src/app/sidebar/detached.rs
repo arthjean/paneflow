@@ -14,7 +14,7 @@ use crate::ui_primitives::AnimatedHoverExt;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuItem};
 
 const DETACHED_MARK_SIZE: Pixels = px(11.);
-pub(super) const REMOTE_NOT_CONNECTED: &str = "That server is not connected.";
+pub(crate) const REMOTE_NOT_CONNECTED: &str = "That server is not connected.";
 const DETACHED_BADGE_OPACITY: f32 = 0.6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

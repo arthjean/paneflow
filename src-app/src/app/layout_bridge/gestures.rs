@@ -36,8 +36,21 @@ pub(crate) fn terminal_definition() -> SurfaceDefinition {
     }
 }
 
+fn plain_remote_pane(launch: &SurfaceLaunch) -> Result<paneflow_layout::NewPane, String> {
+    if launch.command.is_some() || launch.shell.is_some() {
+        return Err(super::remote_grid::LOCAL_ONLY.to_string());
+    }
+    Ok(super::remote_grid::new_remote_pane())
+}
+
 impl PaneFlowApp {
     pub(crate) fn settle_layout_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = |pane: &Entity<PaneGroup>| {
+            self.remote_hosts.active() && !self.runs_on_the_shown_host(pane)
+        };
+        if self.pending_pane_focus.as_ref().is_some_and(elsewhere) {
+            return;
+        }
         if let Some(pane) = self.pending_pane_focus.take() {
             pane.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -90,13 +103,18 @@ impl PaneFlowApp {
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
         cx: &mut Context<Self>,
-    ) -> Result<Entity<TerminalView>, String> {
+    ) -> Result<Option<Entity<TerminalView>>, String> {
         self.adopt_layout(cx);
         let Some(target_id) = self.layout.pane_id(target) else {
             return Err("That pane no longer exists".to_string());
         };
         let command = launch.command.clone();
-        let pane = self.reserve_terminal_pane(Some(target), profile, launch, cx);
+        let remote = crate::layout_ids::is_alias(target_id.0);
+        let pane = if remote {
+            plain_remote_pane(&launch)?
+        } else {
+            self.reserve_terminal_pane(Some(target), profile, launch, cx)
+        };
         let surface = pane.surfaces[0].id;
         let applied = self.apply_layout_op(
             Op::Split {
@@ -118,7 +136,11 @@ impl PaneFlowApp {
                 _ => "That pane no longer exists".to_string(),
             });
         }
+        if remote {
+            return Ok(None);
+        }
         self.launched_terminal(surface, command.as_deref(), cx)
+            .map(Some)
     }
 
     fn reserve_terminal_pane(
@@ -183,14 +205,19 @@ impl PaneFlowApp {
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
         cx: &mut Context<Self>,
-    ) -> Result<Entity<TerminalView>, String> {
+    ) -> Result<Option<Entity<TerminalView>>, String> {
         self.adopt_layout(cx);
         let tab = self
-            .active_workspace()
+            .shown_workspace()
             .and_then(|ws| self.layout.tab_id(ws.active_tab().id))
             .ok_or_else(|| "No active tab".to_string())?;
         let command = launch.command.clone();
-        let pane = self.reserve_terminal_pane(source, profile, launch, cx);
+        let remote = crate::layout_ids::is_alias(tab.0);
+        let pane = if remote {
+            plain_remote_pane(&launch)?
+        } else {
+            self.reserve_terminal_pane(source, profile, launch, cx)
+        };
         let surface = pane.surfaces[0].id;
         self.apply_layout_op(
             Op::OpenFloating {
@@ -207,7 +234,11 @@ impl PaneFlowApp {
             }
             _ => "The floating pane could not be opened".to_string(),
         })?;
+        if remote {
+            return Ok(None);
+        }
         self.launched_terminal(surface, command.as_deref(), cx)
+            .map(Some)
     }
 
     pub(crate) fn close_pane_through_model(
@@ -340,15 +371,12 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> Option<crate::layout::LayoutTree> {
         self.adopt_layout(cx);
-        let tab = self.active_workspace()?.active_tab().id;
+        let tab = self.shown_workspace()?.active_tab().id;
         let tab = self.layout.tab_id(tab)?;
         let op = self.pane_move_op(source, target, edge)?;
         let now_ms = self.layout.ms_at(std::time::Instant::now());
-        let mut preview = self
-            .layout
-            .model
-            .clone()
-            .with_ids(self.layout.model.ids().fork());
+        let model = self.layout.model_of(tab.0);
+        let mut preview = model.clone().with_ids(model.ids().fork());
         preview.apply(op, now_ms).ok()?;
         let tab = preview.state().tab(tab)?;
         if tab.zoomed.is_some() {
@@ -406,7 +434,7 @@ impl PaneFlowApp {
             (
                 model_direction(direction),
                 if before { Edge::Before } else { Edge::After },
-                paneflow_layout::SlotId(self.layout.model.reserve()),
+                paneflow_layout::SlotId(self.layout.reserve_near(target.0)),
             )
         });
         match self.apply_layout_op(
@@ -438,7 +466,7 @@ impl PaneFlowApp {
         surface: &PaneSurface,
     ) -> Option<paneflow_layout::SlotId> {
         let id = self.layout.surface_id_of(super::surface_entity(surface))?;
-        let place = self.layout.model.state().find_surface(id)?;
+        let place = self.layout.state_of(id.0).find_surface(id)?;
         Some(paneflow_layout::SlotId(place.pane.0))
     }
 
@@ -469,12 +497,15 @@ impl PaneFlowApp {
         shell: Option<String>,
         spawner: super::Spawner,
         cx: &mut Context<Self>,
-    ) -> Option<PaneSurface> {
+    ) -> Result<Option<PaneSurface>, OpError> {
         self.adopt_layout(cx);
-        let pane = self.layout.pane_id(pane)?;
-        let surface = self
-            .layout
-            .reserve_surface(terminal_definition_in(folder, shell), spawner);
+        let pane = self.layout.pane_id(pane).ok_or(OpError::NotFound)?;
+        let surface = if crate::layout_ids::is_alias(pane.0) {
+            super::remote_grid::new_remote_surface()
+        } else {
+            self.layout
+                .reserve_surface(terminal_definition_in(folder, shell), spawner)
+        };
         let id = surface.id;
         self.apply_layout_op(
             Op::AddSurface {
@@ -482,9 +513,8 @@ impl PaneFlowApp {
                 surface: Box::new(surface),
             },
             cx,
-        )
-        .ok()?;
-        self.layout.surface(id)
+        )?;
+        Ok(self.layout.surface(id))
     }
 
     pub(crate) fn close_surface_through_model(
@@ -498,7 +528,7 @@ impl PaneFlowApp {
         if self
             .layout
             .pane_id(pane)
-            .is_none_or(|pane| self.layout.model.state().slot(pane).is_none())
+            .is_none_or(|pane| self.layout.state_of(pane.0).slot(pane).is_none())
         {
             return;
         }
@@ -506,7 +536,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn undoable_at_the_server(&self) -> i64 {
-        if self.layout.sync.is_live() {
+        if self.layout.sync.is_live() || self.remote_hosts.active() {
             WINDOW_UNDOABLE_SECS
         } else {
             0
@@ -681,6 +711,9 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.undo_close_at_the_remote_host(tab, cx) {
+            return;
+        }
         let reopening_tab = match tab {
             Some(tab) => Some(tab),
             None if self.layout.sync.is_live() => None,

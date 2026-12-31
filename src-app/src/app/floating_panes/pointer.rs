@@ -101,7 +101,7 @@ impl PaneFlowApp {
     }
 
     fn put_back_floating_window(&mut self, layer: LayerId, start: Share, cx: &mut Context<Self>) {
-        self.layout.sync.hold_layer(layer, None);
+        self.hold_layer(layer, None);
         self.floating_windows.hold(layer, start);
         cx.notify();
     }
@@ -144,7 +144,7 @@ impl PaneFlowApp {
         if drag.follow(event.position, grid.size) {
             let window = drag.window;
             if let Some(place) = drag.due(Instant::now()) {
-                self.layout.sync.hold_layer(window, Some(place));
+                self.hold_layer(window, Some(place));
             }
             cx.notify();
         }

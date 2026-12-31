@@ -2,12 +2,13 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Entity, Hsla, Pixels, Point, Render, ScrollHandle, Subscription, Task, WeakEntity,
+    Entity, Hsla, Pixels, Point, Render, ScrollHandle, Stateful, Subscription, Task, WeakEntity,
     WindowControlArea, canvas, point,
 };
 use paneflow_config::schema::TabPlacement;
 
 use super::*;
+use crate::app::layout_bridge::sync::{RemoteChange, RemoteTabKey, RemoteWorkspace};
 use crate::ui_primitives::AnimatedHoverExt as _;
 use crate::ui_primitives::interface_style::{self, Shape};
 
@@ -38,7 +39,6 @@ const INACTIVE_WINDOW_TEXT: f32 = 0.5;
 const SPRING_BLINK_AFTER: Duration = Duration::from_millis(330);
 const SPRING_BLINK_STEP: Duration = Duration::from_millis(80);
 const SPRING_OPEN_AFTER: Duration = Duration::from_millis(650);
-const ONBOARDING_TAB: u64 = u64::MAX;
 const SWITCH_WORKSPACE_LABEL: &str = "Switch workspace";
 const NEW_TAB_LABEL: &str = "New tab";
 
@@ -126,6 +126,20 @@ impl TabNeighbors {
     }
 }
 
+struct StripTab {
+    name: String,
+    id: u64,
+    text: crate::tab_text::TabText,
+    signals: tab_row::TabSignals,
+    selected: bool,
+    renaming: bool,
+    muted: bool,
+    offset: f32,
+    lifted: bool,
+    sprung: bool,
+    window_active: bool,
+}
+
 fn transposed(position: Point<Pixels>) -> Point<Pixels> {
     point(position.y, position.x)
 }
@@ -143,7 +157,7 @@ fn host_name() -> SharedString {
 
 impl PaneFlowApp {
     pub(crate) fn tab_placement(&self) -> TabPlacement {
-        if self.settings_section.is_some() || self.remote_hosts.active() {
+        if self.settings_section.is_some() {
             TabPlacement::Left
         } else {
             self.cached_config.resolved_tab_placement()
@@ -420,15 +434,22 @@ impl PaneFlowApp {
             this.open_workspace_switcher(window, cx);
         });
         let onboarding = self.onboarding_fills_the_panel(cx);
+        let elsewhere = self
+            .remote_hosts
+            .shown()
+            .and_then(|at| self.remote_hosts.names(&at));
         let (icon, title) = if onboarding {
             (
                 "icons/gallery-vertical-end.svg",
                 Some(SharedString::from("Onboarding")),
             )
         } else {
-            let title = self
-                .active_workspace()
-                .map(|ws| SharedString::from(ws.sidebar_title().to_owned()));
+            let title = match &elsewhere {
+                Some((_, title)) => Some(SharedString::from(title.clone())),
+                None => self
+                    .active_workspace()
+                    .map(|ws| SharedString::from(ws.sidebar_title().to_owned())),
+            };
             ("icons/folder-open.svg", title)
         };
         let named = title.filter(|_| self.tab_strip.window_width >= WORKSPACE_BUTTON_FROM_WINDOW);
@@ -441,7 +462,8 @@ impl PaneFlowApp {
                 .on_activate(press)
                 .into_any_element();
         };
-        let host = (!onboarding).then(host_name);
+        let host = (!onboarding)
+            .then(|| elsewhere.map_or_else(host_name, |(host, _)| SharedString::from(host)));
         let strength = if window.is_window_active() {
             1.
         } else {
@@ -525,7 +547,8 @@ impl PaneFlowApp {
             || NEW_TAB_LABEL.to_owned(),
             |key| format!("{NEW_TAB_LABEL}  {key}"),
         );
-        let inactive = self.shown_workspace_idx().is_none() || self.onboarding_fills_the_panel(cx);
+        let inactive = (!self.remote_hosts.active() && self.shown_workspace_idx().is_none())
+            || self.onboarding_fills_the_panel(cx);
         let group = "tab-strip-new-tab-group";
         div()
             .flex_none()
@@ -570,10 +593,24 @@ impl PaneFlowApp {
         if self.onboarding_fills_the_panel(cx) {
             return Some(self.render_strip_onboarding_tab(ui, window, cx));
         }
-        let ws_idx = self.shown_workspace_idx()?;
-        let ws = self.workspaces.get(ws_idx)?;
-        let ids: Vec<u64> = ws.tabs().iter().map(|tab| tab.id).collect();
-        let active = ws.active_tab_idx();
+        let at = self.remote_hosts.shown();
+        let (ids, active): (Vec<u64>, usize) = match &at {
+            Some(at) => {
+                let (_, layout) = self.remote_hosts.layout_at(at)?;
+                let ids = layout
+                    .tabs
+                    .iter()
+                    .map(|tab| RemoteTabKey::of(at, tab.id).id(0))
+                    .collect();
+                (ids, layout.active_tab)
+            }
+            None => {
+                let ws = self.active_workspace()?;
+                let ids = ws.tabs().iter().map(|tab| tab.id).collect();
+                (ids, ws.active_tab_idx())
+            }
+        };
+        let ws_idx = self.shown_workspace_idx();
         let active_id = ids.get(active).copied();
         if self.tab_strip.revealed != active_id {
             self.tab_strip.revealed = active_id;
@@ -583,14 +620,17 @@ impl PaneFlowApp {
         let quiet = |index: usize| index != active && hovered != ids.get(index).copied();
         let window_active = window.is_window_active();
         let tabs: Vec<AnyElement> = (0..ids.len())
-            .map(|index| {
+            .filter_map(|index| {
                 let neighbors = TabNeighbors {
                     index,
                     last: index + 1 == ids.len(),
                     quiet: quiet(index),
                     quiet_before: index.checked_sub(1).is_some_and(quiet),
                 };
-                self.render_strip_tab(ws_idx, neighbors, window_active, ui, cx)
+                match &at {
+                    Some(at) => self.render_remote_strip_tab(at, neighbors, window_active, ui, cx),
+                    None => Some(self.render_strip_tab(ws_idx?, neighbors, window_active, ui, cx)),
+                }
             })
             .collect();
         Some(
@@ -670,8 +710,9 @@ impl PaneFlowApp {
                             .child(title),
                     )
                     .child(div().flex_none().w(px(TAB_CLOSE_ROOM * reveal)));
-                let button =
-                    (reveal > 0.).then(|| strip_close_button(ONBOARDING_TAB, reveal, ui, close));
+                let button = (reveal > 0.).then(|| {
+                    strip_close_button("strip-tab-close-onboarding".into(), reveal, ui, close)
+                });
                 tab.extend(
                     [
                         interface_style::scoped(tab_shape, || sidebar_tab_surface(ui, glass)),
@@ -724,6 +765,149 @@ impl PaneFlowApp {
             self.sidebar_tab_drag
                 .row_offset(tab_id, cx.has_active_drag(), now)
         };
+        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            if let Some((ws_idx, tab_idx)) = this.sidebar_tab_position(tab_id) {
+                this.commit_rename(cx);
+                this.close_workspace_tab(ws_idx, tab_idx, window, cx);
+            }
+        });
+        let sprung = self
+            .tab_strip
+            .spring
+            .as_ref()
+            .is_some_and(|(spring, _)| spring.tab_id == tab_id && spring.lit(now));
+        let face = StripTab {
+            name: tab_id.to_string(),
+            id: tab_id,
+            text,
+            signals,
+            selected,
+            renaming,
+            muted: tab.muted,
+            offset,
+            lifted,
+            sprung,
+            window_active,
+        };
+        let card = |shell| {
+            if renaming {
+                shell
+            } else {
+                self.with_tab_card(shell, tab_hover_card::CardKey::Strip(key))
+            }
+        };
+        let dress = |shell: Stateful<gpui::Div>| {
+            card(shell)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.sidebar_tab_drag.press(tab_id, transposed(e.position));
+                    }),
+                )
+                .on_drag(
+                    TabDrag {
+                        workspace_id: ws_id,
+                        tab_id,
+                    },
+                    |_, _, _, cx| cx.new(|_| gpui::EmptyView),
+                )
+                .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    let Some((ws_idx, tab_idx)) = this.sidebar_tab_position(tab_id) else {
+                        return;
+                    };
+                    if matches!(e, ClickEvent::Mouse(m) if m.down.click_count == 2) {
+                        this.begin_tab_rename(ws_idx, tab_idx, cx);
+                    } else {
+                        this.select_workspace_tab(ws_idx, tab_idx, window, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_aux_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    if e.is_right_click()
+                        && let Some(position) = e.mouse_position()
+                    {
+                        cx.stop_propagation();
+                        this.open_strip_tab_menu(key, position, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    if this.renaming_tab != Some(key) {
+                        return;
+                    }
+                    match e.keystroke.key.as_str() {
+                        "enter" => this.commit_rename(cx),
+                        "escape" => this.renaming_tab = None,
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+        };
+        let body = self.render_strip_tab_face(face, ui, dress, close);
+
+        let app = cx.weak_entity();
+        let measured = !self.tab_strip.sidebar_open;
+        strip_slot(&tab_id.to_string(), tab_id, neighbors, ui, cx)
+            .child(body)
+            .when(cx.has_active_drag(), |slot| {
+                let slot = slot.child(self.render_strip_drop_zone(ws_idx, tab_idx, false, ui, cx));
+                if neighbors.last {
+                    slot.child(self.render_strip_drop_zone(ws_idx, tab_idx + 1, true, ui, cx))
+                } else {
+                    slot
+                }
+            })
+            .when(measured, |slot| {
+                slot.child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            let _ = app.update(cx, |this, _| {
+                                if tab_idx == 0 {
+                                    this.sidebar_tab_drag.drops.clear_groups();
+                                }
+                                this.sidebar_tab_drag.record_rect(
+                                    tab_id,
+                                    RowRect {
+                                        top: f32::from(bounds.origin.x),
+                                        height: f32::from(bounds.size.width),
+                                    },
+                                );
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_strip_tab_face(
+        &self,
+        tab: StripTab,
+        ui: crate::theme::ColorPalette,
+        dress: impl FnOnce(Stateful<gpui::Div>) -> Stateful<gpui::Div>,
+        close: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        let StripTab {
+            name,
+            id,
+            text,
+            signals,
+            selected,
+            renaming,
+            muted,
+            offset,
+            lifted,
+            sprung,
+            window_active,
+        } = tab;
         let notifications = self.cached_config.notifications;
         let light = ui.background.l > 0.5;
         let (card_width, card_height) = (ICON_CARD_WIDTH, ICON_CARD_HEIGHT);
@@ -731,7 +915,7 @@ impl PaneFlowApp {
             && !signals.fan_panes.is_empty())
         .then(|| {
             pane_fan::render_pane_fan(
-                tab_id,
+                id,
                 &signals.fan_panes,
                 pane_fan::FanAlert::of(signals.state),
                 pane_fan::FanStyle {
@@ -754,7 +938,7 @@ impl PaneFlowApp {
         });
         let tab_shape = self.strip_tab_shape();
         let glass = self.cached_config.glass_panes_enabled();
-        let group = SharedString::from(format!("strip-tab-group-{tab_id}"));
+        let group = SharedString::from(format!("strip-tab-group-{name}"));
         let strength = if window_active {
             1.
         } else {
@@ -766,11 +950,12 @@ impl PaneFlowApp {
         } else {
             ui.text_muted_color.opacity(strength)
         };
+        let title_name = name.clone();
         let title = if renaming {
             self.inline_rename_field(ui)
         } else {
             div()
-                .debug_selector(move || format!("strip-tab-title-{tab_id}"))
+                .debug_selector(move || format!("strip-tab-title-{title_name}"))
                 .flex_1()
                 .min_w_0()
                 .truncate()
@@ -784,7 +969,7 @@ impl PaneFlowApp {
                 )
         };
         let working = signals.state == crate::pane_state::PaneState::Working;
-        let muted_mark = tab.muted && !working;
+        let muted_mark = muted && !working;
         let look = loader::LoaderLook::of(&self.cached_config);
         let loader_color = look.color(loader::shared_accent(signals.working_agents), ink);
         if working {
@@ -795,25 +980,15 @@ impl PaneFlowApp {
         } else {
             0.
         };
-        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            if let Some((ws_idx, tab_idx)) = this.sidebar_tab_position(tab_id) {
-                this.commit_rename(cx);
-                this.close_workspace_tab(ws_idx, tab_idx, window, cx);
-            }
-        });
         let hover_fill = sidebar_row_hover_color();
         let raised = selected && !renaming;
-        let sprung = self
-            .tab_strip
-            .spring
-            .as_ref()
-            .is_some_and(|(spring, _)| spring.tab_id == tab_id && spring.lit(now));
         let raw = SharedString::from(text.raw.clone());
 
+        let shell_name = format!("strip-tab-{name}");
+        let close_name = SharedString::from(format!("strip-tab-close-{name}"));
         let shell = div()
-            .id(SharedString::from(format!("strip-tab-{tab_id}")))
-            .debug_selector(move || format!("strip-tab-{tab_id}"))
+            .id(SharedString::from(shell_name.clone()))
+            .debug_selector(move || shell_name)
             .group(group)
             .relative()
             .size_full()
@@ -825,55 +1000,7 @@ impl PaneFlowApp {
             .aria_label(raw)
             .aria_selected(selected)
             .aria_description(SIDEBAR_ROW_MENU_HINT)
-            .when(!renaming, |shell| {
-                self.with_tab_card(shell, tab_hover_card::CardKey::Strip(key))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.sidebar_tab_drag.press(tab_id, transposed(e.position));
-                }),
-            )
-            .on_drag(
-                TabDrag {
-                    workspace_id: ws_id,
-                    tab_id,
-                },
-                |_, _, _, cx| cx.new(|_| gpui::EmptyView),
-            )
-            .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                let Some((ws_idx, tab_idx)) = this.sidebar_tab_position(tab_id) else {
-                    return;
-                };
-                if matches!(e, ClickEvent::Mouse(m) if m.down.click_count == 2) {
-                    this.begin_tab_rename(ws_idx, tab_idx, cx);
-                } else {
-                    this.select_workspace_tab(ws_idx, tab_idx, window, cx);
-                }
-                cx.notify();
-            }))
-            .on_aux_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                if e.is_right_click()
-                    && let Some(position) = e.mouse_position()
-                {
-                    cx.stop_propagation();
-                    this.open_strip_tab_menu(key, position, cx);
-                }
-            }))
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                if this.renaming_tab != Some(key) {
-                    return;
-                }
-                match e.keystroke.key.as_str() {
-                    "enter" => this.commit_rename(cx),
-                    "escape" => this.renaming_tab = None,
-                    _ => return,
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }))
+            .map(dress)
             .when(sprung, |shell| {
                 shell.child(interface_style::scoped(tab_shape, || {
                     sidebar_tab_fill(hover_fill)
@@ -920,7 +1047,8 @@ impl PaneFlowApp {
                         sidebar_tab_fill(hover_fill.opacity(reveal))
                     })
                 });
-                let button = (reveal > 0.).then(|| strip_close_button(tab_id, reveal, ui, close));
+                let button =
+                    (reveal > 0.).then(|| strip_close_button(close_name, reveal, ui, close));
                 tab.extend(
                     hover
                         .into_iter()
@@ -936,7 +1064,7 @@ impl PaneFlowApp {
             .size_full()
             .child(
                 div()
-                    .id(SharedString::from(format!("strip-tab-raise-{tab_id}")))
+                    .id(SharedString::from(format!("strip-tab-raise-{name}")))
                     .absolute()
                     .inset_0()
                     .animated_toggle(raised, move |card, lift| {
@@ -950,73 +1078,66 @@ impl PaneFlowApp {
                     .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),
             )
             .child(shell);
-        let body = if lifted {
+        if lifted {
             gpui::deferred(body)
                 .with_priority(tab_drag::LIFTED_ROW_LAYER)
                 .into_any_element()
         } else {
             body.into_any_element()
-        };
+        }
+    }
 
-        let app = cx.weak_entity();
-        let measured = !self.tab_strip.sidebar_open;
-        div()
-            .id(SharedString::from(format!("strip-slot-{tab_id}")))
-            .relative()
-            .flex_initial()
-            .w(px(TAB_WIDTH))
-            .min_w(px(TAB_MIN_WIDTH))
-            .h_full()
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                let strip = &mut this.tab_strip;
-                if *hovered {
-                    strip.hovered = Some(tab_id);
-                } else if strip.hovered == Some(tab_id) {
-                    strip.hovered = None;
-                }
-                cx.notify();
-            }))
-            .when(neighbors.divider_before(), |slot| {
-                slot.child(strip_divider(ui).left_0())
-            })
-            .when(neighbors.divider_after(), |slot| {
-                slot.child(strip_divider(ui).right_0())
-            })
-            .child(body)
-            .when(cx.has_active_drag(), |slot| {
-                let slot = slot.child(self.render_strip_drop_zone(ws_idx, tab_idx, false, ui, cx));
-                if neighbors.last {
-                    slot.child(self.render_strip_drop_zone(ws_idx, tab_idx + 1, true, ui, cx))
-                } else {
-                    slot
-                }
-            })
-            .when(measured, |slot| {
-                slot.child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            let _ = app.update(cx, |this, _| {
-                                if tab_idx == 0 {
-                                    this.sidebar_tab_drag.drops.clear_groups();
-                                }
-                                this.sidebar_tab_drag.record_rect(
-                                    tab_id,
-                                    RowRect {
-                                        top: f32::from(bounds.origin.x),
-                                        height: f32::from(bounds.size.width),
-                                    },
-                                );
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-            })
-            .into_any_element()
+    fn render_remote_strip_tab(
+        &self,
+        at: &RemoteWorkspace,
+        neighbors: TabNeighbors,
+        window_active: bool,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (item, layout) = self.remote_hosts.layout_at(at)?;
+        let tab = layout.tabs.get(neighbors.index)?;
+        let tab_id = tab.id;
+        let key = RemoteTabKey::of(at, tab_id);
+        let name = format!("{}-{}", at.host, tab_id.get());
+        let renaming = self.remote_rows.renames_tab(at, tab_id) && !self.tab_strip.sidebar_open;
+        let face = StripTab {
+            name: name.clone(),
+            id: key.id(0),
+            text: remote_rows::remote_tab_text(
+                item,
+                tab,
+                crate::pane_text::prefer_generated_titles(cx),
+            ),
+            signals: self.remote_signals(item, at, tab, cx),
+            selected: neighbors.index == layout.active_tab,
+            renaming,
+            muted: tab.extras.muted,
+            offset: 0.,
+            lifted: false,
+            sprung: false,
+            window_active,
+        };
+        let closed = at.clone();
+        let close = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.commit_rename(cx);
+            this.change_remote(&closed, RemoteChange::CloseTab(tab_id), cx);
+        });
+        let dress = |shell: Stateful<gpui::Div>| {
+            let shell = if renaming {
+                shell
+            } else {
+                self.with_tab_card(shell, tab_hover_card::CardKey::RemoteStrip(key))
+            };
+            remote_rows::remote_tab_gestures(shell, at, tab_id, cx)
+        };
+        let body = self.render_strip_tab_face(face, ui, dress, close);
+        Some(
+            strip_slot(&name, key.id(0), neighbors, ui, cx)
+                .child(body)
+                .into_any_element(),
+        )
     }
 
     fn render_strip_drop_zone(
@@ -1131,6 +1252,37 @@ impl PaneFlowApp {
     }
 }
 
+fn strip_slot(
+    name: &str,
+    id: u64,
+    neighbors: TabNeighbors,
+    ui: crate::theme::ColorPalette,
+    cx: &Context<PaneFlowApp>,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("strip-slot-{name}")))
+        .relative()
+        .flex_initial()
+        .w(px(TAB_WIDTH))
+        .min_w(px(TAB_MIN_WIDTH))
+        .h_full()
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            let strip = &mut this.tab_strip;
+            if *hovered {
+                strip.hovered = Some(id);
+            } else if strip.hovered == Some(id) {
+                strip.hovered = None;
+            }
+            cx.notify();
+        }))
+        .when(neighbors.divider_before(), |slot| {
+            slot.child(strip_divider(ui).left_0())
+        })
+        .when(neighbors.divider_after(), |slot| {
+            slot.child(strip_divider(ui).right_0())
+        })
+}
+
 fn strip_divider(ui: crate::theme::ColorPalette) -> gpui::Div {
     div()
         .absolute()
@@ -1141,24 +1293,18 @@ fn strip_divider(ui: crate::theme::ColorPalette) -> gpui::Div {
 }
 
 fn strip_close_button(
-    tab_id: u64,
+    name: SharedString,
     reveal: f32,
     ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    sidebar_glyph_button(
-        SharedString::from(format!("strip-tab-close-{tab_id}")),
-        "icons/close.svg",
-        "Close tab".into(),
-        ui,
-        on_press,
-    )
-    .absolute()
-    .right(px(TAB_CLOSE_INSET))
-    .top(px(TAB_CLOSE_INSET))
-    .opacity(reveal)
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .into_any_element()
+    sidebar_glyph_button(name, "icons/close.svg", "Close tab".into(), ui, on_press)
+        .absolute()
+        .right(px(TAB_CLOSE_INSET))
+        .top(px(TAB_CLOSE_INSET))
+        .opacity(reveal)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .into_any_element()
 }
 
 #[cfg(test)]

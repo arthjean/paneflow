@@ -176,9 +176,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn toggle_primary_sidebar(&mut self, cx: &mut Context<Self>) {
-        if self.cached_config.resolved_tab_placement().is_horizontal()
-            && !self.remote_hosts.active()
-        {
+        if self.cached_config.resolved_tab_placement().is_horizontal() {
             if self.settings_section.is_some() {
                 self.close_settings(cx);
             }
@@ -350,11 +348,10 @@ impl Render for PaneFlowApp {
         ) {
             window.request_animation_frame();
         }
+        let remote_message = self.show_the_remote_page(window, cx);
         let onboarding = self.onboarding_placement(cx);
         let terminal_surface_mounted = onboarding != Some(Placement::WholePanel)
-            && self
-                .active_workspace()
-                .is_some_and(|ws| ws.active_tab().has_panes());
+            && self.shown_tab().is_some_and(|tab| tab.has_panes());
         let is_window_active = window.is_window_active();
         let shell_color = if is_window_active {
             theme.title_bar_color
@@ -498,147 +495,6 @@ impl Render for PaneFlowApp {
             cx,
         );
 
-        if let Some(page) = self.remote_hosts.render(window, cx) {
-            self.sync_window_title(window, cx);
-            #[cfg(any(target_os = "macos", test))]
-            self.sync_native_menu(window, cx);
-            self.mark_viewed_records_seen(window.is_window_active(), cx);
-            self.settle_the_rename_focus(window, cx);
-            let width = self.sidebar_width();
-            self.title_bar.update(cx, |bar, _| {
-                bar.brand_home = BrandHome::TitleBar;
-                bar.menu_anchor_y = None;
-                bar.workspace_name = None;
-                bar.app_icon_share = app_icon_share;
-                bar.sidebar_hidden_share = panel_edge_share;
-                bar.compact_rail_width = compact_rail_width;
-                bar.panes_beside_menu = false;
-                bar.diff_dock_open = Some(false);
-                bar.detached = true;
-            });
-            let (brand, trailing) = self.title_bar.update(cx, |bar, cx| {
-                (
-                    bar.render_brand(window, cx),
-                    bar.render_trailing_sized(title_bar_h, None, window, cx),
-                )
-            });
-            let mut content = div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .font_family("Geist")
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(content_top)
-                        .overflow_hidden()
-                        .child(self.title_bar.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .when(self.primary_sidebar_visible(), |row| {
-                            row.child(SidebarView::faded_column(
-                                sidebar_view.into(),
-                                width,
-                                width,
-                                1.,
-                                content_top,
-                            ))
-                        })
-                        .child(
-                            div()
-                                .debug_selector(|| "remote-panel".into())
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .pt(content_top)
-                                .when(flush_shell, |panel| {
-                                    panel
-                                        .bg(ui.background)
-                                        .rounded_tl(flush_panel_radius(
-                                            flush_window_corners.top_left,
-                                        ))
-                                        .rounded_tr(flush_panel_radius(
-                                            flush_window_corners.top_right,
-                                        ))
-                                })
-                                .child(page),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h(leading_controls_h)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .child(brand),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .h(title_bar_h)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .child(trailing),
-                );
-            if self.primary_sidebar_visible() {
-                content = content.child(self.render_sidebar_title_actions(
-                    ui,
-                    0.,
-                    width,
-                    leading_controls_h,
-                    1.,
-                    cx,
-                ));
-            }
-            if self.quit_dialog.is_some() {
-                content = content.child(self.render_quit_dialog(window, cx));
-            }
-            if self.unsaved_dialog.is_some() {
-                content = content.child(self.render_unsaved_dialog(window, cx));
-            }
-            content = content.children(self.render_set_aside_dialog(window, cx));
-            if self.sidebar_selection.dialog_open() {
-                content = content.child(self.render_selection_close_dialog(window, cx));
-            }
-            if let Some(menu) = self.detached_menu_shown() {
-                content = content.child(self.render_detached_menu(menu, window, cx));
-            }
-            content = content.children(self.render_host_dialogs(window, cx));
-            content = content.children(self.render_key_mode_badge(ui));
-            if let Some(toast) = self.shown_toast(self.primary_sidebar_visible()) {
-                content = content.child(self.render_toast(&toast, ui, window, cx));
-            }
-            let content = Self::menu_bar_actions(content, cx)
-                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    this.window_touched = true;
-                    this.handle_client_shortcut(event, window, cx);
-                }))
-                .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
-                    this.handle_client_key_up(event, cx);
-                }));
-            return crate::window_chrome::csd::client_side_window_shell(
-                content,
-                window,
-                app_backdrop_bg,
-                ui.divider_color,
-            )
-            .into_any_element();
-        }
         self.settle_dock_restore_focus(window, cx);
         self.settle_diff_dock_picker_focus(window, cx);
         self.settle_layout_focus(window, cx);
@@ -668,7 +524,8 @@ impl Render for PaneFlowApp {
         self.settle_the_rename_focus(window, cx);
         self.prune_stale_split_palette(cx);
         self.ensure_pane_palette_for_empty_workspace(cx);
-        if (self.active_workspace().is_none() || onboarding == Some(Placement::WholePanel))
+        if !self.remote_hosts.active()
+            && (self.active_workspace().is_none() || onboarding == Some(Placement::WholePanel))
             && self.settings_section.is_none()
             && (window.focused(cx).is_none() || self.settings_focus.is_focused(window))
         {
@@ -699,7 +556,10 @@ impl Render for PaneFlowApp {
             let page = self.render_onboarding(main_panel_width, window, cx);
             self.render_terminal_card(page, flush_card_top, !self.diff_dock_beside_grid())
                 .into_any_element()
-        } else if let Some(ws) = self.active_workspace() {
+        } else if let Some(message) = remote_message {
+            self.render_terminal_card(message, flush_card_top, !self.diff_dock_beside_grid())
+                .into_any_element()
+        } else if let Some(ws) = self.shown_workspace() {
             if ws.active_tab().has_panes() {
                 let root = ws.active_tab().root.as_ref();
                 let app_weak = cx.weak_entity();
@@ -770,7 +630,7 @@ impl Render for PaneFlowApp {
                 .into_any_element()
         };
         let whole_panel_card = self.settings_section.is_none()
-            && (onboarding == Some(Placement::WholePanel) || self.active_workspace().is_none());
+            && (onboarding == Some(Placement::WholePanel) || self.shown_workspace().is_none());
         let main_content = match onboarding {
             Some(Placement::BesideThePanes) => {
                 let page = self.render_onboarding(main_panel_width * ONBOARDING_SHARE, window, cx);
@@ -923,8 +783,15 @@ impl Render for PaneFlowApp {
         let ws_name = if self.settings_section.is_some() || rounded_panes_up {
             None
         } else {
-            self.active_workspace()
-                .map(|ws| ws.sidebar_title().to_owned())
+            match self.remote_hosts.shown() {
+                Some(at) => self
+                    .remote_hosts
+                    .names(&at)
+                    .map(|(host, title)| format!("{host} / {title}")),
+                None => self
+                    .active_workspace()
+                    .map(|ws| ws.sidebar_title().to_owned()),
+            }
         };
         let update_pill = self.update_pill();
         let diff_dock_toggle = self
@@ -1560,12 +1427,9 @@ impl Render for PaneFlowApp {
         }
 
         if self.pane_menu_open.as_ref().is_some_and(|menu| {
-            menu.pane.upgrade().is_none_or(|pane| {
-                !self
-                    .workspaces
-                    .iter()
-                    .any(|ws| ws.any_pane(|leaf| *leaf == pane))
-            })
+            menu.pane
+                .upgrade()
+                .is_none_or(|pane| !self.grids().any(|ws| ws.any_pane(|leaf| *leaf == pane)))
         }) {
             self.pane_menu_open = None;
         }

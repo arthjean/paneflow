@@ -353,7 +353,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.diff_dock_visible() {
+        if self.says_it_is_local_only(cx) || !self.diff_dock_visible() {
             return;
         }
         self.open_diff_file_picker(window, cx);
@@ -365,7 +365,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.diff_dock_visible() {
+        if self.says_it_is_local_only(cx) || !self.diff_dock_visible() {
             return;
         }
         self.open_diff_terminal_tab(window, cx);

@@ -313,7 +313,7 @@ impl PaneFlowApp {
                 smol::unblock(crate::fonts::load_catalog).await;
                 let _ = this.update(cx, |this, cx| {
                     if crate::terminal::element::apply_font_config(&this.cached_config) {
-                        for ws in &this.workspaces {
+                        for ws in this.grids() {
                             ws.propagate_config(&this.cached_config, cx);
                         }
                     }

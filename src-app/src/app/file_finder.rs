@@ -171,6 +171,9 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn open_file_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.says_it_is_local_only(cx) {
+            return;
+        }
         if self.file_finder.is_some() {
             self.dismiss_file_finder(window, cx);
             return;

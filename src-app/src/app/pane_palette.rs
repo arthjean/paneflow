@@ -161,6 +161,13 @@ impl Preset {
         matches!(&self.source, PresetSource::Agent(launch) if launch.tmux_compat())
     }
 
+    pub(crate) fn plain_shell() -> Self {
+        Self {
+            label: SHELL_PRESET_LABEL.to_string(),
+            source: PresetSource::Shell,
+        }
+    }
+
     pub(crate) fn ensure_launchable(&self) -> Result<(), String> {
         match &self.source {
             PresetSource::Agent(launch) if !launch.is_installed() => Err(format!(
@@ -223,10 +230,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn pane_palette_presets(&self, ws_idx: usize) -> Vec<Preset> {
-        let mut presets = vec![Preset {
-            label: SHELL_PRESET_LABEL.to_string(),
-            source: PresetSource::Shell,
-        }];
+        let mut presets = vec![Preset::plain_shell()];
         presets.extend(
             AgentLaunch::visible(&self.cached_config)
                 .into_iter()
@@ -349,6 +353,12 @@ impl PaneFlowApp {
         direction: SplitDirection,
         cx: &mut Context<Self>,
     ) {
+        if self.runs_on_the_shown_host(&target) {
+            target.update(cx, |_, cx| {
+                cx.emit(crate::pane_group::PaneEvent::Split(direction));
+            });
+            return;
+        }
         let ws_id = target.read(cx).workspace_id;
         self.commit_rename(cx);
         self.dismiss_transient_surfaces();
@@ -383,7 +393,7 @@ impl PaneFlowApp {
         };
         let ws_id = palette.ws_id;
         let visible = target.upgrade().is_some_and(|target| {
-            self.active_workspace()
+            self.shown_workspace()
                 .is_some_and(|ws| ws.id == ws_id && ws.active_tab().shows_pane(&target))
         });
         if !visible {
@@ -398,7 +408,7 @@ impl PaneFlowApp {
             return None;
         };
         let target = target.upgrade()?;
-        (self.active_workspace()?.id == palette.ws_id).then_some((target, *direction))
+        (self.shown_workspace()?.id == palette.ws_id).then_some((target, *direction))
     }
 
     fn discard_pane_palette(&mut self, cx: &mut Context<Self>) {

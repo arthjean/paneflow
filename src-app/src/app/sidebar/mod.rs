@@ -754,9 +754,6 @@ impl PaneFlowApp {
     }
 
     fn sidebar_header_actions(&self, slots: usize) -> Vec<SidebarHeaderAction> {
-        if self.remote_hosts.active() {
-            return vec![SidebarHeaderAction::NewTab];
-        }
         let mut actions = vec![
             SidebarHeaderAction::Activity,
             SidebarHeaderAction::CommandPalette,

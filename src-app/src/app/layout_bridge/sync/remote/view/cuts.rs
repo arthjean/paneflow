@@ -1,8 +1,12 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{EntityId, TestAppContext, VisualTestContext};
 use paneflow_api::methods::hosts::{Host, HostList};
+use paneflow_config::schema::TabPlacement;
 use paneflow_wire::SilenceLimits;
 use serde_json::{Value, json};
 
@@ -16,6 +20,7 @@ use crate::test_server::{Relay, TestServer, call, listen_until_a_line_comes};
 use crate::workspace::{Workspace as Local, next_workspace_id_in};
 
 mod detached;
+mod grid;
 mod tabs;
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -47,6 +52,7 @@ impl<'a> Lab<'a> {
         cx.run_until_parked();
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
+                app.cached_config.tab_placement = Some(TabPlacement::Left);
                 let id = next_workspace_id_in(None);
                 let terminal = cx.new(|cx| TerminalView::new(id, cx));
                 let pane = app.create_pane(terminal, id, cx);
@@ -439,6 +445,23 @@ impl<'a> Lab<'a> {
         self.pump("the silent pane shown as reconnecting", |_, cx| {
             terminal.read(cx).terminal.host_link == HostLinkState::Reconnecting
         });
+    }
+
+    fn panes_seen_reconnecting(&mut self, panes: &[u64]) -> Rc<RefCell<HashSet<u64>>> {
+        let seen = Rc::new(RefCell::new(HashSet::new()));
+        for pane in panes.iter().copied() {
+            let terminal = self.terminal_of(pane);
+            let seen = Rc::clone(&seen);
+            self.cx.update(|_, cx| {
+                cx.observe(&terminal, move |terminal, cx| {
+                    if terminal.read(cx).terminal.host_link == HostLinkState::Reconnecting {
+                        seen.borrow_mut().insert(pane);
+                    }
+                })
+                .detach();
+            });
+        }
+        seen
     }
 
     fn leave(self) {
@@ -865,7 +888,7 @@ fn a_refused_layout_action_leaves_every_workspace_of_the_server_open(cx: &mut Te
         let route = app.remote_hosts.current.clone().unwrap();
         route.apply(
             &mut app.remote_hosts,
-            split(SlotId(first), Direction::Vertical),
+            &split(SlotId(first), Direction::Vertical),
         );
     });
     lab.pump("the refusal", |app, _| app.toast.is_some());
@@ -1283,12 +1306,13 @@ fn every_pane_catches_up_after_a_short_cut_that_killed_its_connection(cx: &mut T
     let sessions: Vec<_> = panes.iter().map(|pane| lab.session_of(*pane)).collect();
     lab.run_in(panes[0], "before");
     let views = lab.views();
+    let reconnected = lab.panes_seen_reconnecting(&panes);
 
     lab.relay.silence_every_open_wire();
     lab.print_at_the_server(&sessions[0], "meanwhile");
-    for pane in &panes {
-        lab.wait_for_a_reconnecting_pane(*pane);
-    }
+    lab.pump("every silent pane shown as reconnecting", |_, _| {
+        reconnected.borrow().len() == panes.len()
+    });
     lab.wait_for_the_output(panes[0], "meanwhile");
     lab.come_back();
     for (pane, session) in panes.iter().zip(&sessions) {

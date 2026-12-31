@@ -219,16 +219,23 @@ fn is_live(app: &PaneFlowApp) -> bool {
     app.remote_hosts.iter().any(|item| item.is_live())
 }
 
-fn a_saved_machine(
-    rig: &mut Rig<'_>,
-    home: &std::path::Path,
-) -> (
+type SavedMachine = (
     TestServer,
     TestServer,
     Network,
     paneflow_host::pairing::Entry,
     tempfile::TempDir,
-) {
+);
+
+fn a_saved_machine(rig: &mut Rig<'_>, home: &std::path::Path) -> SavedMachine {
+    a_machine_saved_then(rig, home, |_| {})
+}
+
+fn a_machine_saved_then(
+    rig: &mut Rig<'_>,
+    home: &std::path::Path,
+    before_the_window: impl FnOnce(&Network),
+) -> SavedMachine {
     let far_home = tempfile::tempdir().unwrap();
     let address = pairing_address();
     let config = |listen: Vec<String>| {
@@ -253,6 +260,7 @@ fn a_saved_machine(
         "workspace.create",
         json!({"name": "alpha", "cwd": home}),
     );
+    before_the_window(&network);
     attach(rig);
     rig.cx
         .simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
@@ -349,8 +357,8 @@ fn pin_a_host_that_fails_shows_a_warning_that_retries(cx: &mut TestAppContext) {
     }
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
-    let (_far, _near, network, entry, _far_home) = a_saved_machine(&mut rig, &home);
-    network.cut();
+    let (_far, _near, network, entry, _far_home) =
+        a_machine_saved_then(&mut rig, &home, Network::cut);
     let id = network.saved_as_a_host(&entry).id;
     let label = call(&home, "hosts.list", json!({}))["hosts"][0]["label"].clone();
     let failure = |app: &PaneFlowApp| app.remote_hosts.host(&id).and_then(|item| item.failure());

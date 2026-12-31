@@ -50,12 +50,7 @@ impl PaneFlowApp {
                 self.request_quit(cx);
             }
             title_bar::TitleBarEvent::ToggleDiffDock => {
-                if self.remote_hosts.active() {
-                    self.remote_hosts.notice(true);
-                    cx.notify();
-                } else {
-                    self.toggle_diff_dock(cx);
-                }
+                self.toggle_diff_dock(cx);
             }
             title_bar::TitleBarEvent::ToggleMainMenu { anchor, was_open } => {
                 self.dismiss_transient_surfaces();
@@ -195,7 +190,7 @@ impl PaneFlowApp {
                     }),
                     cx,
                 );
-                if added.is_none() {
+                if added.is_err() {
                     self.show_toast(
                         crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
@@ -203,6 +198,11 @@ impl PaneFlowApp {
                 }
             }
             PaneEvent::OpenNewTabMenu => {
+                if self.runs_on_the_shown_host(&pane) {
+                    let presets = vec![crate::app::pane_palette::Preset::plain_shell()];
+                    pane.update(cx, |pane, cx| pane.open_new_tab_menu(presets, cx));
+                    return;
+                }
                 let ws_id = pane.read(cx).workspace_id;
                 let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) else {
                     return;
@@ -271,11 +271,19 @@ impl PaneFlowApp {
                     }),
                     cx,
                 );
+                let added = match added {
+                    Ok(added) => added,
+                    Err(_) => {
+                        self.show_toast(
+                            crate::layout::group_limit_message(
+                                crate::layout::limits().panes_per_group,
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
+                };
                 let Some(PaneSurface::Terminal(terminal)) = added else {
-                    self.show_toast(
-                        crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
-                        cx,
-                    );
                     return;
                 };
                 if let Some(command) = command.as_deref() {
@@ -313,8 +321,9 @@ impl PaneFlowApp {
         edge: Option<DropEdge>,
         cx: &mut Context<Self>,
     ) {
-        let Some(source) = crate::workspace::panes_across(&self.workspaces)
-            .into_iter()
+        let Some(source) = self
+            .grids()
+            .flat_map(crate::workspace::Workspace::collect_panes)
             .find(|p| p.entity_id().as_u64() == source_id)
         else {
             return;

@@ -56,6 +56,7 @@ pub(crate) enum CardKey {
     Strip(TabKey),
     Activity(u64),
     Remote(RemoteTabKey),
+    RemoteStrip(RemoteTabKey),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +70,8 @@ enum CardSide {
 impl CardSide {
     fn of(key: CardKey, placement: TabPlacement) -> Self {
         match (key, placement) {
-            (CardKey::Strip(_), TabPlacement::Below) => Self::Above,
-            (CardKey::Strip(_), _) => Self::Below,
+            (CardKey::Strip(_) | CardKey::RemoteStrip(_), TabPlacement::Below) => Self::Above,
+            (CardKey::Strip(_) | CardKey::RemoteStrip(_), _) => Self::Below,
             (_, TabPlacement::Right) => Self::Left,
             _ => Self::Right,
         }
@@ -245,7 +246,9 @@ impl PaneFlowApp {
     fn card_can_show(&self, key: CardKey) -> bool {
         let on_screen = self.settings_section.is_none()
             && match key {
-                CardKey::Strip(_) => self.tab_strip_shown() && !self.tab_strip.sidebar_open(),
+                CardKey::Strip(_) | CardKey::RemoteStrip(_) => {
+                    self.tab_strip_shown() && !self.tab_strip.sidebar_open()
+                }
                 CardKey::Row(_) | CardKey::Remote(_) => {
                     self.primary_sidebar_visible() && !self.activity_rows_shown()
                 }
@@ -270,7 +273,7 @@ impl PaneFlowApp {
                 let ws = &self.workspaces[ws_idx];
                 Some((ws, &ws.tabs()[tab_idx]))
             }
-            CardKey::Remote(_) => None,
+            CardKey::Remote(_) | CardKey::RemoteStrip(_) => None,
             CardKey::Activity(surface_id) => self.workspaces.iter().find_map(|ws| {
                 ws.tabs()
                     .iter()
@@ -372,7 +375,7 @@ impl PaneFlowApp {
         if !self.card_can_show(key) {
             return None;
         }
-        if let CardKey::Remote(key) = key {
+        if let CardKey::Remote(key) | CardKey::RemoteStrip(key) = key {
             return self.remote_card_content(key, cx);
         }
         let (ws, tab) = self.hovered_tab(key, cx)?;

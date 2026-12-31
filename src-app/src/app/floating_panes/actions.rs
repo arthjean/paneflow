@@ -56,30 +56,34 @@ impl PaneFlowApp {
             .find(|layer| layer.id == id)
     }
 
+    fn grid_tab_holding(&self, pane: &Entity<PaneGroup>) -> Option<&Tab> {
+        self.grids()
+            .map(crate::workspace::Workspace::active_tab)
+            .find(|tab| tab.contains_pane(pane))
+    }
+
     pub(crate) fn toggle_floating_pane(
         &mut self,
         pane: &Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws_idx) = self
-            .workspaces
-            .iter()
-            .position(|ws| ws.active_tab().contains_pane(pane))
-        else {
+        self.cancel_divider_drags(cx);
+        let Some(tab) = self.grid_tab_holding(pane) else {
             return;
         };
-        self.cancel_divider_drags(cx);
-        let tab = self.workspaces[ws_idx].active_tab();
         let floats = tab.layer_of(pane).is_none();
         if floats && tab.tiled().map_or(0, LayoutTree::leaf_count) < 2 {
             self.show_toast(ONLY_PANE_MESSAGE, cx);
             return;
         }
         if tab.is_zoomed() || tab.floating_zoomed.is_some() {
-            self.exit_zoom_through_model(ws_idx, cx);
+            let tab = tab.id;
+            self.exit_zoom_through_model(tab, cx);
         }
         self.adopt_layout(cx);
-        let tab = self.workspaces[ws_idx].active_tab();
+        let Some(tab) = self.grid_tab_holding(pane) else {
+            return;
+        };
         let op = if floats {
             self.float_op(tab, pane)
         } else {
@@ -173,10 +177,10 @@ impl PaneFlowApp {
             tab.visible_layers()
                 .map(|layer| self.floating_windows.place_of(layer)),
         );
-        let zoomed = tab.floating_zoomed.is_some();
+        let zoomed = tab.floating_zoomed.is_some().then_some(tab.id);
         let source = self.focused_or_first_pane(window, cx);
-        if zoomed && let Some(ws_idx) = self.shown_workspace_idx() {
-            self.exit_zoom_through_model(ws_idx, cx);
+        if let Some(tab) = zoomed {
+            self.exit_zoom_through_model(tab, cx);
         }
         match self.open_floating_through_model(
             source.as_ref(),
@@ -319,13 +323,13 @@ impl PaneFlowApp {
         let Some(layer) = tab.layer_of(pane) else {
             return false;
         };
-        let (id, minimized) = (layer.id, layer.minimized);
+        let (id, minimized, tab_id) = (layer.id, layer.minimized, tab.id);
         let covered = tab
             .floating_zoomed
             .as_ref()
             .is_some_and(|zoomed| zoomed != pane);
         if covered {
-            self.exit_zoom_through_model(ws_idx, cx);
+            self.exit_zoom_through_model(tab_id, cx);
         }
         if minimized {
             let pending = self.pending_pane_focus.clone();
@@ -359,7 +363,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn close_floating_window(&mut self, layer: LayerId, cx: &mut Context<Self>) {
-        if floating_window(&self.workspaces, layer).is_none() {
+        if floating_window(self.grids(), layer).is_none() {
             return;
         }
         let _ = self.apply_layout_op(

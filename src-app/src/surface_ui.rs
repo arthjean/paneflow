@@ -98,14 +98,21 @@ pub(crate) fn view_without_terminal<T: 'static>(
             view.declared_type = DeclaredType::of(definition);
             view
         }))),
-        Some(KnownUi::Terminal) | None => {
-            let definition = definition.clone();
-            Some(PaneSurface::Unsupported(cx.new(|cx| UnsupportedView {
-                definition,
-                focus_handle: cx.focus_handle(),
-            })))
-        }
+        Some(KnownUi::Terminal) | None => Some(unsupported(definition, None, cx)),
     }
+}
+
+pub(crate) fn unsupported<T: 'static>(
+    definition: &SurfaceDefinition,
+    note: Option<&'static str>,
+    cx: &mut Context<T>,
+) -> PaneSurface {
+    let definition = definition.clone();
+    PaneSurface::Unsupported(cx.new(|cx| UnsupportedView {
+        definition,
+        note,
+        focus_handle: cx.focus_handle(),
+    }))
 }
 
 pub(crate) fn hides_the_view(surface: &PaneSurface, availability: &Availability) -> bool {
@@ -158,6 +165,7 @@ pub(crate) fn availability_notice(availability: &Availability) -> gpui::Div {
 
 pub struct UnsupportedView {
     pub(crate) definition: SurfaceDefinition,
+    note: Option<&'static str>,
     focus_handle: FocusHandle,
 }
 
@@ -180,6 +188,9 @@ impl UnsupportedView {
     }
 
     pub(crate) fn explanation(&self) -> SharedString {
+        if let Some(note) = self.note {
+            return note.into();
+        }
         let name = self.definition.type_name();
         if known_ui(&self.definition).is_some() {
             return format!("The server draws the type {name}, and it has not started this pane.")

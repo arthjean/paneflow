@@ -338,6 +338,9 @@ impl PaneFlowApp {
         let Some(id) = self.layout.pane_id(pane) else {
             return;
         };
+        if crate::layout_ids::is_alias(id.0) {
+            return;
+        }
         let mut state = self.layout.model.state().clone();
         let Some((ws, tab)) = state.find_slot(id) else {
             return;

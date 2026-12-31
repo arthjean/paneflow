@@ -6,14 +6,18 @@ use crate::layout::LayoutTree;
 use crate::pane_group::PaneGroup;
 
 impl PaneFlowApp {
-    fn model_active_tab(&mut self, ws_idx: usize, cx: &mut Context<Self>) -> Option<TabId> {
+    fn model_tab(&mut self, tab: u64, cx: &mut Context<Self>) -> Option<TabId> {
         self.adopt_layout(cx);
-        let tab = self.workspaces.get(ws_idx)?.active_tab().id;
         self.layout.tab_id(tab)
     }
 
+    fn model_shown_tab(&mut self, cx: &mut Context<Self>) -> Option<TabId> {
+        let tab = self.shown_tab()?.id;
+        self.model_tab(tab, cx)
+    }
+
     fn model_zoomed_pane(&self, tab: TabId) -> Option<Entity<PaneGroup>> {
-        let state = self.layout.model.state();
+        let state = self.layout.state_of(tab.0);
         let (ws, idx) = state.find_tab(tab)?;
         let tab = &state.workspaces[ws].tabs[idx];
         tab.floating_zoomed
@@ -23,11 +27,11 @@ impl PaneFlowApp {
 
     pub(crate) fn zoom_pane_through_model(
         &mut self,
-        ws_idx: usize,
+        tab: u64,
         pane: &Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tab) = self.model_active_tab(ws_idx, cx) else {
+        let Some(tab) = self.model_tab(tab, cx) else {
             return false;
         };
         let Some(pane) = self.layout.pane_id(pane) else {
@@ -45,10 +49,10 @@ impl PaneFlowApp {
 
     pub(crate) fn exit_zoom_through_model(
         &mut self,
-        ws_idx: usize,
+        tab: u64,
         cx: &mut Context<Self>,
     ) -> Option<Entity<PaneGroup>> {
-        let tab = self.model_active_tab(ws_idx, cx)?;
+        let tab = self.model_tab(tab, cx)?;
         let zoomed = self.model_zoomed_pane(tab)?;
         self.apply_layout_op(Op::SetZoom { tab, pane: None }, cx)
             .ok()?;
@@ -59,7 +63,7 @@ impl PaneFlowApp {
         let Some(id) = self.layout.split_ids.get(&split).copied() else {
             return;
         };
-        let ratios = self.workspaces.iter().find_map(|ws| {
+        let ratios = self.grids().find_map(|ws| {
             ws.tabs()
                 .iter()
                 .find_map(|tab| tab.trees().find_map(|root| root.split_ratios(split)))
@@ -86,6 +90,13 @@ impl PaneFlowApp {
         if dragging {
             self.project_layout(cx);
         }
+        let dragging_there = self
+            .shown_remote_workspace()
+            .is_some_and(|ws| ws.active_tab().trees().any(LayoutTree::cancel_resize));
+        if dragging_there {
+            self.remote_hosts.draw_again();
+            self.draw_the_remote_grid(cx);
+        }
     }
 
     pub(crate) fn reveal_pane_through_model(
@@ -109,8 +120,11 @@ impl PaneFlowApp {
             let tab = ws.active_tab();
             tab.is_zoomed() && tab.layer_of(pane).is_none() && !tab.shows_pane(pane)
         });
+        let Some(tab) = self.workspaces.get(ws_idx).map(|ws| ws.active_tab().id) else {
+            return hidden;
+        };
         if hidden {
-            self.exit_zoom_through_model(ws_idx, cx);
+            self.exit_zoom_through_model(tab, cx);
         }
         self.reveal_floating_window(ws_idx, pane, cx) || hidden
     }
@@ -120,10 +134,7 @@ impl PaneFlowApp {
         preset: Preset,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(ws_idx) = self.shown_workspace_idx() else {
-            return false;
-        };
-        let Some(tab) = self.model_active_tab(ws_idx, cx) else {
+        let Some(tab) = self.model_shown_tab(cx) else {
             return false;
         };
         self.apply_layout_op(Op::ApplyPreset { tab, preset }, cx)
@@ -131,10 +142,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn equalize_through_model(&mut self, cx: &mut Context<Self>) {
-        let Some(ws_idx) = self.shown_workspace_idx() else {
-            return;
-        };
-        if let Some(tab) = self.model_active_tab(ws_idx, cx) {
+        if let Some(tab) = self.model_shown_tab(cx) {
             let _ = self.apply_layout_op(Op::Equalize { tab }, cx);
         }
     }

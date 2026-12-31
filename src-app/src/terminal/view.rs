@@ -183,6 +183,12 @@ struct DeferredLaunch {
     pending: Option<crate::terminal::pty_session::PendingTerminalBackend>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct KnownHereAs {
+    pub(crate) workspace: u64,
+    pub(crate) surface: u64,
+}
+
 pub struct TerminalView {
     pub terminal: TerminalState,
     focus_handle: FocusHandle,
@@ -270,6 +276,7 @@ pub struct TerminalView {
     launch: HostedLaunch,
     session_intent: SessionIntent,
     pub(super) remote_link: Option<paneflow_wire::link::Link>,
+    known_here_as: Option<KnownHereAs>,
     attach_epoch: u64,
     saved_scrollback: Option<String>,
     pump_epoch: u64,
@@ -710,7 +717,12 @@ impl TerminalView {
     }
 
     pub(crate) fn surface_id(&self) -> u64 {
-        self.launch.surface_id
+        self.known_here_as
+            .map_or(self.launch.surface_id, |known| known.surface)
+    }
+
+    pub(crate) fn know_here_as(&mut self, known: KnownHereAs) {
+        self.known_here_as = Some(known);
     }
 
     pub(crate) fn claim_terminal(&self) {
@@ -1034,6 +1046,7 @@ impl TerminalView {
             launch,
             session_intent: SessionIntent::Create,
             remote_link: None,
+            known_here_as: None,
             attach_epoch: 0,
             saved_scrollback: None,
             pump_epoch: 0,
@@ -1095,7 +1108,8 @@ impl TerminalView {
     }
 
     pub(crate) fn launch_workspace_id(&self) -> u64 {
-        self.launch.workspace_id
+        self.known_here_as
+            .map_or(self.launch.workspace_id, |known| known.workspace)
     }
 
     pub(crate) fn move_to_workspace(&mut self, workspace_id: u64, on_the_server: WorkspaceId) {

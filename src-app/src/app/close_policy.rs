@@ -38,7 +38,7 @@ pub(crate) fn close_target_tabs(
     target: &CloseTarget,
 ) -> Vec<u64> {
     match target {
-        CloseTarget::FloatingWindow(layer) => floating_window(workspaces, *layer)
+        CloseTarget::FloatingWindow(layer) => floating_window(workspaces.iter(), *layer)
             .filter(|(tab, _)| tab.tiled().is_none() && tab.floating.len() == 1)
             .map(|(tab, _)| vec![tab.id])
             .unwrap_or_default(),
@@ -55,16 +55,22 @@ pub(crate) fn close_target_tabs(
     }
 }
 
-pub(crate) fn floating_window(
-    workspaces: &[crate::workspace::Workspace],
+pub(crate) fn floating_window<'a>(
+    workspaces: impl IntoIterator<Item = &'a crate::workspace::Workspace>,
     layer: paneflow_layout::LayerId,
-) -> Option<(&crate::workspace::Tab, &crate::workspace::FloatingLayer)> {
-    workspaces.iter().flat_map(|ws| ws.tabs()).find_map(|tab| {
-        tab.floating
-            .iter()
-            .find(|held| held.id == layer)
-            .map(|held| (tab, held))
-    })
+) -> Option<(
+    &'a crate::workspace::Tab,
+    &'a crate::workspace::FloatingLayer,
+)> {
+    workspaces
+        .into_iter()
+        .flat_map(|ws| ws.tabs())
+        .find_map(|tab| {
+            tab.floating
+                .iter()
+                .find(|held| held.id == layer)
+                .map(|held| (tab, held))
+        })
 }
 
 fn discard_unsaved(views: Vec<Entity<CodeView>>, cx: &mut gpui::App) {
@@ -80,7 +86,7 @@ impl PaneFlowApp {
         cx: &gpui::App,
     ) -> Vec<Entity<TerminalView>> {
         match target {
-            CloseTarget::FloatingWindow(layer) => floating_window(&self.workspaces, *layer)
+            CloseTarget::FloatingWindow(layer) => floating_window(self.grids(), *layer)
                 .map(|(_, window)| window.tree.collect_leaves())
                 .unwrap_or_default()
                 .iter()

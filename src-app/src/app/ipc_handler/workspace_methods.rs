@@ -423,7 +423,7 @@ impl PaneFlowApp {
             }
         }
 
-        let panes_n = self.active_workspace().map_or(0, |ws| ws.pane_count());
+        let panes_n = self.local_workspace().map_or(0, |ws| ws.pane_count());
         self.save_session(cx);
         cx.notify();
         serde_json::json!({

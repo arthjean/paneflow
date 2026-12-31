@@ -3,7 +3,6 @@ use paneflow_layout::{Slot, TabId, Workspace as RemoteLayout};
 
 use super::detached::REMOTE_NOT_CONNECTED;
 use super::*;
-use crate::agent_launcher::TerminalAgent;
 use crate::app::layout_bridge::sync::{RemoteChange, RemoteHost, RemoteTabKey, RemoteWorkspace};
 use crate::app::menu_icons as icon;
 use crate::pane_state::{PaneState, SeenRecords};
@@ -29,6 +28,15 @@ pub(crate) struct RemoteRows {
     pub(crate) renaming: Option<RemoteRow>,
 }
 
+impl RemoteRow {
+    fn tab(at: &RemoteWorkspace, tab: TabId) -> Self {
+        Self {
+            at: at.clone(),
+            tab: Some(tab),
+        }
+    }
+}
+
 impl RemoteRows {
     pub(super) fn renames_tab(&self, at: &RemoteWorkspace, tab: TabId) -> bool {
         self.renaming
@@ -50,12 +58,6 @@ enum RemoteRowAction {
     MarkUnread,
     MarkRead,
     CloseSession,
-}
-
-struct RemoteSignals {
-    state: PaneState,
-    working: Vec<Option<TerminalAgent>>,
-    fan: Vec<pane_fan::FanPane>,
 }
 
 fn named_pane(tab: &paneflow_layout::Tab) -> Option<Slot<'_>> {
@@ -132,13 +134,13 @@ fn move_items(
 }
 
 impl PaneFlowApp {
-    fn remote_signals(
+    pub(super) fn remote_signals(
         &self,
         item: &RemoteHost,
         at: &RemoteWorkspace,
         tab: &paneflow_layout::Tab,
         cx: &gpui::App,
-    ) -> RemoteSignals {
+    ) -> tab_row::TabSignals {
         let notifications = &self.cached_config.notifications;
         let reports_activity = notifications.tab_activity_enabled();
         let records_seen = cx.try_global::<SeenRecords>();
@@ -174,10 +176,10 @@ impl PaneFlowApp {
                     .and_then(crate::pane_text::program_of_row),
             })
             .collect();
-        RemoteSignals {
+        tab_row::TabSignals {
             state,
-            working,
-            fan,
+            working_agents: working,
+            fan_panes: fan,
         }
     }
 
@@ -345,6 +347,7 @@ impl PaneFlowApp {
                 this.dismiss_transient_surfaces();
                 let was_renaming = this.is_renaming();
                 this.commit_rename(cx);
+                this.tab_strip.close_sidebar();
                 this.remote_hosts.select(&press.host, press.workspace);
                 if !was_renaming {
                     this.toggle_remote_session(&press, cx);
@@ -481,13 +484,15 @@ impl PaneFlowApp {
         layout: &RemoteLayout,
         cx: &gpui::App,
     ) -> Option<SidebarAgentSummary> {
-        let signals: Vec<RemoteSignals> = layout
+        let signals: Vec<tab_row::TabSignals> = layout
             .tabs
             .iter()
             .map(|tab| self.remote_signals(item, at, tab, cx))
             .collect();
         let state = signals.iter().map(|tab| tab.state).max()?;
-        let working = signals.iter().flat_map(|tab| tab.working.iter().copied());
+        let working = signals
+            .iter()
+            .flat_map(|tab| tab.working_agents.iter().copied());
         Some(SidebarAgentSummary {
             state: lane_state_of(state)?,
             count: signals.iter().filter(|tab| tab.state == state).count(),
@@ -520,10 +525,10 @@ impl PaneFlowApp {
         } else {
             text.shown.clone()
         };
-        let RemoteSignals {
+        let tab_row::TabSignals {
             state,
-            working: working_agents,
-            fan,
+            working_agents,
+            fan_panes: fan,
         } = self.remote_signals(item, at, tab, cx);
         let working = state == PaneState::Working;
         let muted = tab.extras.muted && !working;
@@ -609,7 +614,7 @@ impl PaneFlowApp {
         } else {
             sidebar_tab_title(title, None, has_icon)
         });
-        let (opened, closed) = (at.clone(), at.clone());
+        let closed = at.clone();
         let close = cx.listener(move |this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.commit_rename(cx);
@@ -629,30 +634,12 @@ impl PaneFlowApp {
             .when(!renaming, |shell| {
                 self.with_tab_card(shell, tab_hover_card::CardKey::Remote(key))
             })
-            .group(group.clone())
-            .on_activate(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.dismiss_transient_surfaces();
-                let is_double = !compact
-                    && matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count == 2);
-                let row = RemoteRow {
-                    at: opened.clone(),
-                    tab: Some(tab_id),
-                };
-                if is_double {
-                    this.begin_remote_rename(row, cx);
-                } else if this.remote_rows.renaming.as_ref() != Some(&row) {
-                    this.commit_rename(cx);
-                    if !this.remote_hosts.select_tab(&row.at, tab_id) {
-                        this.show_toast(REMOTE_NOT_CONNECTED, cx);
-                    }
-                }
-                cx.notify();
-            }));
+            .group(group.clone());
         let pointed = RemoteRow {
             at: at.clone(),
             tab: (!stands_for_session).then_some(tab_id),
         };
+        let shell = remote_tab_opens(shell, at.clone(), tab_id, !compact, cx);
         let shell = remote_rename_keys(remote_row_menu(shell, pointed, cx), cx);
         let look = loader::LoaderLook::of(&self.cached_config);
         let loader_color = look.color(loader::shared_accent(working_agents), text_color);
@@ -1034,6 +1021,42 @@ fn compact_session_divider(
         .mx(px(sidebar_row_margin_x(0.)))
         .child(remote_row_menu(divider, row, cx))
         .into_any_element()
+}
+
+pub(super) fn remote_tab_gestures(
+    element: Stateful<gpui::Div>,
+    at: &RemoteWorkspace,
+    tab: TabId,
+    cx: &Context<PaneFlowApp>,
+) -> Stateful<gpui::Div> {
+    let element = remote_tab_opens(element, at.clone(), tab, true, cx);
+    remote_rename_keys(remote_row_menu(element, RemoteRow::tab(at, tab), cx), cx)
+}
+
+fn remote_tab_opens(
+    element: Stateful<gpui::Div>,
+    at: RemoteWorkspace,
+    tab_id: TabId,
+    can_rename: bool,
+    cx: &Context<PaneFlowApp>,
+) -> Stateful<gpui::Div> {
+    element.on_activate(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.dismiss_transient_surfaces();
+        let is_double =
+            can_rename && matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count == 2);
+        let row = RemoteRow::tab(&at, tab_id);
+        if is_double {
+            this.begin_remote_rename(row, cx);
+        } else if this.remote_rows.renaming.as_ref() != Some(&row) {
+            this.commit_rename(cx);
+            this.tab_strip.close_sidebar();
+            if !this.remote_hosts.select_tab(&at, tab_id) {
+                this.show_toast(REMOTE_NOT_CONNECTED, cx);
+            }
+        }
+        cx.notify();
+    }))
 }
 
 fn remote_row_menu(

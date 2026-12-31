@@ -7,6 +7,7 @@ mod gestures;
 mod guard;
 mod navigate;
 mod project;
+pub(crate) mod remote_grid;
 mod select;
 mod set_aside;
 mod stage;
@@ -53,6 +54,7 @@ pub(crate) struct LayoutBridge {
     staged_workspaces: HashMap<WorkspaceId, Workspace>,
     held: HashMap<SessionId, HeldSurface>,
     pub(crate) sync: sync::LayoutSync,
+    remote: Option<remote_grid::RemoteGrid>,
     focus_sent: Option<SlotId>,
     focus_awaits_a_close: bool,
 }
@@ -84,6 +86,7 @@ impl LayoutBridge {
             staged_workspaces: HashMap::new(),
             held: HashMap::new(),
             sync: sync::LayoutSync::default(),
+            remote: None,
             focus_sent: None,
             focus_awaits_a_close: false,
         }
@@ -296,15 +299,17 @@ impl LayoutBridge {
         &self,
         member: &Entity<PaneGroup>,
     ) -> Option<EntityId> {
-        let state = self.model.state();
-        let (ws, tab) = state.find_slot(self.pane_id(member)?)?;
+        let member = self.pane_id(member)?;
+        let state = self.state_of(member.0);
+        let (ws, tab) = state.find_slot(member)?;
         let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
         self.panes.get(&focused).map(Entity::entity_id)
     }
 
     pub(crate) fn focused_pane_of_app_tab(&self, app_tab: u64) -> Option<EntityId> {
-        let state = self.model.state();
-        let (ws, tab) = state.find_tab(self.tab_id(app_tab)?)?;
+        let tab = self.tab_id(app_tab)?;
+        let state = self.state_of(tab.0);
+        let (ws, tab) = state.find_tab(tab)?;
         let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
         self.panes.get(&focused).map(Entity::entity_id)
     }
@@ -322,7 +327,7 @@ impl LayoutBridge {
         entity: EntityId,
     ) -> paneflow_config::schema::TerminalExitPolicy {
         self.surface_id_of(entity)
-            .and_then(|surface| self.model.state().surface(surface))
+            .and_then(|surface| self.state_of(surface.0).surface(surface))
             .and_then(|surface| surface.definition.terminal_exit_policy())
             .unwrap_or_default()
     }
@@ -398,6 +403,13 @@ impl LayoutBridge {
                     panes.insert(slot.id);
                     surfaces.extend(slot.surfaces().map(|surface| surface.id));
                 }
+            }
+        }
+        if let Some(grid) = &self.remote {
+            grid.keep_ids(&mut panes, &mut surfaces, &mut splits);
+            for ws in &grid.model.state().workspaces {
+                workspaces.insert(ws.id);
+                tabs.extend(ws.tabs.iter().map(|tab| tab.id));
             }
         }
         let waiting = self.sync.placeholders_in_flight();
@@ -541,6 +553,9 @@ impl PaneFlowApp {
         op: Op,
         cx: &mut Context<Self>,
     ) -> Result<Applied, OpError> {
+        if let Some(outcome) = self.apply_at_the_remote_host(&op, cx) {
+            return outcome;
+        }
         let label = op.label().to_string();
         let wire = op.clone();
         self.apply_layout_with(
@@ -779,7 +794,7 @@ impl PaneFlowApp {
         surface_id: u64,
     ) -> Option<Entity<crate::terminal::TerminalView>> {
         let surface = SurfaceId(surface_id);
-        self.layout.model.state().find_surface(surface)?;
+        self.layout.state_of(surface_id).find_surface(surface)?;
         match self.layout.surfaces.get(&surface)? {
             PaneSurface::Terminal(view) => Some(view.clone()),
             PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => None,

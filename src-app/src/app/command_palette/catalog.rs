@@ -483,7 +483,7 @@ fn move_to_space_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
 }
 
 fn tab_values(app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
-    let Some(workspace) = app.active_workspace() else {
+    let Some(workspace) = app.shown_workspace() else {
         return Vec::new();
     };
     let active = workspace.active_tab_idx();

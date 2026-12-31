@@ -11,7 +11,7 @@ impl PaneFlowApp {
         if target.space == self.active_space {
             return;
         }
-        if let Some(shown) = self.shown_workspace_idx() {
+        if let Some(shown) = self.local_workspace_idx() {
             let id = self.workspaces[shown].id;
             self.space_last_shown.insert(self.active_space.clone(), id);
         }
@@ -22,7 +22,7 @@ impl PaneFlowApp {
         idx: usize,
         cx: &mut Context<Self>,
     ) -> bool {
-        let shown_before = self.shown_workspace_idx();
+        let shown_before = self.local_workspace_idx();
         self.remember_shown_space(idx);
         self.adopt_layout(cx);
         let Some(workspace) = self
@@ -101,7 +101,7 @@ impl PaneFlowApp {
         let Some(surface) = self.layout.surface_id_of(active) else {
             return;
         };
-        let state = self.layout.model.state();
+        let state = self.layout.state_of(surface.0);
         let Some(location) = state.find_surface(surface) else {
             return;
         };

@@ -1667,7 +1667,14 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         target.map(|target| target.surface)
     };
     let first_tab = cx.update(|_, cx| target(app.read(cx), cx));
-    let new_tab = cx.debug_bounds("sidebar-new-tab").expect("the tab button");
+    cx.update(|window, cx| {
+        app.update(cx, |app, _| app.tab_strip.close_sidebar());
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let new_tab = cx
+        .debug_bounds("tab-strip-new-tab")
+        .expect("the tab button");
     cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
     pump(cx, "a second tab on West", &|_, _| {
         remote(1, "workspace.view", json!({"workspace_id": workspace[1]}))["tabs"]

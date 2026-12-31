@@ -127,7 +127,7 @@ impl PaneFlowApp {
         }
         if self.sidebar_cursor_row(cx).is_none() {
             let compact = sidebar_is_compact(self.sidebar_width());
-            self.sidebar_cursor = self.active_workspace().map(|ws| SidebarCursor::Tree {
+            self.sidebar_cursor = self.local_workspace().map(|ws| SidebarCursor::Tree {
                 workspace_id: ws.id,
                 tab_id: compact.then(|| ws.active_tab().id),
             });
@@ -268,7 +268,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ws) = self.active_workspace() {
+        if let Some(ws) = self.shown_workspace() {
             ws.focus_first(window, cx);
         }
         cx.notify();

@@ -260,7 +260,7 @@ impl PaneFlowApp {
                 }
             }
         }
-        if let Some(ws) = self.active_workspace()
+        if let Some(ws) = self.local_workspace()
             && let Some(t) = ws
                 .active_tab()
                 .trees()

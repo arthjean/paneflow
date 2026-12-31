@@ -132,8 +132,8 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let Some(pane) = self
-            .active_workspace()
-            .and_then(|workspace| workspace.active_tab().focused_pane(window, cx))
+            .shown_tab()
+            .and_then(|tab| tab.focused_pane(window, cx))
         else {
             return;
         };

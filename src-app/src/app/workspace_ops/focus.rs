@@ -12,19 +12,18 @@ use crate::{
 
 impl PaneFlowApp {
     pub(crate) fn shown_tab(&self) -> Option<&Tab> {
-        self.active_workspace().map(Workspace::active_tab)
+        self.shown_workspace().map(Workspace::active_tab)
     }
 
     pub(crate) fn pane_grid_mounted(&self) -> bool {
-        !self.remote_hosts.active()
-            && self.settings_section.is_none()
+        self.settings_section.is_none()
             && self.diff_dock.maximized.is_none()
             && self.shown_tab().is_some_and(Tab::has_panes)
     }
 
     pub(crate) fn focus_active_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pane_grid_mounted()
-            && let Some(ws) = self.active_workspace()
+            && let Some(ws) = self.shown_workspace()
         {
             ws.focus_first(window, cx);
         }
@@ -165,7 +164,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         self.user_moved_focus |= crate::keybindings::a_user_acts();
-        self.run_server_action("focus_back", window, cx);
+        self.move_through_the_focus("focus_back", window, cx);
     }
 
     pub(crate) fn handle_focus_forward(
@@ -175,7 +174,15 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         self.user_moved_focus |= crate::keybindings::a_user_acts();
-        self.run_server_action("focus_forward", window, cx);
+        self.move_through_the_focus("focus_forward", window, cx);
+    }
+
+    fn move_through_the_focus(&mut self, action: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.remote_hosts.active() {
+            self.run_remote_action(action.into(), None, cx);
+        } else {
+            self.run_server_action(action, window, cx);
+        }
     }
 
     pub(crate) fn handle_jump_next_waiting(

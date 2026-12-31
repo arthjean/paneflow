@@ -41,7 +41,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.files_sidebar_host_visible() {
+        if self.says_it_is_local_only(cx) || !self.files_sidebar_host_visible() {
             return;
         }
         self.sync_files_sidebar_session(cx);

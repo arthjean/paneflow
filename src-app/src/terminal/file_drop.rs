@@ -391,7 +391,7 @@ impl TerminalView {
             .retain(|button| *button != paneflow_api::methods::surface::MouseButton::Left);
         Some(DragOrigin {
             route: self.route_for_files()?,
-            surface: self.surface_id(),
+            surface: self.server_address().1,
             at,
         })
     }
@@ -427,7 +427,7 @@ impl TerminalView {
             return;
         };
         let session = self.terminal.session_id.to_string();
-        let surface = self.surface_id();
+        let surface = self.server_address().1;
         let surface_drop = self.declared_type().and_then(DeclaredType::surface_drop);
         spawn_blocking_then(
             cx,
@@ -461,7 +461,7 @@ impl TerminalView {
             return self.paste_paths_here(&given, cx);
         };
         let session = self.terminal.session_id.to_string();
-        let surface = self.surface_id();
+        let surface = self.server_address().1;
         let runs_far = self.terminal.on_another_host;
         let surface_drop = self.declared_type().and_then(DeclaredType::surface_drop);
         spawn_blocking_then(

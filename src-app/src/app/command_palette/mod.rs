@@ -146,7 +146,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_workspace().is_none() {
+        if self.local_workspace().is_none() {
             return;
         }
         if self.remote_hosts.iter().next().is_none() {
@@ -200,8 +200,8 @@ impl PaneFlowApp {
 
     fn capture_palette_context(&self, window: &Window, cx: &App) -> PaletteContext {
         let Some(pane) = self
-            .active_workspace()
-            .and_then(|workspace| workspace.active_tab().focused_pane(window, cx))
+            .shown_tab()
+            .and_then(|tab| tab.focused_pane(window, cx))
         else {
             return PaletteContext::default();
         };
@@ -239,17 +239,17 @@ impl PaneFlowApp {
             Needs::ForkableConversation => self.command_palette_context.conversation_fork,
             Needs::Markdown => self.command_palette_context.markdown,
             Needs::MarkdownSearch => self.command_palette_context.markdown_search,
-            Needs::Workspace => self.active_workspace().is_some(),
+            Needs::Workspace => self.shown_workspace().is_some(),
             Needs::GitRepo => self
                 .active_workspace()
                 .is_some_and(|workspace| workspace.is_git_repo),
             Needs::ManyWorkspaces => self.workspaces.len() > 1,
             Needs::Spaces => !self.cached_config.spaces.is_empty(),
             Needs::ManyTabs => self
-                .active_workspace()
+                .shown_workspace()
                 .is_some_and(|workspace| workspace.tab_count() > 1),
             Needs::TerminalHosts => {
-                self.active_workspace().is_some() && self.remote_hosts.iter().next().is_some()
+                self.local_workspace().is_some() && self.remote_hosts.iter().next().is_some()
             }
             Needs::RemoteHosts => self.remote_hosts.iter().next().is_some(),
             Needs::SurfaceCatalog => {
@@ -809,6 +809,8 @@ impl PaneFlowApp {
             Apply::Tab(idx) => {
                 if let Some(workspace) = self.shown_workspace_idx() {
                     self.select_workspace_tab(workspace, idx, window, cx);
+                } else {
+                    self.select_remote_tab_at(idx, cx);
                 }
             }
             Apply::Action(name) => {
@@ -828,7 +830,7 @@ impl PaneFlowApp {
             },
             Apply::RemoveRemoteHost(host) => self.ask_to_remove_host(&host, window, cx),
             Apply::TerminalOn(host) => {
-                if let Some(target) = self.focused_layout_pane() {
+                if let Some(target) = self.focused_local_pane() {
                     if let Err(message) = self.open_terminal_in_pane_on(
                         &host,
                         &target,

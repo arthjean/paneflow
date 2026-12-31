@@ -2,29 +2,29 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, Role, SharedString, Window,
-    div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable, Role, Window, div, prelude::*, px};
 use paneflow_api::methods::availability::Availability;
 use paneflow_config::schema::SessionId;
 use paneflow_layout::{
-    Bounds, Direction, Edge, NewPane, NewSurface, Node, Op, Slot, SlotId, SurfaceId, Tab,
-    Workspace, WorkspaceId,
+    Bounds, LayerId, NewPane, NewSurface, Op, Slot, SlotId, SurfaceId, Tab, Workspace, WorkspaceId,
 };
 
 use super::{LayoutLink, LayoutSync, RemoteHosts, RemoteWorkspace};
 use crate::PaneFlowApp;
 use crate::app::floating_panes::shared::toggle_op;
-use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER_FLOOR};
+#[cfg(test)]
+use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
+use crate::app::layout_bridge::{gestures::terminal_definition, remote_grid::LOCAL_ONLY};
 use crate::app::window::FocusReturn;
 use crate::keybindings::ShortcutTable;
+use crate::pane::PaneSurface;
+use crate::surface_ui::unsupported;
 use crate::terminal::host_link::LaunchedProgram;
 use crate::terminal::{ShownReceipt, TerminalEvent, TerminalView};
-use crate::ui_primitives::AccessibleControlExt as _;
+use crate::ui_primitives::{AccessibleControlExt as _, panel_empty_state};
 use crate::window_state::LastHost;
-
-const LOCAL_ONLY: &str = "Available for workspaces on this machine.";
+#[cfg(test)]
+use paneflow_layout::{Direction, Edge};
 
 static NO_SHORTCUTS: ShortcutTable = ShortcutTable::EMPTY;
 
@@ -93,7 +93,75 @@ pub(super) struct Page {
     focus_asked: Option<SlotId>,
     actions_due: VecDeque<ActionDue>,
     pub(super) unsaid: Vec<(String, Dropped)>,
-    notice: bool,
+    pub(super) notice: bool,
+    stands_in: HashMap<SurfaceId, PaneSurface>,
+    another_server: bool,
+    drawn: bool,
+}
+
+pub(in crate::app::layout_bridge) enum RemotePage {
+    Grid,
+    Message(AnyElement),
+}
+
+pub(in crate::app::layout_bridge) struct PageDrawing {
+    pub(in crate::app::layout_bridge) route: Route,
+    pub(in crate::app::layout_bridge) another_server: bool,
+    pub(in crate::app::layout_bridge) workspace: Workspace,
+    pub(in crate::app::layout_bridge) surfaces: Vec<(SurfaceId, PaneSurface)>,
+    pub(in crate::app::layout_bridge) availabilities: HashMap<u64, Availability>,
+}
+
+fn focus_of(surface: &PaneSurface, cx: &gpui::App) -> gpui::FocusHandle {
+    match surface {
+        PaneSurface::Terminal(view) => view.read(cx).focus_handle(cx),
+        PaneSurface::Markdown(view) => view.read(cx).focus_handle(cx),
+        PaneSurface::Unsupported(view) => view.read(cx).focus_handle(cx),
+    }
+}
+
+fn message(text: &'static str) -> Option<RemotePage> {
+    let ui = crate::theme::active_palette();
+    Some(RemotePage::Message(
+        panel_empty_state(ui, None, None, text, false).into_any_element(),
+    ))
+}
+
+fn closed_message(text: String, cx: &Context<PaneFlowApp>) -> AnyElement {
+    let ui = crate::theme::active_palette();
+    let local = div()
+        .id("remote-workspace-local")
+        .debug_selector(|| "remote-workspace-local".into())
+        .role(Role::Button)
+        .aria_label("Local")
+        .cursor_default()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_size(px(12.))
+        .text_color(ui.text_color)
+        .child(crate::ui_primitives::button_hover())
+        .on_activate(cx.listener(|app, _: &ClickEvent, _, cx| {
+            app.remote_hosts.local();
+            app.focus_the_shown_layout_pane();
+            cx.notify();
+        }))
+        .child("Local");
+    div()
+        .id("remote-workspace-closed")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .text_size(px(12.))
+        .text_color(ui.text_muted_color)
+        .child(text)
+        .child(local)
+        .into_any_element()
 }
 
 impl Page {
@@ -136,13 +204,18 @@ impl Page {
     }
 
     fn surface_with_the_focus(&self, window: &Window, cx: &gpui::App) -> Option<SurfaceId> {
-        self.terminals.iter().find_map(|(surface, (_, terminal))| {
-            terminal
-                .read(cx)
-                .focus_handle(cx)
-                .contains_focused(window, cx)
-                .then_some(*surface)
-        })
+        let terminals = self
+            .terminals
+            .iter()
+            .map(|(surface, (_, terminal))| (*surface, terminal.read(cx).focus_handle(cx)));
+        let others = self
+            .stands_in
+            .iter()
+            .map(|(surface, shown)| (*surface, focus_of(shown, cx)));
+        terminals
+            .chain(others)
+            .find(|(_, focus)| focus.contains_focused(window, cx))
+            .map(|(surface, _)| surface)
     }
 
     fn ask_for_the_focus(&mut self, pane: SlotId, workspace: u64, sync: &mut LayoutSync) {
@@ -170,14 +243,28 @@ impl Page {
             return;
         }
         tab.focused = Some(pane);
+        self.drawn = false;
         if self.focus_asked != Some(pane) {
             self.ask_for_the_focus(pane, workspace, sync);
         }
     }
 
+    fn shown_sessions(&self) -> impl Iterator<Item = &SessionId> {
+        self.workspace
+            .as_ref()
+            .and_then(|(_, ws)| ws.tabs.get(ws.active_tab))
+            .into_iter()
+            .flat_map(shown_panes)
+            .filter_map(|pane| {
+                let (session, _) = self.terminals.get(&pane.active_surface()?.id)?;
+                Some(session)
+            })
+    }
+
     fn shows_nothing_of_a_closed_workspace(&mut self) {
         self.workspace = None;
         self.terminals.clear();
+        self.stands_in.clear();
         self.focus = None;
     }
 
@@ -288,6 +375,7 @@ fn pane_showing(tab: &Tab, surface: Option<SurfaceId>) -> Option<SlotId> {
         .map(|pane| pane.id)
 }
 
+#[cfg(test)]
 pub(super) fn split(target: SlotId, direction: Direction) -> Op {
     Op::Split {
         target,
@@ -416,8 +504,9 @@ impl RemoteHosts {
             .and_then(|route| self.host(&route.id))
             .into_iter()
             .flat_map(|item| {
-                let shown = item.page.terminals.values();
-                shown.map(move |(session, _)| (item, session))
+                item.page
+                    .shown_sessions()
+                    .map(move |session| (item, session))
             })
     }
 
@@ -464,11 +553,11 @@ impl RemoteHosts {
         }
     }
 
-    pub(crate) fn render(
+    pub(in crate::app::layout_bridge) fn show_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<PaneFlowApp>,
-    ) -> Option<AnyElement> {
+    ) -> Option<RemotePage> {
         let route = self.current.clone()?;
         let workspace = route.workspace;
         let id = &route.id;
@@ -487,38 +576,13 @@ impl RemoteHosts {
             .opened_from
             .get_or_insert_with(|| FocusReturn::capture(window, cx))
             .clone();
-        let ui = crate::theme::active_palette();
-        let body = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .bg(ui.background)
-            .text_color(ui.text_color);
         if closed_during_the_cut {
             page.shows_nothing_of_a_closed_workspace();
-            let message = format!("This workspace is no longer open on {}.", item.host.label);
-            return Some(
-                body.child(
-                    div()
-                        .id("remote-workspace-closed")
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .px_2()
-                        .py_1()
-                        .text_size(px(12.))
-                        .child(message),
-                )
-                .child(button("Local", cx, |app| {
-                    app.remote_hosts.local();
-                    app.focus_the_shown_layout_pane();
-                }))
-                .into_any_element(),
-            );
+            let text = format!("This workspace is no longer open on {}.", item.host.label);
+            return Some(RemotePage::Message(closed_message(text, cx)));
         }
         let Some(view) = item.sync.views.get(&workspace) else {
-            return Some(body.child("Loading workspace").into_any_element());
+            return message("Loading workspace");
         };
 
         if reconnecting {
@@ -542,13 +606,13 @@ impl RemoteHosts {
             let Ok(ws) = serde_json::from_value::<Workspace>(serde_json::Value::Object(
                 view.layout.0.clone(),
             )) else {
-                return Some(body.child("Workspace unavailable").into_any_element());
+                return message("Workspace unavailable");
             };
             if ws.id.0 != workspace {
-                return Some(body.child("Workspace unavailable").into_any_element());
+                return message("Workspace unavailable");
             }
             let Some(link) = item.sync.link.as_ref().and_then(LayoutLink::control) else {
-                return Some(body.child("Connection lost.").into_any_element());
+                return message("Connection lost.");
             };
             let revision = view.revision;
             page.availabilities = super::super::view_availabilities(view).collect();
@@ -564,7 +628,9 @@ impl RemoteHosts {
             let mut existing = std::mem::take(&mut page.terminals);
             if back == Some(Return::AnotherServer) {
                 existing.clear();
+                page.another_server = true;
             }
+            let mut stands_in = std::mem::take(&mut page.stands_in);
             let previous = page.focus.take();
             let shown = ws.active_tab;
             if let Some(tab) = ws.tabs.get(shown) {
@@ -572,14 +638,29 @@ impl RemoteHosts {
                     .filter(|_| keeps_the_pane_in_use)
                     .or(tab.focused)
                     .or_else(|| tab.first_shown_slot());
-                for pane in shown_panes(tab) {
-                    let Some(surface) = pane.active_surface() else {
-                        continue;
-                    };
-                    let Some(session) = surface.session() else {
-                        continue;
-                    };
+                for (pane, surface) in tab
+                    .slots()
+                    .flat_map(|pane| pane.surfaces().map(move |surface| (pane, surface)))
+                {
                     let sid = surface.id;
+                    let takes_the_focus = focused == Some(pane.id)
+                        && pane.active_surface().map(|shown| shown.id) == Some(sid);
+                    let Some(session) = surface.session().filter(|_| {
+                        crate::surface_ui::known_ui(&surface.definition)
+                            == Some(crate::surface_ui::KnownUi::Terminal)
+                    }) else {
+                        let shown = stands_in.remove(&sid).unwrap_or_else(|| {
+                            unsupported(&surface.definition, Some(LOCAL_ONLY), cx)
+                        });
+                        if takes_the_focus {
+                            if previous != Some(sid) && !first_drawing && !keeps_the_pane_in_use {
+                                window.focus(&focus_of(&shown, cx), cx);
+                            }
+                            page.focus = Some(sid);
+                        }
+                        page.stands_in.insert(sid, shown);
+                        continue;
+                    };
                     let kept = existing.remove(&sid).filter(|(old, _)| old == session);
                     let replaced = kept.is_none();
                     if back.is_some()
@@ -615,6 +696,14 @@ impl RemoteHosts {
                                     );
                                 });
                             }
+                            if matches!(
+                                event,
+                                TerminalEvent::SelectionCopied
+                                    | TerminalEvent::Notice(_)
+                                    | TerminalEvent::NoticeOver(_)
+                            ) {
+                                app.handle_terminal_event(source.clone(), event, cx);
+                            }
                             if matches!(event, TerminalEvent::RemoteSessionMissing)
                                 && let Some(host) = app.remote_hosts.live(&id)
                                 && host
@@ -631,7 +720,7 @@ impl RemoteHosts {
                         .detach();
                         (session.clone(), terminal)
                     });
-                    if focused == Some(pane.id) {
+                    if takes_the_focus {
                         let goes_there = if first_drawing {
                             opened_from.still_holds(window, cx)
                         } else if keeps_the_pane_in_use {
@@ -648,6 +737,7 @@ impl RemoteHosts {
                 }
             }
             page.workspace = Some((revision, ws));
+            page.drawn = false;
         }
         if !reconnecting {
             page.follow_the_pane_in_use(&mut item.sync, window, cx);
@@ -659,69 +749,10 @@ impl RemoteHosts {
             }
         }
         page.show_launched_programs(cx);
-        let Some((_, ws)) = page.workspace.as_ref() else {
-            return Some(body.child("Reconnecting").into_any_element());
-        };
-        let mut header = div()
-            .flex()
-            .items_center()
-            .text_size(px(12.))
-            .gap_2()
-            .px_2()
-            .py_1()
-            .child(format!("{} / {}", item.host.label, ws.title))
-            .when(reconnecting, |header| header.child("Reconnecting"))
-            .child(button("Local", cx, |app| app.remote_hosts.local()));
-        for feature in ["Dock", "Files", "Diff", "Editor", "Git"] {
-            header = header.child(button(feature, cx, |app| app.remote_hosts.notice(true)));
+        if page.workspace.is_none() {
+            return message("Reconnecting");
         }
-        let mut tabs = div().flex().gap_2().text_size(px(12.)).px_2();
-        for (index, tab) in ws.tabs.iter().enumerate() {
-            let target = route.clone();
-            let tab_id = tab.id;
-            tabs = tabs.child(
-                div()
-                    .when(index == ws.active_tab, |tab| {
-                        tab.bg(crate::app::constants::sidebar_tab_hover_background())
-                    })
-                    .child(button(
-                        format!(
-                            "{} - {}",
-                            index + 1,
-                            tab.name.as_deref().unwrap_or("Terminal")
-                        ),
-                        cx,
-                        move |app| {
-                            target.apply(&mut app.remote_hosts, Op::SelectTab { tab: tab_id })
-                        },
-                    )),
-            );
-        }
-        if page.notice {
-            header = header.child(button("Dismiss", cx, |app| {
-                app.remote_hosts.notice(false);
-            }));
-        }
-        let body = body
-            .child(header)
-            .when(page.notice, |body| {
-                body.child(
-                    div()
-                        .id("remote-feature-notice")
-                        .role(Role::Status)
-                        .aria_label(LOCAL_ONLY)
-                        .child(LOCAL_ONLY),
-                )
-            })
-            .child(tabs);
-        let content = ws
-            .tabs
-            .get(ws.active_tab)
-            .map(|tab| route.tab(tab, page, cx));
-        Some(
-            body.child(div().flex().flex_1().min_h_0().children(content))
-                .into_any_element(),
-        )
+        Some(RemotePage::Grid)
     }
 
     pub(super) fn live(&mut self, id: &str) -> Option<&mut super::RemoteHost> {
@@ -730,38 +761,58 @@ impl RemoteHosts {
             .find(|item| item.host.id == id && item.sync.phase == super::Phase::Live)
     }
 
-    pub(crate) fn notice(&mut self, visible: bool) {
-        if let Some(Route { id, .. }) = &self.current
-            && let Some(host) = self.hosts.iter_mut().find(|item| item.host.id == *id)
+    pub(in crate::app::layout_bridge) fn take_drawing(
+        &mut self,
+        fresh: bool,
+    ) -> Option<PageDrawing> {
+        let route = self.current.clone()?;
+        let page = &mut self.live_or_cut(&route.id)?.page;
+        let (_, workspace) = page.workspace.as_ref().filter(|_| fresh || !page.drawn)?;
+        page.drawn = true;
+        let terminals = page
+            .terminals
+            .iter()
+            .map(|(surface, (_, terminal))| (*surface, PaneSurface::Terminal(terminal.clone())));
+        let others = page
+            .stands_in
+            .iter()
+            .map(|(surface, shown)| (*surface, shown.clone()));
+        Some(PageDrawing {
+            route,
+            another_server: std::mem::take(&mut page.another_server),
+            workspace: workspace.clone(),
+            surfaces: terminals.chain(others).collect(),
+            availabilities: page.availabilities.clone(),
+        })
+    }
+
+    fn live_or_cut(&mut self, id: &str) -> Option<&mut super::RemoteHost> {
+        self.hosts.iter_mut().find(|item| item.host.id == id)
+    }
+
+    pub(in crate::app::layout_bridge) fn draw_again(&mut self) {
+        if let Some(at) = self.shown()
+            && let Some(item) = self.live_or_cut(&at.host)
         {
-            host.page.notice = visible;
+            item.page.drawn = false;
         }
+    }
+
+    pub(in crate::app::layout_bridge) fn apply_where_shown(&mut self, op: &Op) -> bool {
+        self.current
+            .clone()
+            .is_some_and(|route| route.apply(self, op))
+    }
+
+    pub(crate) fn take_local_only(&mut self) -> bool {
+        self.hosts.iter_mut().fold(false, |said, item| {
+            said | std::mem::take(&mut item.page.notice)
+        })
     }
 }
 
-fn button(
-    label: impl Into<SharedString>,
-    cx: &Context<PaneFlowApp>,
-    action: impl Fn(&mut PaneFlowApp) + 'static,
-) -> impl IntoElement {
-    let label = label.into();
-    div()
-        .id(label.clone())
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .cursor_default()
-        .px_1()
-        .rounded_sm()
-        .child(crate::ui_primitives::button_hover())
-        .on_activate(cx.listener(move |app, _: &ClickEvent, _, cx| {
-            action(app);
-            cx.notify()
-        }))
-        .child(label)
-}
-
 #[derive(Clone)]
-pub(super) struct Route {
+pub(in crate::app::layout_bridge) struct Route {
     selection: Arc<()>,
     id: String,
     workspace: u64,
@@ -772,7 +823,7 @@ impl Route {
         self.id == host && self.workspace == workspace
     }
 
-    pub(super) fn shows(&self) -> RemoteWorkspace {
+    pub(in crate::app::layout_bridge) fn shows(&self) -> RemoteWorkspace {
         RemoteWorkspace {
             host: self.id.clone(),
             workspace: self.workspace,
@@ -795,220 +846,26 @@ impl Route {
             .find(|item| item.host.id == self.id && item.sync.phase == super::Phase::Live)
     }
 
-    pub(super) fn apply(&self, hosts: &mut RemoteHosts, op: Op) {
-        if let Some(host) = self.host(hosts) {
-            host.sync.submit(&op, Some(self.workspace));
-        }
-    }
-
-    fn focus_pane(&self, hosts: &mut RemoteHosts, pane: SlotId) {
-        if let Some(host) = self.host(hosts) {
-            host.page
-                .ask_for_the_focus(pane, self.workspace, &mut host.sync);
-        }
-    }
-
-    fn tab(&self, tab: &Tab, page: &Page, cx: &Context<PaneFlowApp>) -> AnyElement {
-        let ui = crate::theme::active_palette();
-        let draw = |root: &Node, zoomed: Option<SlotId>| match zoomed.and_then(|id| root.slot(id)) {
-            Some(pane) => self.pane(tab, pane, page, cx),
-            None => self.node(tab, root, page, cx),
+    pub(in crate::app::layout_bridge) fn apply(&self, hosts: &mut RemoteHosts, op: &Op) -> bool {
+        let Some(host) = self.host(hosts) else {
+            return false;
         };
-        let covering = tab.floating_zoomed.and_then(|pane| tab.layer_of(pane));
-        let layers = tab
-            .floating
-            .iter()
-            .filter(|layer| !layer.minimized && Some(layer.id) != covering.map(|top| top.id))
-            .map(|layer| (layer, layer.bounds))
-            .chain(covering.map(|layer| {
-                let whole = Bounds {
-                    x: 0.,
-                    y: 0.,
-                    width: 1.,
-                    height: 1.,
-                };
-                (layer, whole)
-            }))
-            .map(|(layer, bounds)| {
-                let raise = self.clone();
-                let id = layer.id;
-                div()
-                    .id(("remote-floating-window", id.0))
-                    .absolute()
-                    .left(gpui::relative(bounds.x))
-                    .top(gpui::relative(bounds.y))
-                    .w(gpui::relative(bounds.width))
-                    .h(gpui::relative(bounds.height))
-                    .occlude()
-                    .flex()
-                    .overflow_hidden()
-                    .rounded(crate::app::constants::PANE_RADIUS)
-                    .border_1()
-                    .border_color(ui.divider_color)
-                    .bg(ui.background.alpha(1.))
-                    .capture_any_mouse_down(cx.listener(move |app, _, _, _| {
-                        raise.apply(
-                            &mut app.remote_hosts,
-                            Op::RaiseLayer {
-                                layer: id,
-                                above: None,
-                            },
-                        );
-                    }))
-                    .child(draw(&layer.root, tab.floating_zoomed))
-            });
-        let minimized: Vec<_> = tab
-            .floating
-            .iter()
-            .filter(|layer| layer.minimized)
-            .enumerate()
-            .map(|(index, layer)| {
-                let route = self.clone();
-                let layer = layer.id;
-                button(format!("Show window {}", index + 1), cx, move |app| {
-                    route.apply(&mut app.remote_hosts, Op::ShowLayer { layer, focus: true });
-                })
-            })
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .children(tab.root.as_ref().map(|root| draw(root, tab.zoomed)))
-                    .children(layers),
-            )
-            .when(!minimized.is_empty(), |body| {
-                body.child(
-                    div()
-                        .id("remote-floating-taskbar")
-                        .role(Role::Group)
-                        .aria_label("Minimized Windows")
-                        .flex()
-                        .gap_2()
-                        .px_2()
-                        .text_size(px(12.))
-                        .children(minimized),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn node(&self, tab: &Tab, node: &Node, page: &Page, cx: &Context<PaneFlowApp>) -> AnyElement {
-        match node {
-            Node::Split(split) => div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .when(split.direction == Direction::Horizontal, |row| {
-                    row.flex_col()
-                })
-                .children(split.children.iter().map(|child| {
-                    div()
-                        .flex()
-                        .flex_basis(gpui::relative(child.ratio))
-                        .flex_grow(1.)
-                        .min_w_0()
-                        .min_h_0()
-                        .child(self.node(tab, &child.node, page, cx))
-                }))
-                .into_any_element(),
-            Node::Pane(_) | Node::Group(_) => match node.as_slot() {
-                Some(slot) => self.pane(tab, slot, page, cx),
-                None => div().into_any_element(),
-            },
+        if matches!(op, Op::SetRatios { .. }) {
+            host.sync.submit_ratios(op, Some(self.workspace));
+            return true;
         }
+        host.sync.submit(op, Some(self.workspace)).is_some()
     }
 
-    fn pane(
+    pub(in crate::app::layout_bridge) fn hold_layer(
         &self,
-        tab: &Tab,
-        pane: Slot<'_>,
-        page: &Page,
-        cx: &Context<PaneFlowApp>,
-    ) -> AnyElement {
-        let row = div().flex().flex_1().min_w_0().min_h_0().overflow_hidden();
-        let pane_id = pane.id;
-        let target = self.clone();
-        let mut header = div()
-            .id(SharedString::from(format!("remote-pane-{}", pane_id.0)))
-            .flex()
-            .gap_2()
-            .px_2()
-            .text_size(px(12.));
-        for (label, direction) in [
-            ("Split horizontally", Direction::Horizontal),
-            ("Split vertically", Direction::Vertical),
-        ] {
-            let route = self.clone();
-            header = header.child(button(label, cx, move |app| {
-                route.apply(&mut app.remote_hosts, split(pane_id, direction))
-            }));
+        hosts: &mut RemoteHosts,
+        layer: LayerId,
+        bounds: Option<Bounds>,
+    ) {
+        if let Some(host) = self.host(hosts) {
+            host.sync.hold_layer(layer, bounds);
         }
-        let layer = tab.layer_of(pane_id).map(|layer| layer.id);
-        if let Some(op) = toggle_op(tab, pane_id) {
-            let route = self.clone();
-            let label = if layer.is_some() {
-                "Dock pane"
-            } else {
-                "Float pane"
-            };
-            header = header.child(button(label, cx, move |app| {
-                route.apply(&mut app.remote_hosts, op.clone())
-            }));
-        }
-        if let Some(layer) = layer {
-            let route = self.clone();
-            header = header.child(button("Minimize window", cx, move |app| {
-                route.apply(&mut app.remote_hosts, Op::MinimizeLayer { layer })
-            }));
-        }
-        if pane.panes.len() > 1 {
-            for (i, surface) in pane.surfaces().enumerate() {
-                let route = self.clone();
-                let surface = surface.id;
-                header = header.child(button(format!("Surface {}", i + 1), cx, move |app| {
-                    route.apply(&mut app.remote_hosts, Op::SelectSurface { surface })
-                }));
-            }
-        }
-        let availability = pane
-            .active_surface()
-            .and_then(|surface| page.availabilities.get(&surface.id.0))
-            .filter(|availability| !availability.is_starting());
-        let terminal = pane
-            .active_surface()
-            .and_then(|s| page.terminals.get(&s.id));
-        row.flex_col()
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, _, _, _| {
-                            target.focus_pane(&mut app.remote_hosts, pane_id)
-                        }),
-                    )
-                    .map(|body| match terminal {
-                        Some((_, entity)) => body.child(entity.clone()),
-                        None => match availability {
-                            Some(availability) => body
-                                .flex()
-                                .child(crate::surface_ui::availability_notice(availability)),
-                            None => body.child(LOCAL_ONLY),
-                        },
-                    }),
-            )
-            .into_any_element()
     }
 }
 
@@ -1080,7 +937,7 @@ mod tests {
         let route = windows[0].current.clone().unwrap();
         let mut steps = |op: &dyn Fn(&Tab) -> Op, done: &dyn Fn(&Tab) -> bool| {
             let op = op(&shown(&windows[0].hosts));
-            route.apply(&mut windows[0], op);
+            route.apply(&mut windows[0], &op);
             for hosts in &mut windows {
                 super::super::tests::wait_for(hosts, &wake, |items| done(&shown(items)));
             }

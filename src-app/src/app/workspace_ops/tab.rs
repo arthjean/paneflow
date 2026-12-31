@@ -199,7 +199,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws_idx) = self.shown_workspace_idx() else {
+        let Some(ws_idx) = self.local_workspace_idx() else {
             self.show_toast(
                 "Open a workspace first: the install runs in one of its terminals",
                 cx,
@@ -332,7 +332,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cycle_active_workspace_tab(1, window, cx);
+        self.cycle_shown_tab("next_tab", 1, window, cx);
     }
 
     pub(crate) fn handle_previous_tab(
@@ -341,15 +341,20 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cycle_active_workspace_tab(-1, window, cx);
+        self.cycle_shown_tab("previous_tab", -1, window, cx);
     }
 
-    fn cycle_active_workspace_tab(
+    fn cycle_shown_tab(
         &mut self,
+        action: &str,
         step: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_hosts.active() {
+            self.run_remote_action(action.into(), None, cx);
+            return;
+        }
         let Some(ws) = self.active_workspace() else {
             return;
         };
@@ -417,6 +422,9 @@ impl PaneFlowApp {
 
     pub(crate) fn sync_terminal_visibility(&self, cx: &mut App) {
         sync_terminal_visibility(&self.workspaces, self.shown_workspace_idx(), cx);
+        if let Some(remote) = self.shown_remote_workspace() {
+            sync_terminal_visibility(std::slice::from_ref(remote), Some(0), cx);
+        }
     }
 
     pub(crate) fn close_workspace_tab(
@@ -483,6 +491,10 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_hosts.active() {
+            self.run_remote_action("close_tab".into(), None, cx);
+            return;
+        }
         let Some(tab_idx) = self.active_workspace().map(|ws| ws.active_tab_idx()) else {
             return;
         };

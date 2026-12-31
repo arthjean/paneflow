@@ -521,6 +521,9 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn toggle_diff_dock(&mut self, cx: &mut Context<Self>) {
+        if self.says_it_is_local_only(cx) {
+            return;
+        }
         if !self.diff_dock_toggle_available() {
             return;
         }
@@ -547,7 +550,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.diff_dock_visible() {
+        if self.says_it_is_local_only(cx) || !self.diff_dock_visible() {
             return;
         }
         self.toggle_diff_dock_maximize(window, cx);

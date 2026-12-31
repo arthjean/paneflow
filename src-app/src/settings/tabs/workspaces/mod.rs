@@ -321,7 +321,7 @@ impl PaneFlowApp {
 
     fn create_workspace_template(&mut self, preset: TemplatePreset, cx: &mut Context<Self>) {
         let cwd = self
-            .active_workspace()
+            .local_workspace()
             .map(|ws| ws.cwd.clone())
             .or_else(|| {
                 std::env::current_dir()

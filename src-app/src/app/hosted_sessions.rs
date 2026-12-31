@@ -259,6 +259,10 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_hosts.active() {
+            self.run_remote_action("stop_session".into(), None, cx);
+            return;
+        }
         let Some(pane) = self
             .shown_tab()
             .and_then(|tab| tab.focused_pane(window, cx))

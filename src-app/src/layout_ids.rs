@@ -5,6 +5,12 @@ use paneflow_layout::IdSource;
 
 static IDS: LazyLock<IdSource> = LazyLock::new(IdSource::default);
 
+pub(crate) const ALIAS_FLOOR: u64 = 1 << 54;
+
+const _: () = assert!(ALIAS_FLOOR > paneflow_serve::layout_authority::PLACEHOLDER_FLOOR);
+
+static ALIASES: LazyLock<IdSource> = LazyLock::new(|| IdSource::starting_at(ALIAS_FLOOR));
+
 thread_local! {
     static REQUESTED_SURFACE: Cell<Option<u64>> = const { Cell::new(None) };
     static LAUNCHING_NOW: Cell<bool> = const { Cell::new(false) };
@@ -17,6 +23,14 @@ pub(crate) fn source() -> IdSource {
 
 pub(crate) fn allocate() -> u64 {
     IDS.allocate()
+}
+
+pub(crate) fn allocate_alias() -> u64 {
+    ALIASES.allocate()
+}
+
+pub(crate) fn is_alias(id: u64) -> bool {
+    id >= ALIAS_FLOOR
 }
 
 pub(crate) fn claim(id: u64) {

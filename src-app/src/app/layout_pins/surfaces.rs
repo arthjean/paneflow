@@ -98,6 +98,8 @@ fn pin_a_pane_opened_beside_another_server_starts_in_the_folder_it_announced(
             .expect("a split in a given folder");
         app.adopt_layout(cx);
         let state = app.layout.model().state();
+        let [split, floating, beside_a_local_pane] =
+            [split, floating, beside_a_local_pane].map(|opened| opened.expect("a local terminal"));
         let recorded = [&split, &floating, &tab, &beside_a_local_pane].map(|terminal| {
             let id = paneflow_layout::SurfaceId(terminal.read(cx).surface_id());
             state

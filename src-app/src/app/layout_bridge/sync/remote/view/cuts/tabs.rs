@@ -65,7 +65,7 @@ impl Lab<'_> {
         })
     }
 
-    fn still_motion(&mut self) {
+    pub(super) fn still_motion(&mut self) {
         self.cx
             .update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
     }

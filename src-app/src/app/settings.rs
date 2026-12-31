@@ -296,7 +296,7 @@ impl PaneFlowApp {
         crate::config_snapshot::publish(&self.cached_config, cx);
         self.refresh_usage_inventory(false, cx);
         if crate::terminal::element::apply_font_config(&self.cached_config) {
-            for ws in &self.workspaces {
+            for ws in self.grids() {
                 ws.propagate_config(&self.cached_config, cx);
             }
         }
@@ -362,12 +362,12 @@ impl PaneFlowApp {
 
     fn apply_setting_effects(&mut self, nested: bool, key: &str, cx: &mut Context<Self>) {
         if !nested && matches!(key, "background_style" | "glass_panes" | "interface_style") {
-            for ws in &self.workspaces {
+            for ws in self.grids() {
                 ws.propagate_config(&self.cached_config, cx);
             }
         }
         if nested && terminal_key_repaints_open_terminals(key) {
-            for ws in &self.workspaces {
+            for ws in self.grids() {
                 ws.propagate_config(&self.cached_config, cx);
             }
         }
@@ -719,7 +719,7 @@ impl PaneFlowApp {
             if default_shell_changed {
                 self.handle_default_shell_changed(cx);
             }
-            for ws in &self.workspaces {
+            for ws in self.grids() {
                 ws.propagate_config(&self.cached_config, cx);
             }
             self.reconcile_spaces_with_config(cx);

@@ -42,6 +42,7 @@ mod view;
 
 pub(crate) use detached::RemoteWorkspace;
 pub(crate) use tabs::{RemoteChange, RemoteTabKey};
+pub(in crate::app::layout_bridge) use view::{PageDrawing, RemotePage, Route};
 
 type Dial = dyn Fn(
         Host,
@@ -1027,7 +1028,7 @@ mod tests {
         });
         assert_eq!(hosts.title().unwrap(), "Lab / Original - Paneflow");
         assert_eq!(hosts.hosts[0].sync.views[&id].title, "Original");
-        old.apply(&mut hosts, split());
+        old.apply(&mut hosts, &split());
         assert!(hosts.hosts[0].sync.is_drained());
         create(1, "Local");
         wait_for(&mut hosts, &wake, |_| {
@@ -1090,9 +1091,9 @@ mod tests {
         }
         assert_eq!(hosts.hosts[0].sync.views.len(), 2);
         assert!(hosts.hosts[0].rows().iter().any(|row| row.title == "Added"));
-        old.apply(&mut hosts, split());
+        old.apply(&mut hosts, &split());
         assert!(hosts.hosts[0].sync.is_drained());
-        hosts.current.clone().unwrap().apply(&mut hosts, split());
+        hosts.current.clone().unwrap().apply(&mut hosts, &split());
         wait_for(&mut hosts, &wake, |items| {
             let sync = &items[0].sync;
             sync.is_settled()
@@ -1430,8 +1431,8 @@ mod tests {
         let east = hosts.current.clone().unwrap();
         hosts.select("West", id);
         let west = hosts.current.clone().unwrap();
-        east.apply(&mut hosts, split());
-        west.apply(&mut hosts, split());
+        east.apply(&mut hosts, &split());
+        west.apply(&mut hosts, &split());
         wait_for(&mut hosts, &wake, |items| {
             items[..2].iter().all(|item| item.sync.is_settled())
                 && items[1].sync.views[&id].tabs[0].panes.len() == 2
@@ -1440,7 +1441,7 @@ mod tests {
         let before = hosts.hosts[1].sync.requests_sent();
         west.apply(
             &mut hosts,
-            paneflow_layout::Op::FocusPane {
+            &paneflow_layout::Op::FocusPane {
                 pane: paneflow_layout::SlotId(123456),
             },
         );

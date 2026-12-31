@@ -69,13 +69,14 @@ fn a_workspace_of_another_server_keeps_the_menu_and_the_window_controls(cx: &mut
         return;
     }
     let mut lab = Lab::open(cx);
-    let page = lab.painted("remote-panel").expect("the remote page");
-    assert_eq!(page.top(), gpui::px(0.), "no bar tops the page in Classic");
+    let page = lab.painted("main-panel").expect("the remote page");
+    let controls = lab.painted("wc-close-r");
     assert!(lab.painted("title-bar-main-menu-trigger").is_some());
-    if cfg!(target_os = "windows") {
-        let close = lab.painted("wc-close-r").expect("the close button");
-        assert_eq!(close.right(), page.right());
-    }
+    assert_eq!(controls.is_some(), cfg!(target_os = "windows"));
+
+    lab.show_the_local_workspace();
+    assert_eq!(lab.painted("main-panel"), Some(page));
+    assert_eq!(lab.painted("wc-close-r"), controls);
     lab.leave();
 }
 
