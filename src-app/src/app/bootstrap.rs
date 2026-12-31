@@ -487,7 +487,6 @@ impl PaneFlowApp {
             jump_cursor: None,
             layout: crate::app::layout_bridge::LayoutBridge::default(),
             owned_sessions: Default::default(),
-            resume_batch: None,
             server_restart: None,
             server_restart_focus: cx.focus_handle(),
             unsaved_dialog: None,

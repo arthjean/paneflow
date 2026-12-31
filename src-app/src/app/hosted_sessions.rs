@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -388,61 +388,6 @@ impl PaneFlowApp {
     pub(crate) fn live_owned_sessions(&self) -> impl Iterator<Item = &OwnedSession> {
         self.owned_sessions.rows.iter()
     }
-
-    pub(crate) fn track_resume_batch(
-        &mut self,
-        terminals: Vec<Entity<TerminalView>>,
-        cx: &mut Context<Self>,
-    ) {
-        if terminals.is_empty() {
-            return;
-        }
-        self.resume_batch = Some(ResumeBatch {
-            pending: terminals
-                .iter()
-                .map(|terminal| terminal.read(cx).terminal.session_id.clone())
-                .collect(),
-            requested: terminals.len(),
-            resumed: 0,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn note_host_link_resolved(
-        &mut self,
-        terminal: &Entity<TerminalView>,
-        cx: &mut Context<Self>,
-    ) {
-        let session = terminal.read(cx).terminal.session_id.clone();
-        let resumed = terminal.read(cx).terminal.host_link.accepts_input();
-        let Some(batch) = self.resume_batch.as_mut() else {
-            return;
-        };
-        if let Some(position) = batch.pending.iter().position(|id| *id == session) {
-            batch.pending.remove(position);
-            if resumed {
-                batch.resumed += 1;
-            }
-        }
-        if batch.pending.is_empty() {
-            let (resumed, requested) = (batch.resumed, batch.requested);
-            self.resume_batch = None;
-            if let Some(notice) = resume_batch_failure_notice(resumed, requested) {
-                self.show_toast(notice, cx);
-            }
-        }
-    }
-}
-
-pub(crate) fn resume_batch_failure_notice(resumed: usize, requested: usize) -> Option<String> {
-    let failed = requested.saturating_sub(resumed);
-    (failed > 0).then(|| format!("{failed} of {requested} panes could not be resumed"))
-}
-
-pub(crate) struct ResumeBatch {
-    pending: VecDeque<SessionId>,
-    requested: usize,
-    resumed: usize,
 }
 
 #[cfg(test)]
@@ -552,19 +497,5 @@ mod tests {
             "the host has nothing left to list"
         );
         server.stop().expect("the host server stops");
-    }
-
-    #[test]
-    fn a_fully_resumed_batch_stays_silent_and_a_partial_one_counts_the_failures() {
-        assert_eq!(resume_batch_failure_notice(4, 4), None);
-        assert_eq!(resume_batch_failure_notice(0, 0), None);
-        assert_eq!(
-            resume_batch_failure_notice(3, 5).as_deref(),
-            Some("2 of 5 panes could not be resumed")
-        );
-        assert_eq!(
-            resume_batch_failure_notice(0, 1).as_deref(),
-            Some("1 of 1 panes could not be resumed")
-        );
     }
 }

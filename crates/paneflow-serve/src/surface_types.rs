@@ -39,6 +39,7 @@ use live::Instance;
 pub(crate) use live::Running;
 pub use live::SurfaceHandle;
 pub use paneflow_host::worker_lane::SurfaceStream;
+pub(crate) use restores::RestoreOptions;
 pub use restores::Restored;
 use restores::UnfinishedRestore;
 use saving::{SavedSession, UnreadSession};
@@ -215,6 +216,7 @@ pub struct Surfaces {
     pub(crate) callers: Callers,
     streaming: Arc<AtomicUsize>,
     unfinished_restores: Mutex<HashMap<u64, UnfinishedRestore>>,
+    restore_options: Mutex<HashMap<SessionId, RestoreOptions>>,
     remote_outages: Mutex<HashMap<u64, Availability>>,
     remote_blocks: Mutex<HashMap<u64, RemoteBlock>>,
     remote_streams: Mutex<HashMap<u64, streams::OpenStreams>>,

@@ -474,7 +474,7 @@ fn assert_cmd_ran_the_attempt_script(
 }
 
 #[test]
-fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
+fn a_pane_whose_shell_cannot_start_resumes_its_program_in_the_default_shell() {
     let mut bench = Bench::new();
     let first = bench.create_cmd();
     let second = bench.create_cmd();
@@ -503,35 +503,20 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
     bench.summary_until(&second, "the healthy pane going live", |summary| {
         summary.live
     });
-    let given_up = bench.summary_until(&first, "the broken pane being given up", |summary| {
-        !summary.live && !summary.pending_launch
+    let restored = bench.summary_until(&first, "the default shell taking its place", |summary| {
+        summary.live
     });
-    assert!(
-        given_up
-            .manifest
-            .program_resume
-            .get(record)
-            .unwrap()
-            .settled()
-    );
-    assert!(bench.summary(&second).live);
-    bench.kill_host();
-    let kept = read_manifest(&path).unwrap();
-    assert!(kept.program_resume.get(record).unwrap().settled());
+    assert_ne!(Path::new(&restored.manifest.launch.shell), own_shell);
+    let (dump, _) = bench.dump();
+    assert_exact_dump(&dump, &bench.trusted_argv());
+    let resumed = bench.summary(&first).manifest.program_resume;
+    assert!(resumed.get(record).unwrap().attempt.is_some());
     assert_eq!(
         paneflow_host::cold_text::read(&bench.home, &first).as_deref(),
         Some("prior output")
     );
-    assert!(!bench.work.join("argv.pid").exists());
-    std::fs::copy(std::env::var("ComSpec").unwrap(), &own_shell).unwrap();
-    bench.host = Some(restore.spawn().unwrap());
-    for session in [&first, &second] {
-        bench.summary_until(session, "the repaired pane going live", |summary| {
-            summary.live
-        });
-    }
-    let (dump, _) = bench.dump();
-    assert_exact_dump(&dump, &bench.trusted_argv());
+    assert!(path.is_file());
+    assert!(bench.summary(&second).live);
 }
 
 #[test]

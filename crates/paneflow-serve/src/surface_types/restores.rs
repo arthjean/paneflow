@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -14,6 +15,7 @@ use paneflow_host::worker_lane::{ERR_NOT_FOUND, LostRemote};
 
 use super::availability::{Outage, TRIES, next_try, next_try_after};
 use super::{RemoteBlock, Surfaces, Worker};
+use crate::launcher::LaunchError;
 
 const REMOTE_RETRY_FIRST: Duration = Duration::from_secs(1);
 const REMOTE_RETRY_CEILING: Duration = Duration::from_secs(30);
@@ -56,11 +58,25 @@ pub(super) fn unread(error: &str) -> Availability {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestoreOptions {
+    Defaults,
+    Described,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellTry {
+    First,
+    Second,
+    AsNew,
+}
+
 struct Waiting {
     surface: u64,
     session: SessionId,
     ticket: RestoreTicket,
     failures: u32,
+    shell_try: ShellTry,
     remote_delay: Duration,
     over: Option<Arc<dyn Any + Send + Sync>>,
 }
@@ -87,6 +103,16 @@ impl Surfaces {
                 availability,
             },
         );
+    }
+
+    fn all_restore_options(&self) -> MutexGuard<'_, HashMap<SessionId, RestoreOptions>> {
+        self.restore_options
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn restore_options(&self, session: &SessionId) -> Option<RestoreOptions> {
+        self.all_restore_options().get(session).copied()
     }
 
     pub(crate) fn started_again(&self, surface: u64) -> bool {
@@ -406,6 +432,9 @@ impl Worker {
         over: &Arc<T>,
     ) -> bool {
         let host = self.core.host();
+        if restored == Restored::Everything && host.inspect(&session).is_err() {
+            self.take_a_lost_terminal_back(surface, &session);
+        }
         let Ok(known) = host.inspect(&session) else {
             return false;
         };
@@ -439,6 +468,7 @@ impl Worker {
             session: session.clone(),
             ticket: ticket.clone(),
             failures: 0,
+            shell_try: ShellTry::First,
             remote_delay: REMOTE_RETRY_FIRST,
             over: Some(Arc::clone(over) as _),
         };
@@ -457,7 +487,35 @@ impl Worker {
         true
     }
 
+    fn take_a_lost_terminal_back(&self, surface: u64, session: &SessionId) {
+        if self.surfaces.unfinished_restore(surface).is_some() {
+            return;
+        }
+        let taken = match self.layout.describe_lost_terminal(surface, session) {
+            Ok(Some(described)) => self
+                .core
+                .host()
+                .take_back_described(&described)
+                .map_err(|error| error.to_string()),
+            Ok(None) => return,
+            Err(LaunchError::Unreachable(error) | LaunchError::Refused(error)) => Err(error),
+        };
+        match taken {
+            Ok(()) => log::warn!(
+                "paneflow-serve: the server has no record of session {session}, so surface {surface} starts a new terminal"
+            ),
+            Err(error) => {
+                log::warn!("paneflow-serve: the terminal of surface {surface} is lost: {error}");
+            }
+        }
+    }
+
     fn restore(self: &Arc<Self>, waiting: &mut Waiting) {
+        self.restore_until_it_ends(waiting);
+        self.surfaces.all_restore_options().remove(&waiting.session);
+    }
+
+    fn restore_until_it_ends(self: &Arc<Self>, waiting: &mut Waiting) {
         if self.is_a_remote_terminal(&waiting.session) {
             self.config.wait_for_the_first_load();
         }
@@ -476,10 +534,93 @@ impl Worker {
         }
     }
 
+    fn runs_a_shell(&self, session: &SessionId) -> bool {
+        self.core.host().inspect(session).is_ok_and(|known| {
+            let launch = known.manifest.launch;
+            !launch.drawn && launch.host.is_none()
+        })
+    }
+
+    fn waits_for_the_disk(&self, session: &SessionId) -> bool {
+        self.core
+            .host()
+            .inspect(session)
+            .is_ok_and(|known| known.pending_launch && known.durability_error.is_some())
+    }
+
+    fn describe_as_new(&self, waiting: &mut Waiting) {
+        let (surface, session) = (waiting.surface, &waiting.session);
+        waiting.shell_try = ShellTry::AsNew;
+        self.surfaces
+            .all_restore_options()
+            .insert(session.clone(), RestoreOptions::Described);
+        if let Ok(Some(described)) = self.layout.describe_lost_terminal(surface, session)
+            && let Some(folder) = described.cwd
+        {
+            self.core.host().restart_in(session, Path::new(&folder));
+        }
+    }
+
+    fn try_a_shell_again(&self, waiting: &mut Waiting, ran_out_of_time: bool) -> bool {
+        let session = waiting.session.clone();
+        if ran_out_of_time {
+            if self.waits_for_the_disk(&session) {
+                return true;
+            }
+            waiting.shell_try = match waiting.shell_try {
+                ShellTry::First => ShellTry::Second,
+                ShellTry::Second => ShellTry::AsNew,
+                ShellTry::AsNew => return false,
+            };
+            return true;
+        }
+        if self.surfaces.restore_options(&session) != Some(RestoreOptions::Defaults) {
+            log::warn!("paneflow-serve: session {session} starts with the default options");
+            self.surfaces
+                .all_restore_options()
+                .insert(session, RestoreOptions::Defaults);
+            return true;
+        }
+        if waiting.shell_try == ShellTry::AsNew {
+            return false;
+        }
+        self.describe_as_new(waiting);
+        true
+    }
+
     fn restore_one(self: &Arc<Self>, waiting: &mut Waiting) -> Option<SystemTime> {
-        let (surface, host) = (waiting.surface, self.core.host());
+        let host = self.core.host();
+        let is_a_shell = self.runs_a_shell(&waiting.session);
+        let wait = if is_a_shell {
+            paneflow_host::bootstrap::restore_wait_of_a_shell()
+        } else {
+            paneflow_host::bootstrap::restore_wait()
+        };
+        let restored = host.restore_session(&waiting.ticket, wait);
+        if let Err(error @ (HostError::SpawnFailed { .. } | HostError::LaunchPending(_))) =
+            &restored
+            && is_a_shell
+        {
+            let ran_out_of_time = matches!(error, HostError::LaunchPending(_));
+            log::warn!(
+                "paneflow-serve: session {} did not start again: {error}",
+                waiting.session
+            );
+            if self.try_a_shell_again(waiting, ran_out_of_time) {
+                return Some(SystemTime::now());
+            }
+            log::warn!(
+                "paneflow-serve: surface {} is closed because its terminal failed to start",
+                waiting.surface
+            );
+            host.end_restore(&waiting.ticket);
+            self.no_longer_waits(waiting.surface);
+            self.close_lost_surface(waiting.surface);
+            return None;
+        }
+        let surface = waiting.surface;
         let (session, ticket) = (&waiting.session, &waiting.ticket);
-        let error = match host.restore_session(ticket, paneflow_host::bootstrap::restore_wait()) {
+        let error = match restored {
             Ok(RestoreEnd::Started) => {
                 host.end_restore(ticket);
                 self.layout.continue_conversation(surface, session);

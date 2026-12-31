@@ -39,6 +39,7 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 
 const LIVE_START_WAIT: Duration = Duration::from_secs(60);
 const RESTORE_WAIT: Duration = Duration::from_secs(30);
+const SHELL_RESTORE_WAIT: Duration = Duration::from_secs(5);
 const STOP_STEP_RECHECK: Duration = Duration::from_secs(1);
 pub const REPLACEMENT_WAIT: Duration = Duration::from_secs(60);
 const REPLACEMENT_RECHECK: Duration = Duration::from_millis(500);
@@ -1083,14 +1084,22 @@ pub fn ensure_host_as(
 }
 
 pub fn restore_wait() -> Duration {
+    restore_wait_of(RESTORE_WAIT)
+}
+
+pub fn restore_wait_of_a_shell() -> Duration {
+    restore_wait_of(SHELL_RESTORE_WAIT)
+}
+
+fn restore_wait_of(limit: Duration) -> Duration {
     #[cfg(debug_assertions)]
     if let Some(ms) = std::env::var("PANEFLOW_TEST_RESTORE_WAIT_MS")
         .ok()
         .and_then(|s| s.parse().ok())
     {
-        return Duration::from_millis(ms).min(RESTORE_WAIT);
+        return Duration::from_millis(ms).min(limit);
     }
-    RESTORE_WAIT
+    limit
 }
 
 fn replacement_wait() -> Duration {

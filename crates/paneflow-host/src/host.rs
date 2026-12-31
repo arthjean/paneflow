@@ -569,6 +569,26 @@ fn once_written(
 
 const CLOSED_BEFORE_ITS_START: &str = "this terminal was closed before it started";
 
+fn launch_of(request: &CreateSession, shell: String, (cols, rows): (u16, u16)) -> SessionLaunch {
+    SessionLaunch {
+        shell,
+        args: request.args.clone(),
+        env: request
+            .env
+            .iter()
+            .filter(|(key, _)| crate::env::is_valid_env_name(key))
+            .filter(|(key, _)| !crate::env::is_forbidden_child_env_key(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+        unset_env: request.unset_env.clone(),
+        cols,
+        rows,
+        drawn: false,
+        host: None,
+        profile: request.profile,
+    }
+}
+
 impl SessionHost {
     pub fn open(
         home: &Path,
@@ -2071,6 +2091,46 @@ impl SessionHost {
         }
     }
 
+    fn first_manifest(
+        &self,
+        session: &SessionId,
+        request: &CreateSession,
+        cwd: &Path,
+        launch: SessionLaunch,
+    ) -> SessionManifest {
+        let created = now_ms();
+        SessionManifest {
+            schema: MANIFEST_SCHEMA_VERSION,
+            session: session.clone(),
+            workspace: request.workspace.clone(),
+            generation: SessionGeneration::FIRST,
+            host_instance: self.identity.host_instance.clone(),
+            cwd: cwd.display().to_string(),
+            launch,
+            lifecycle: SessionLifecycle::Starting,
+            process: None,
+            process_session: None,
+            name: request.title.clone(),
+            title: request.title.clone(),
+            current_cwd: None,
+            folder_there: None,
+            last_hook: None,
+            hook_revision: 0,
+            generation_started_at_ms: Some(created),
+            declared_status: None,
+            program_status_capable: false,
+            program_status_reported: false,
+            facts: Default::default(),
+            runtime: None,
+            final_output: None,
+            program_resume: Default::default(),
+            host_protocol_version: HOST_PROTOCOL_VERSION,
+            host_build_id: crate::protocol::host_build_id(),
+            created_at_ms: created,
+            updated_at_ms: created,
+        }
+    }
+
     fn create_with(
         &self,
         mut request: CreateSession,
@@ -2146,55 +2206,16 @@ impl SessionHost {
             &request.env,
         );
         let launch = SessionLaunch {
-            shell: shell.clone(),
-            args: request.args.clone(),
-            env: request
-                .env
-                .iter()
-                .filter(|(key, _)| crate::env::is_valid_env_name(key))
-                .filter(|(key, _)| !crate::env::is_forbidden_child_env_key(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            unset_env: request.unset_env.clone(),
-            cols,
-            rows,
             drawn: drawn.is_some(),
             host: far.as_ref().map(|far| far.record()),
-            profile: request.profile,
+            ..launch_of(&request, shell.clone(), (cols, rows))
         };
-        let created = now_ms();
         let manifest = Arc::new(Mutex::new(SessionManifest {
-            schema: MANIFEST_SCHEMA_VERSION,
-            session: session.clone(),
-            workspace: request.workspace.clone(),
-            generation: SessionGeneration::FIRST,
-            host_instance: self.identity.host_instance.clone(),
-            cwd: cwd.display().to_string(),
-            launch,
-            lifecycle: SessionLifecycle::Starting,
-            process: None,
-            process_session: None,
-            name: request.title.clone(),
-            title: request.title.clone(),
-            current_cwd: None,
             folder_there: far
                 .as_ref()
                 .and_then(|far| far.folder())
                 .map(FolderThere::named),
-            last_hook: None,
-            hook_revision: 0,
-            generation_started_at_ms: Some(created),
-            declared_status: None,
-            program_status_capable: false,
-            program_status_reported: false,
-            facts: Default::default(),
-            runtime: None,
-            final_output: None,
-            program_resume: Default::default(),
-            host_protocol_version: HOST_PROTOCOL_VERSION,
-            host_build_id: crate::protocol::host_build_id(),
-            created_at_ms: created,
-            updated_at_ms: created,
+            ..self.first_manifest(&session, &request, &cwd, launch)
         }));
         let operation = self.next_operation();
         let durability;

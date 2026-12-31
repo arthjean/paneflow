@@ -158,6 +158,14 @@ fn shell_that_cannot_start(folder: &Path) -> PathBuf {
     shell
 }
 
+fn delays_its_start(home: &Path, session: &str, delay_ms: &str) {
+    let id = serde_json::from_value(json!(session)).unwrap();
+    let manifest = manifest_path(home, &id);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    record["launch"]["env"]["PANEFLOW_TEST_SPAWN_DELAY_MS"] = json!(delay_ms);
+    std::fs::write(&manifest, record.to_string()).unwrap();
+}
+
 fn workspace(link: &Link, cwd: &Path) -> (u64, u64) {
     call(link, "workspace.create", json!({"name": "w", "cwd": cwd}));
     let made = state(link)["workspaces"][0].take();
@@ -179,6 +187,11 @@ fn split(link: &Link, beside: u64, env: Value) -> (u64, String) {
 
 fn described(link: &Link, surface: u64) -> Value {
     call(link, "surface.describe", json!({"surface_id": surface}))["surface"].take()
+}
+
+fn is_closed(link: &Link, surface: u64) -> bool {
+    link.call("surface.describe", json!({"surface_id": surface}), PATIENCE)
+        .is_err()
 }
 
 fn session(link: &Link, surface: u64) -> String {
@@ -273,7 +286,7 @@ fn a_killed_server_shows_the_layout_first_then_every_terminal_beside_a_slow_one_
         home.path(),
         &["--restore"],
         &[
-            ("PANEFLOW_TEST_RESTORE_WAIT_MS", "1000".into()),
+            ("PANEFLOW_TEST_RESTORE_WAIT_MS", "3000".into()),
             ("PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS", "200".into()),
         ],
     );
@@ -290,11 +303,6 @@ fn a_killed_server_shows_the_layout_first_then_every_terminal_beside_a_slow_one_
     let row = server.live(&aside_session);
     assert_eq!(Path::new(&row.manifest.cwd).canonicalize().unwrap(), folder);
     assert!(!server.row(&slow_session).live);
-    let retried = until("the slow terminal is tried again", || {
-        let seen = described(&link, slow)["availability"].take();
-        (seen["reason"] == "restore_failed").then_some(seen)
-    });
-    assert!(retried["retry_at"].is_string(), "{retried}");
     until("the slow terminal ends up running and says so", || {
         (server.row(&slow_session).live && described(&link, slow)["availability"].is_null())
             .then_some(())
@@ -305,7 +313,7 @@ fn a_killed_server_shows_the_layout_first_then_every_terminal_beside_a_slow_one_
 }
 
 #[test]
-fn a_terminal_between_two_tries_reads_as_starting_until_it_is_given_up() {
+fn a_terminal_that_cannot_start_reads_as_starting_until_it_is_closed() {
     let home = configured(&json!({}));
     let server = Server::start(home.path(), &[], &[]);
     let link = server.link();
@@ -319,27 +327,57 @@ fn a_terminal_between_two_tries_reads_as_starting_until_it_is_given_up() {
 
     let server = Server::start(home.path(), &["--restore"], &[]);
     let link = server.link();
-    let mut waited = 0;
-    until("the terminal is given up", || {
+    until("the terminal is closed", || {
         let read = link.call("surface.read", json!({"session": session}), PATIENCE);
-        if matches!(&read, Err(error) if error.reason() == Some("launch_pending")) {
-            waited += 1;
-            return None;
+        let is_starting = matches!(&read, Err(error) if error.reason() == Some("launch_pending"));
+        if let Ok(shown) = link.call("surface.describe", json!({"surface_id": surface}), PATIENCE) {
+            assert!(shown["surface"]["availability"].is_null(), "{shown}");
         }
-        let seen = described(&link, surface)["availability"].take();
-        assert!(
-            seen["reason"] == "restore_failed" && seen.get("retry_at").is_none(),
-            "{read:?} while {seen}"
-        );
-        Some(())
+        (!is_starting && is_closed(&link, surface)).then_some(())
     });
-    assert!(waited > 0);
     link.close();
     server.stop();
 }
 
 #[test]
-fn a_terminal_stopped_between_two_tries_is_not_tried_again() {
+fn a_terminal_too_slow_to_start_is_closed_beside_the_others() {
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let first_session = session(&link, first);
+    let (slow, slow_session) = split(&link, first, json!({}));
+    for session in [&first_session, &slow_session] {
+        server.live(session);
+    }
+    link.close();
+    server.stop();
+    delays_its_start(home.path(), &slow_session, "20000");
+
+    let server = Server::start(
+        home.path(),
+        &["--restore"],
+        &[("PANEFLOW_TEST_RESTORE_WAIT_MS", "1000".into())],
+    );
+    let link = server.link();
+    until("the slow terminal is closed", || {
+        is_closed(&link, slow).then_some(())
+    });
+    server.live(&first_session);
+    assert!(!is_closed(&link, first));
+    let slow_id = serde_json::from_value(json!(slow_session)).unwrap();
+    until("nothing of the slow terminal is left", || {
+        let known = server.host().inspect(&slow_id);
+        known
+            .map_or(true, |row| !row.live && !row.pending_launch)
+            .then_some(())
+    });
+    link.close();
+    server.stop();
+}
+
+#[test]
+fn a_terminal_stopped_while_it_starts_again_is_not_tried_again() {
     let home = configured(&json!({}));
     let server = Server::start(home.path(), &[], &[]);
     let link = server.link();
@@ -348,44 +386,90 @@ fn a_terminal_stopped_between_two_tries_is_not_tried_again() {
     server.live(&session);
     link.close();
     server.stop();
-    let broken = shell_that_cannot_start(home.path());
-    sets(home.path(), &json!({"default_shell": broken}));
+    delays_its_start(home.path(), &session, "8000");
 
-    let server = Server::start(home.path(), &["--restore"], &[]);
-    let link = server.link();
-    until("a second try is announced", || {
-        described(&link, surface)["availability"]["retry_at"]
-            .is_string()
-            .then_some(())
-    });
-    let stopped = call(&link, "session.stop", json!({"session": session}));
-    assert_eq!(stopped["live"], false, "{stopped}");
-    let generation = server.row(&session).manifest.generation;
-    until("no other try is announced", || {
-        described(&link, surface)["availability"]
-            .is_null()
-            .then_some(())
-    });
-    std::thread::sleep(Duration::from_secs(4));
-    let listed = call(&link, "session.list", json!({}));
-    let listed = listed["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["session"] == session.as_str())
-        .unwrap();
-    assert!(
-        listed["live"] == false && listed["lifecycle"]["state"] == "failed",
-        "{listed}"
+    let server = Server::start(
+        home.path(),
+        &["--restore"],
+        &[("PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS", "200".into())],
     );
-    assert_eq!(server.row(&session).manifest.generation, generation);
-    assert!(described(&link, surface)["availability"].is_null());
+    let link = server.link();
+    until("the terminal starts", || {
+        server.row(&session).launch_operation.map(drop)
+    });
+    let generation = server.row(&session).manifest.generation;
+    let _ = link.call("session.stop", json!({"session": session}), PATIENCE);
+    let row = until("the terminal is stopped", || {
+        Some(server.row(&session)).filter(|row| !row.live && !row.pending_launch)
+    });
+    assert_eq!(row.manifest.generation, generation);
+    std::thread::sleep(Duration::from_secs(4));
+    let row = server.row(&session);
+    assert!(!row.live && !row.pending_launch, "{row:?}");
+    assert_eq!(row.manifest.generation, generation);
+    assert!(!is_closed(&link, surface));
     link.close();
     server.stop();
 }
 
 #[test]
-fn a_terminal_that_cannot_start_is_tried_twice_then_waits_for_the_user() {
+fn a_terminal_the_server_has_no_trace_of_starts_again_in_its_folder_or_at_home() {
+    let home = configured(&json!({}));
+    let folders = tempfile::tempdir().unwrap();
+    let folder = folders.path().canonicalize().unwrap();
+    let gone = folder.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (workspace, first) = workspace(&link, &folder);
+    let lost = [(first, &folder), (0, &gone)].map(|(surface, folder)| {
+        let surface = if surface == 0 {
+            call(
+                &link,
+                "surface.create",
+                json!({"variant": "terminal", "detached": true, "workspace_id": workspace,
+                    "options": {"cwd": folder}}),
+            )["surface_id"]
+                .as_u64()
+                .unwrap()
+        } else {
+            surface
+        };
+        let id = session(&link, surface);
+        server.live(&id);
+        until("the terminal is saved", || saved(home.path(), surface));
+        (surface, id)
+    });
+    let before = state(&link);
+    link.close();
+    server.stop();
+    std::fs::remove_dir(&gone).unwrap();
+    for (surface, id) in &lost {
+        let id = serde_json::from_value(json!(id)).unwrap();
+        std::fs::remove_file(manifest_path(home.path(), &id)).unwrap();
+        let copies = paneflow_home::surface_states_dir_in(home.path()).join(surface.to_string());
+        std::fs::remove_dir_all(copies).unwrap();
+    }
+
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    let link = server.link();
+    let rows = lost.each_ref().map(|(_, id)| server.live(id));
+    assert_eq!(state(&link), before);
+    let started_in = |row: &SessionSummary| Path::new(&row.manifest.cwd).canonicalize().unwrap();
+    assert_eq!(started_in(&rows[0]), folder);
+    assert_eq!(
+        started_in(&rows[1]),
+        std::env::home_dir().unwrap().canonicalize().unwrap()
+    );
+    for (surface, _) in &lost {
+        assert!(described(&link, *surface)["availability"].is_null());
+    }
+    link.close();
+    server.stop();
+}
+
+#[test]
+fn a_terminal_that_cannot_start_comes_back_with_the_default_shell_or_is_closed() {
     let home = configured(&json!({}));
     let tools = tempfile::tempdir().unwrap();
     let own_shell = shell_that_cannot_start(tools.path());
@@ -397,14 +481,18 @@ fn a_terminal_that_cannot_start_is_tried_twice_then_waits_for_the_user() {
     std::fs::copy(&real, &own_shell).unwrap();
     let server = Server::start(home.path(), &[], &[]);
     let link = server.link();
-    let (_, first) = workspace(&link, home.path());
+    let (_, beside) = workspace(&link, home.path());
+    let shown_with = |shell: &Path| {
+        call(
+            &link,
+            "surface.create",
+            json!({"variant": "terminal.shell", "surface_id": beside, "direction": "vertical",
+                "options": {"shell": shell}}),
+        )
+    };
+    let first = shown_with(&real)["surface_id"].as_u64().unwrap();
     let first_session = session(&link, first);
-    let made = call(
-        &link,
-        "surface.create",
-        json!({"variant": "terminal.shell", "surface_id": first, "direction": "vertical",
-            "options": {"shell": own_shell}}),
-    );
+    let made = shown_with(&own_shell);
     let broken = made["surface_id"].as_u64().unwrap();
     let broken_session = session(&link, broken);
     server.live(&broken_session);
@@ -416,29 +504,24 @@ fn a_terminal_that_cannot_start_is_tried_twice_then_waits_for_the_user() {
     let server = Server::start(home.path(), &["--restore"], &[]);
     let link = server.link();
     server.live(&first_session);
-    let given_up = until("the terminal is given up", || {
-        let seen = described(&link, broken)["availability"].take();
-        (seen["reason"] == "restore_failed" && seen.get("retry_at").is_none()).then_some(seen)
-    });
-    assert!(
-        given_up["message"].as_str().unwrap().contains("Restart it"),
-        "{given_up}"
-    );
-    server.live(&first_session);
-    std::fs::copy(&real, &own_shell).unwrap();
-    let row = server.row(&broken_session);
-    assert!(!row.live && !row.pending_launch, "{row:?}");
-    call(
-        &link,
-        "session.restart",
-        json!({"session": broken_session, "expected_generation": row.manifest.generation}),
-    );
-    server.live(&broken_session);
+    let row = server.live(&broken_session);
+    assert_ne!(Path::new(&row.manifest.launch.shell), own_shell);
     until("the terminal is available", || {
         described(&link, broken)["availability"]
             .is_null()
             .then_some(())
     });
+    link.close();
+    server.stop();
+
+    sets(home.path(), &json!({"default_shell": own_shell}));
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    let link = server.link();
+    until("the terminal is closed", || {
+        is_closed(&link, broken).then_some(())
+    });
+    server.live(&first_session);
+    assert!(!is_closed(&link, first));
     link.close();
     server.stop();
 }

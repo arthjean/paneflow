@@ -377,7 +377,6 @@ struct PaneFlowApp {
     jump_cursor: Option<u64>,
     layout: crate::app::layout_bridge::LayoutBridge,
     owned_sessions: crate::app::hosted_sessions::OwnedSessions,
-    resume_batch: Option<crate::app::hosted_sessions::ResumeBatch>,
     server_restart: Option<crate::app::server_restart::Dialog>,
     server_restart_focus: FocusHandle,
     unsaved_dialog: Option<crate::app::unsaved_dialog::UnsavedDialog>,

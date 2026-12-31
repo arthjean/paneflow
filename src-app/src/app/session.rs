@@ -108,8 +108,6 @@ impl PaneFlowApp {
             let paths =
                 crate::app::recents::restored_session_paths(&self.workspaces, self.active_idx);
             self.record_recent_workspaces(&paths, cx);
-            let shown_terminals = self.attached_terminals(cx);
-            self.track_resume_batch(shown_terminals, cx);
         }
         self.prune_restored_worktrees(cx);
         if probes_folders {
@@ -292,7 +290,11 @@ impl PaneFlowApp {
         .detach();
     }
 
-    fn drop_missing_restored_paths(&mut self, missing: &[PathBuf], cx: &mut Context<Self>) {
+    pub(super) fn drop_missing_restored_paths(
+        &mut self,
+        missing: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
         let plan = restored_path_fallbacks(&self.workspaces, missing);
         for &(ws_idx, tab_idx) in &plan.unbound_tabs {
             log::warn!("session restore: a tab worktree is gone; unbinding the tab");
@@ -304,11 +306,6 @@ impl PaneFlowApp {
                 self.workspaces[ws_idx].cwd
             );
         }
-        let Some(notice) = orphaned_workspaces_notice(&self.workspaces, &plan) else {
-            return;
-        };
-        self.show_toast(notice, cx);
-        cx.notify();
     }
 
     pub(crate) fn build_restored_surface(
@@ -427,23 +424,6 @@ fn restored_path_fallbacks(workspaces: &[Workspace], missing: &[PathBuf]) -> Res
         }
     }
     plan
-}
-
-fn orphaned_workspaces_notice(
-    workspaces: &[Workspace],
-    plan: &RestoredPathFallbacks,
-) -> Option<String> {
-    match plan.orphaned_workspaces.as_slice() {
-        [] => None,
-        [ws_idx] => Some(format!(
-            "The folder of {} is gone; new terminals open in your home folder",
-            workspaces[*ws_idx].title
-        )),
-        many => Some(format!(
-            "{} projects lost their folder; new terminals open in your home folder",
-            many.len()
-        )),
-    }
 }
 
 fn resolved_surface_cwd(raw: Option<&str>, fallback_cwd: &Path) -> PathBuf {
@@ -595,14 +575,7 @@ mod tests {
             0,
         )];
         let plan = restored_path_fallbacks(&workspaces, std::slice::from_ref(&gone));
-        assert_eq!(
-            orphaned_workspaces_notice(&workspaces, &plan).as_deref(),
-            Some("The folder of cmux is gone; new terminals open in your home folder")
-        );
-        assert_eq!(
-            orphaned_workspaces_notice(&workspaces, &RestoredPathFallbacks::default()),
-            None
-        );
+        assert_eq!(plan.orphaned_workspaces, [0]);
 
         let shown_cwd = workspaces[0].cwd.clone();
         let (_, is_repo) = crate::workspace::detect_branch(&shown_cwd);

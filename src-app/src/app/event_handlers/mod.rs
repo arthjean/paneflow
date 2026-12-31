@@ -461,7 +461,6 @@ impl PaneFlowApp {
             }
             terminal::TerminalEvent::RemoteSessionMissing => cx.notify(),
             terminal::TerminalEvent::HostLinkResolved => {
-                self.note_host_link_resolved(&terminal, cx);
                 self.refresh_owned_sessions(cx);
             }
         }

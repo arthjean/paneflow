@@ -7,8 +7,9 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CellSize, Durability, HostError, MAX_PENDING_LAUNCHES, OperationId, ResumeRequest,
-    SessionAppearance, SessionHost, SessionRecord, pending_launches,
+    CellSize, CreateSession, DEFAULT_COLS, DEFAULT_ROWS, Durability, HostError,
+    MAX_PENDING_LAUNCHES, OperationId, ResumeRequest, SessionAppearance, SessionHost,
+    SessionRecord, default_shell, launch_of, pending_launches, resolve_cwd,
 };
 use crate::manifest::{
     ManifestError, SessionLifecycle, SessionManifest, manifest_path, now_ms, read_manifest,
@@ -157,6 +158,36 @@ impl SessionHost {
                 log::warn!("paneflow-host: session {session} is not saved yet: {error}");
             }
         }
+        Ok(())
+    }
+
+    pub fn take_back_described(&self, request: &CreateSession) -> Result<(), ManifestError> {
+        let session = request.session.clone().unwrap_or_default();
+        let shell = request.shell.clone().unwrap_or_else(|| default_shell().0);
+        let size = (
+            request
+                .cols
+                .filter(|cols| *cols > 0)
+                .unwrap_or(DEFAULT_COLS),
+            request
+                .rows
+                .filter(|rows| *rows > 0)
+                .unwrap_or(DEFAULT_ROWS),
+        );
+        let cwd = resolve_cwd(request.cwd.as_deref());
+        let launch = launch_of(request, shell, size);
+        self.take_back(SessionManifest {
+            host_instance: crate::HostInstanceToken::new(),
+            lifecycle: SessionLifecycle::Lost,
+            ..self.first_manifest(&session, request, &cwd, launch)
+        })?;
+        self.give_look(
+            &session,
+            SessionLook {
+                appearance: request.appearance.clone(),
+                cell: request.cell,
+            },
+        );
         Ok(())
     }
 

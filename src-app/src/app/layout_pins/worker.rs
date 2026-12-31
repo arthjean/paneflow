@@ -936,22 +936,23 @@ fn pin_a_document_of_0_20_is_shown_in_its_pane_before_and_after_the_server_draws
 }
 
 #[gpui::test]
-fn pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toast(
+fn pin_a_reopened_window_says_nothing_of_a_refused_pane_or_a_missing_folder(
     cx: &mut TestAppContext,
 ) {
     if super::ran_in_its_own_home(
-        pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toast,
+        pin_a_reopened_window_says_nothing_of_a_refused_pane_or_a_missing_folder,
     ) {
         return;
     }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let missing = home.join("missing");
     let session = paneflow_config::schema::SessionId::new();
     let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
         "version": 3,
         "active_workspace": 0,
         "workspaces": [{
             "title": "alpha",
-            "cwd": home.display().to_string(),
+            "cwd": missing.display().to_string(),
             "tabs": [{
                 "title": "restored",
                 "layout": {
@@ -975,11 +976,8 @@ fn pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toa
     assert_converged(&mut rig, &home);
     rig.cx.run_until_parked();
     assert_eq!(rig.requests(), ["reattach a"]);
-    assert_eq!(
-        rig.toasts(),
-        ["1 of 1 panes could not be resumed"],
-        "the resume toast counts the refused pane the window shows"
-    );
+    rig.act(|app, _, cx| app.drop_missing_restored_paths(std::slice::from_ref(&missing), cx));
+    assert_eq!(rig.toasts(), Vec::<String>::new());
     finish(&mut rig, server);
 }
 

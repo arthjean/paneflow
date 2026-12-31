@@ -4,9 +4,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use paneflow_config::schema::SessionId;
 use paneflow_home::held::Folder;
+use paneflow_launch::cwd::SpawnCwd;
+use paneflow_layout::SurfaceId;
 
 use super::{LayoutAuthority, SetAside, StateStore, shown_terminals};
 use crate::conversations::{NotOpened, Waiting};
+use crate::launcher::LaunchError;
 use crate::state_store::SavedSurfaces;
 use crate::surface_states::{NotSaved, StateKey, StatePart, SurfaceStates, Unnamed};
 
@@ -145,6 +148,39 @@ impl LayoutAuthority {
             .folder_for(surface)
             .map(PathBuf::from)
             .filter(|folder| folder.is_dir())
+    }
+
+    pub(crate) fn describe_lost_terminal(
+        &self,
+        surface: u64,
+        session: &SessionId,
+    ) -> Result<Option<paneflow_host::CreateSession>, LaunchError> {
+        let state = self.lock().model.state().clone();
+        let id = SurfaceId(surface);
+        let runs_here = state
+            .surface(id)
+            .is_some_and(|known| known.is_terminal() && known.definition.host.is_none());
+        let Some(mut inputs) = crate::launcher::inputs_from_model(&state, id).filter(|_| runs_here)
+        else {
+            return Ok(None);
+        };
+        let recorded = SpawnCwd {
+            cwd: inputs.cwd.take(),
+            confine_to: inputs.confine_to.take(),
+            fallback: inputs.fallback.take(),
+        };
+        inputs.cwd = self
+            .folder_of_its_conversation(surface)
+            .or_else(|| recorded.recorded_folder());
+        let prepared = crate::launcher::prepare(
+            &self.home,
+            &self.support,
+            &state,
+            id,
+            session.clone(),
+            inputs,
+        )?;
+        Ok(prepared.map(|prepared| prepared.request))
     }
 
     pub(crate) fn continue_conversation(&self, surface: u64, session: &SessionId) {

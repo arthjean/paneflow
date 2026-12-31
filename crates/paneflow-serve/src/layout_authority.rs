@@ -30,7 +30,7 @@ use crate::closed_worktrees::{Closed, ClosedWorktrees, Next, Outcome};
 use crate::launcher::{LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter};
 use crate::registry::ServeError;
 use crate::state_store::{Notice, OpenedState, Origin, SetAside, StateStore, StoreError};
-use crate::surface_types::Surfaces;
+use crate::surface_types::{RestoreOptions, Surfaces};
 use crate::typing::Typed;
 use paneflow_host::drawn::DrawnProgram;
 use paneflow_host::host::CreatedSession;
@@ -2597,13 +2597,27 @@ impl LayoutAuthority {
         session: &SessionId,
         ran: &SessionLaunch,
     ) -> Option<SessionLaunch> {
-        let definition = {
+        let mut definition = {
             let core = self.lock();
             let (surface, _) =
                 shown_terminals(core.model.state()).find(|(_, shown)| *shown == session)?;
             surface.definition.clone()
         };
-        crate::launcher::shell_to_reopen(&self.home, &definition, ran)
+        let mut ran = ran.clone();
+        match self.surfaces.restore_options(session) {
+            None => {}
+            Some(RestoreOptions::Defaults) => {
+                definition.shell = None;
+                ran.unset_env.clear();
+                for name in definition.env.iter().flat_map(HashMap::keys) {
+                    ran.env.remove(name);
+                }
+            }
+            Some(RestoreOptions::Described) => {
+                ran.env.extend(definition.env.clone().unwrap_or_default());
+            }
+        }
+        crate::launcher::shell_to_reopen(&self.home, &definition, &ran)
     }
 
     fn ended_before<'a>(&self, ops: impl IntoIterator<Item = &'a str>) -> HashSet<SessionId> {
