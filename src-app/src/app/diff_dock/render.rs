@@ -124,7 +124,7 @@ pub(super) fn render_diff_tab_strip(
         .pr(px(if trailing_reserve > 0. {
             trailing_reserve
         } else {
-            6.
+            crate::pane_group::unified_tab_bar_inset()
         }))
         .child(edges_probe(bar_edges.clone()))
         .child(

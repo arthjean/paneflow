@@ -1617,7 +1617,11 @@ impl PaneGroup {
             .flex_row()
             .items_center()
             .h_full()
-            .pr(px(SECTION_PX))
+            .pr(px(if show_actions {
+                unified_tab_bar_inset()
+            } else {
+                SECTION_PX
+            }))
             .gap(px(HEADER_GAP))
             .overflow_hidden()
             .when(
@@ -1783,14 +1787,14 @@ impl PaneGroup {
                         bar_right,
                         ACTION_BUTTON_WIDTH,
                         ACTION_GAP,
-                    ) - SECTION_PX)
-                        .max(0.)
+                    ) - unified_tab_bar_inset())
+                    .max(0.)
                 } else {
-                    2. + slot.trailing
+                    slot.trailing
                 };
             (unified_tab_bar_inset() + slot.leading, trailing)
         } else {
-            (unified_tab_bar_inset(), 2.)
+            (unified_tab_bar_inset(), 0.)
         };
         let fit = if unified && self.tab_bar_width.get() > 0. {
             let new_tab_width = if !self.can_add_surface() {

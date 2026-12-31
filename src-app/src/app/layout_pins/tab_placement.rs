@@ -400,6 +400,12 @@ fn pin_a_pane_tab_keeps_the_same_space_above_below_and_beside_it(cx: &mut TestAp
             assert_eq!(header.bottom() - tab.bottom(), px(inset), "below: {case}");
             if placement == TabPlacement::Above {
                 assert_eq!(tab.left() - header.left(), px(inset), "beside: {case}");
+                let close = shell.bounds("pane-btn-close");
+                assert_eq!(
+                    header.right() - close.right(),
+                    px(inset),
+                    "the pane buttons end as far from the edge as the tabs start: {case}"
+                );
             }
         }
     }
