@@ -1509,9 +1509,15 @@ impl TerminalView {
     pub(super) fn handle_file_drop(
         &mut self,
         paths: &ExternalPaths,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(origin) = super::drag_out::origin_of(paths.paths()) {
+            if self.can_take_surface_file() {
+                self.take_surface_file(origin, window, cx);
+            }
+            return;
+        }
         if !paths.paths().is_empty() {
             self.terminal.claim_terminal();
             self.give_files(Given::Paths(paths.paths().to_vec()), cx);

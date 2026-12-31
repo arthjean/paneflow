@@ -5955,6 +5955,7 @@ dependencies = [
  "widestring",
  "win32job",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-registry 0.5.3",
  "windows-sys 0.59.0",
  "winresource",

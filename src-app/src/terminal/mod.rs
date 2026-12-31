@@ -3,6 +3,7 @@ pub(crate) mod bench_corpus;
 pub mod blink;
 mod clipboard_gate;
 mod clipboard_image;
+mod drag_out;
 pub mod element;
 mod file_drop;
 pub(crate) use file_drop::SurfaceFileDrag;

@@ -104,7 +104,7 @@ fn write_the_origin(path: &Path, origin: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn write_that_it_came_from_elsewhere(path: &Path) -> io::Result<()> {
+pub(super) fn write_that_it_came_from_elsewhere(path: &Path) -> io::Result<()> {
     std::fs::write(
         stream(path, "Zone.Identifier"),
         "[ZoneTransfer]\r\nZoneId=3\r\n",

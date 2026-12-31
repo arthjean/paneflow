@@ -2427,15 +2427,26 @@ impl Render for TerminalView {
         if self.offers_surface_file() {
             use super::file_drop::FileDragPreview;
             let source = cx.entity().downgrade();
-            el = el.on_drag(
-                super::SurfaceFileDrag(std::cell::RefCell::new(None)),
-                move |drag, _, _, cx| {
+            let shown = source.clone();
+            el = el
+                .on_drag(super::SurfaceFileDrag::default(), move |drag, _, _, cx| {
                     *drag.0.borrow_mut() = source.upgrade().and_then(|view| {
                         view.update(cx, |view, _| view.take_surface_file_drag_origin())
                     });
+                    drag.prepare();
                     cx.new(|_| FileDragPreview)
-                },
-            );
+                })
+                .external_drag_payload(move |drag: &super::SurfaceFileDrag, _, cx| {
+                    drag.payload().unwrap_or_else(|reason| {
+                        let _ =
+                            shown.update(cx, |view, cx| view.say_it_was_not_dragged(&reason, cx));
+                        None
+                    })
+                });
+            #[cfg(windows)]
+            {
+                el = el.on_drag_move(cx.listener(Self::drag_out_of_the_window));
+            }
         } else {
             el = el.cursor(self.pointer_style(window.mouse_position()));
         }

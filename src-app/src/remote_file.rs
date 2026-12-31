@@ -63,6 +63,11 @@ pub(crate) fn last_part(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+#[cfg(windows)]
+pub(crate) fn mark_as_foreign(path: &Path) -> io::Result<()> {
+    marks::write_that_it_came_from_elsewhere(path)
+}
+
 fn as_a_file_name(name: &str, otherwise: &str) -> String {
     let safe: String = name
         .chars()
