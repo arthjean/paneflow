@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,9 +37,11 @@ struct Reopening {
 }
 
 mod detached;
+mod tabs;
 mod view;
 
 pub(crate) use detached::RemoteWorkspace;
+pub(crate) use tabs::{RemoteChange, RemoteTabKey};
 
 type Dial = dyn Fn(
         Host,
@@ -47,6 +50,8 @@ type Dial = dyn Fn(
     ) -> Result<Link, String>
     + Send
     + Sync;
+
+type BodyHeight = std::rc::Rc<std::cell::Cell<f32>>;
 
 type NewQuestions = dyn Fn() -> Questions + Send + Sync;
 
@@ -58,13 +63,15 @@ pub(crate) struct RemoteHost {
     was_live: bool,
     installing: bool,
     opening: Option<u64>,
-    body_height: std::rc::Rc<std::cell::Cell<f32>>,
+    body_height: BodyHeight,
+    session_heights: std::cell::RefCell<BTreeMap<u64, BodyHeight>>,
     missing_at: Arc<Mutex<Option<String>>>,
     delay: Duration,
     pub(crate) host: Host,
     sync: LayoutSync,
     page: view::Page,
     programs: detached::Programs,
+    layouts: tabs::Layouts,
     connection: Arc<Mutex<()>>,
     generation: u64,
     server: Option<HostInstanceToken>,
@@ -107,6 +114,7 @@ impl RemoteHost {
             sync: LayoutSync::default(),
             page: Default::default(),
             programs: Default::default(),
+            layouts: Default::default(),
             connection: Arc::default(),
             generation: 0,
             server: None,
@@ -120,6 +128,7 @@ impl RemoteHost {
             installing: false,
             opening: None,
             body_height: Default::default(),
+            session_heights: Default::default(),
             missing_at: Arc::default(),
             delay: Duration::ZERO,
             error: None,
@@ -138,8 +147,13 @@ impl RemoteHost {
         self.host = host;
     }
 
-    pub(crate) fn body_height(&self) -> &std::rc::Rc<std::cell::Cell<f32>> {
-        &self.body_height
+    pub(crate) fn body_height(&self) -> BodyHeight {
+        self.body_height.clone()
+    }
+
+    pub(crate) fn session_height(&self, workspace: u64) -> BodyHeight {
+        let mut heights = self.session_heights.borrow_mut();
+        heights.entry(workspace).or_default().clone()
     }
 
     pub(crate) fn is_live(&self) -> bool {
@@ -251,6 +265,7 @@ impl RemoteHost {
         self.shortcuts = ShortcutTable::default();
         self.page = Default::default();
         self.programs = Default::default();
+        self.layouts = Default::default();
     }
 
     fn drop_the_actions_due(&mut self, why: view::Dropped) {
@@ -323,6 +338,7 @@ impl RemoteHost {
                 self.installing = false;
                 self.error = None;
                 self.programs.connected();
+                self.layouts = Default::default();
                 sync.phase = Phase::Live;
                 sync.views = connected
                     .views
@@ -349,10 +365,14 @@ impl RemoteHost {
             Incoming::Listed(rows) => {
                 sync.list_reading = false;
                 sync.absorb_list(rows);
+                crate::window_state::keep_folded_sessions(&self.host.id, |folded| {
+                    sync.rows.iter().any(|row| row.workspace_id == folded)
+                });
             }
             Incoming::Viewed(view) => {
                 let workspace = view.workspace_id;
                 if sync.absorb_view(*view) {
+                    self.read_the_layout_again(workspace);
                     self.note_viewed(workspace);
                 }
             }
@@ -402,7 +422,8 @@ impl RemoteHost {
                 sync.absorb_the_ports_read(&session, &ports);
             }
             Incoming::Surface(event) => {
-                if sync.absorb_port_event(&event).is_none() && !self.note_lifecycle(&event) {
+                if sync.absorb_port_event(&event).is_none() {
+                    self.note_lifecycle(&event);
                     self.page.note_launch(&event);
                 }
             }
@@ -417,6 +438,7 @@ impl RemoteHost {
             }
             _ => {}
         }
+        self.read_the_layouts();
         Received::Changed
     }
 }
@@ -477,6 +499,7 @@ impl RemoteHosts {
         for mut item in previous.into_values() {
             crate::window_state::record_disconnected_host(&item.host.id, false);
             crate::window_state::record_collapsed_host(&item.host.id, false);
+            crate::window_state::keep_folded_sessions(&item.host.id, |_| false);
             item.drop_the_actions_due(view::Dropped::ConnectionLost);
             self.unsaid.append(&mut item.unsaid);
         }

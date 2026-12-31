@@ -299,7 +299,7 @@ pub(super) fn split(target: SlotId, direction: Direction) -> Op {
     }
 }
 
-fn terminal_pane(pane: u64, surface: u64) -> NewPane {
+pub(super) fn terminal_pane(pane: u64, surface: u64) -> NewPane {
     NewPane {
         id: SlotId(pane),
         active: 0,
@@ -395,6 +395,30 @@ impl RemoteHosts {
     pub(crate) fn local(&mut self) {
         self.leave_the_shown_host();
         self.remember(None);
+    }
+
+    pub(crate) fn focus_the_page(&self, window: &mut Window, cx: &mut gpui::App) {
+        let shown = self
+            .current
+            .as_ref()
+            .and_then(|route| self.host(&route.id))
+            .and_then(|item| item.page.terminals.get(&item.page.focus?));
+        if let Some((_, terminal)) = shown {
+            window.focus(&terminal.read(cx).focus_handle(cx), cx);
+        }
+    }
+
+    pub(super) fn sessions_on_screen(
+        &self,
+    ) -> impl Iterator<Item = (&super::RemoteHost, &SessionId)> {
+        self.current
+            .as_ref()
+            .and_then(|route| self.host(&route.id))
+            .into_iter()
+            .flat_map(|item| {
+                let shown = item.page.terminals.values();
+                shown.map(move |(session, _)| (item, session))
+            })
     }
 
     fn leave_the_shown_host(&mut self) {

@@ -14,7 +14,7 @@ pub(crate) struct TabText {
 }
 
 impl TabText {
-    fn from_label(label: crate::pane_text::PaneText) -> Self {
+    pub(crate) fn from_label(label: crate::pane_text::PaneText) -> Self {
         let raw = label.text;
         let shown = pretty(&raw);
         let directory_start = label.directory_start.filter(|&start| {

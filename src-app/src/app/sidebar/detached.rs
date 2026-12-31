@@ -170,23 +170,6 @@ impl PaneFlowApp {
             .collect()
     }
 
-    pub(super) fn render_remote_detached(
-        &self,
-        host: &str,
-        workspace: u64,
-        ui: crate::theme::ColorPalette,
-        cx: &Context<Self>,
-    ) -> Vec<gpui::Div> {
-        let remote = RemoteWorkspace {
-            host: host.to_owned(),
-            workspace,
-        };
-        self.remote_detached_terminals(&remote, cx)
-            .into_iter()
-            .map(|held| self.render_detached_row(held, ui, cx))
-            .collect()
-    }
-
     pub(super) fn sidebar_detached_rows(
         &self,
         ws_idx: usize,

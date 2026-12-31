@@ -104,6 +104,7 @@ impl PaneFlowApp {
         self.tab_menu_open = None;
         self.sidebar_selection.close_menu();
         self.detached_menu = None;
+        self.remote_rows.menu = None;
         self.host_dialogs.close_menu();
         self.pane_menu_open = None;
         self.pane_buttons_menu_open = None;
@@ -757,7 +758,32 @@ impl PaneFlowApp {
         cx.notify();
     }
 
+    pub(crate) fn is_renaming(&self) -> bool {
+        self.renaming_tab.is_some() || self.remote_rows.renaming.is_some()
+    }
+
+    pub(crate) fn settle_the_rename_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rename_focus = self.rename_input.read(cx).focus_handle.clone();
+        let rename_live = self.is_renaming();
+        if rename_live != self.rename_focus_live {
+            self.rename_focus_live = rename_live;
+            if rename_live {
+                window.focus(&rename_focus, cx);
+            } else if rename_focus.is_focused(window) {
+                if self.remote_hosts.active() {
+                    self.remote_hosts.focus_the_page(window, cx);
+                } else if let Some(ws) = self.active_workspace() {
+                    ws.focus_first(window, cx);
+                }
+            }
+        } else if rename_live && !rename_focus.is_focused(window) {
+            self.commit_rename(cx);
+            self.rename_focus_live = false;
+        }
+    }
+
     pub(crate) fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        self.commit_remote_rename(cx);
         let Some(key) = self.renaming_tab.take() else {
             return;
         };

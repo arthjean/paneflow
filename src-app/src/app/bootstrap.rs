@@ -448,6 +448,7 @@ impl PaneFlowApp {
             sidebar_space_menu_open: false,
             tab_menu_open: None,
             detached_menu: None,
+            remote_rows: Default::default(),
             pane_menu_open: None,
             pane_buttons_menu_open: None,
             pending_pane_focus: None,

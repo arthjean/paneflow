@@ -1,5 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
+use paneflow_config::schema::SessionId;
+use paneflow_host::pane_facts::ProgramRecord;
+
 use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity};
 
 use crate::PaneFlowApp;
@@ -31,6 +34,11 @@ impl PaneFlowApp {
             return false;
         }
         let viewed = self.viewed_terminals(main_window_active, cx);
+        let viewed_elsewhere = if main_window_active && self.settings_section.is_none() {
+            self.remote_hosts.records_on_screen()
+        } else {
+            Vec::new()
+        };
         let marked = cx.update_global::<SeenRecords, _>(|seen, cx| {
             let mut sessions = HashSet::with_capacity(viewed.len());
             let mut marked = false;
@@ -38,6 +46,10 @@ impl PaneFlowApp {
                 let state = &terminal.read(cx).terminal;
                 let session = state.session_id.as_str();
                 marked |= seen.mark_viewed(session, &state.pane_facts.program_records);
+                sessions.insert(session.to_string());
+            }
+            for (session, records) in &viewed_elsewhere {
+                marked |= seen.mark_viewed(session.as_str(), records);
                 sessions.insert(session.to_string());
             }
             seen.release_holds_outside(&sessions);
@@ -89,6 +101,31 @@ impl PaneFlowApp {
                     seen.mark_unread(state.session_id.as_str(), &state.pane_facts.program_records);
             }
             marked
+        });
+        if marked {
+            self.seen_records_changed(cx);
+        }
+    }
+
+    pub(crate) fn mark_records(
+        &mut self,
+        sessions: &[(SessionId, Vec<ProgramRecord>)],
+        unread: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_global::<SeenRecords>() {
+            return;
+        }
+        let marked = cx.update_global::<SeenRecords, _>(|seen, _| {
+            sessions.iter().fold(false, |marked, (session, records)| {
+                let session = session.as_str();
+                marked
+                    | if unread {
+                        seen.mark_unread(session, records)
+                    } else {
+                        seen.mark_viewed(session, records)
+                    }
+            })
         });
         if marked {
             self.seen_records_changed(cx);
@@ -181,9 +218,17 @@ impl PaneFlowApp {
                 }
             }
         }
+        for (session, records) in self.remote_hosts.every_record() {
+            reported.entry(session.to_string()).or_default().extend(
+                records
+                    .iter()
+                    .map(|record| (record.id.clone(), record.updated_at_ms)),
+            );
+        }
+        let some_are_unknown = self.remote_hosts.some_sessions_are_unknown();
         let keep = |receipt: &Receipt| match reported.get(&receipt.session_id) {
             Some(records) => records.contains(&(receipt.record_id.clone(), receipt.updated_at_ms)),
-            None => unreported.contains(&receipt.session_id),
+            None => some_are_unknown || unreported.contains(&receipt.session_id),
         };
         cx.try_global::<SeenRecords>()
             .map(|seen| seen.file_bytes(keep))

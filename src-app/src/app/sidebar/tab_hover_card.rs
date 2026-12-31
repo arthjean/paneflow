@@ -8,9 +8,11 @@ use gpui::{
 };
 use paneflow_config::schema::{NotificationsConfig, TabPlacement};
 use paneflow_host::pane_facts::ProgramRecord;
+use paneflow_layout::{SlotId, SurfaceId};
 
 use super::*;
 use crate::agent_launcher::TerminalAgent;
+use crate::app::layout_bridge::sync::{RemoteChange, RemoteTabKey, RemoteWorkspace};
 use crate::app::workspace_ops::WorkspaceFocusTarget;
 use crate::pane::PaneSurface;
 use crate::pane_group::PaneGroup;
@@ -53,6 +55,7 @@ pub(crate) enum CardKey {
     Row(TabKey),
     Strip(TabKey),
     Activity(u64),
+    Remote(RemoteTabKey),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,11 +106,16 @@ impl CardSide {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CardPane {
-    pane: Entity<PaneGroup>,
-    surface_idx: usize,
+    opens: CardTarget,
     agent: Option<TerminalAgent>,
     document_icon: Option<&'static str>,
     text: PaneLines,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum CardTarget {
+    Local(Entity<PaneGroup>, usize),
+    Remote(RemoteWorkspace, SlotId, SurfaceId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +132,27 @@ pub(super) struct CardContent {
     details: Vec<SharedString>,
     panes: Vec<CardPane>,
     hidden: usize,
+}
+
+impl CardContent {
+    fn of(
+        text: crate::tab_text::TabText,
+        details: Vec<SharedString>,
+        mut panes: Vec<CardPane>,
+    ) -> Self {
+        if panes.len() <= 1 && panes.iter().all(|pane| pane.text.status.is_none()) {
+            panes.clear();
+        }
+        let hidden = panes.len().saturating_sub(MAX_PANES);
+        panes.truncate(MAX_PANES);
+        Self {
+            title: text.shown,
+            directory_start: text.directory_start,
+            details,
+            panes,
+            hidden,
+        }
+    }
 }
 
 fn status_rank(state: PaneState, seen: bool, idle_shown: bool) -> u8 {
@@ -213,21 +242,25 @@ fn status_color(state: PaneState, ui: crate::theme::ColorPalette) -> Hsla {
 }
 
 impl PaneFlowApp {
-    fn hovered_tab(&self, key: CardKey, cx: &gpui::App) -> Option<(&Workspace, &Tab)> {
+    fn card_can_show(&self, key: CardKey) -> bool {
         let on_screen = self.settings_section.is_none()
             && match key {
                 CardKey::Strip(_) => self.tab_strip_shown() && !self.tab_strip.sidebar_open(),
-                CardKey::Row(_) => self.primary_sidebar_visible() && !self.activity_rows_shown(),
+                CardKey::Row(_) | CardKey::Remote(_) => {
+                    self.primary_sidebar_visible() && !self.activity_rows_shown()
+                }
                 CardKey::Activity(_) => {
                     self.primary_sidebar_visible() && self.activity_rows_shown()
                 }
             };
         let covered = self.command_palette_open
             || self.tab_menu_open.is_some()
-            || self.workspace_menu_open.is_some();
-        if !on_screen || covered {
-            return None;
-        }
+            || self.workspace_menu_open.is_some()
+            || self.remote_rows.menu.is_some();
+        on_screen && !covered
+    }
+
+    fn hovered_tab(&self, key: CardKey, cx: &gpui::App) -> Option<(&Workspace, &Tab)> {
         match key {
             CardKey::Row(tab) | CardKey::Strip(tab) => {
                 if self.renaming_tab == Some(tab) {
@@ -237,6 +270,7 @@ impl PaneFlowApp {
                 let ws = &self.workspaces[ws_idx];
                 Some((ws, &ws.tabs()[tab_idx]))
             }
+            CardKey::Remote(_) => None,
             CardKey::Activity(surface_id) => self.workspaces.iter().find_map(|ws| {
                 ws.tabs()
                     .iter()
@@ -266,8 +300,7 @@ impl PaneFlowApp {
                         let label = pane.text(cx).text;
                         let PaneSurface::Terminal(terminal) = pane.surface() else {
                             return CardPane {
-                                pane: group.clone(),
-                                surface_idx,
+                                opens: CardTarget::Local(group.clone(), surface_idx),
                                 agent: None,
                                 document_icon: Some(pane.surface().kind_icon()),
                                 text: pane_lines(&label, None, (None, None)),
@@ -282,8 +315,7 @@ impl PaneFlowApp {
                             |record| records_seen.is_some_and(|seen| seen.is_seen(session, record)),
                         );
                         CardPane {
-                            pane: group.clone(),
-                            surface_idx,
+                            opens: CardTarget::Local(group.clone(), surface_idx),
                             agent: crate::pane_text::program_of_terminal(terminal),
                             document_icon: None,
                             text: pane_lines(
@@ -298,27 +330,63 @@ impl PaneFlowApp {
             .collect()
     }
 
-    fn tab_card_content(&self, key: CardKey, cx: &gpui::App) -> Option<CardContent> {
-        let (ws, tab) = self.hovered_tab(key, cx)?;
-        let (title, directory_start) = if ws.is_empty_shell() {
-            (ws.title.clone(), None)
-        } else {
-            let text = self.tab_text(tab, cx);
-            (text.shown, text.directory_start)
-        };
-        let mut panes = self.card_panes(tab, cx);
-        if panes.len() <= 1 && panes.iter().all(|pane| pane.text.status.is_none()) {
-            panes.clear();
+    fn remote_card_content(&self, key: RemoteTabKey, cx: &gpui::App) -> Option<CardContent> {
+        let (at, tab_id) = self.remote_hosts.resolve(key)?;
+        if self.remote_rows.renames_tab(&at, tab_id) {
+            return None;
         }
-        let hidden = panes.len().saturating_sub(MAX_PANES);
-        panes.truncate(MAX_PANES);
-        Some(CardContent {
-            title,
-            directory_start,
-            details: self.tab_checkout_details(ws, tab),
-            panes,
-            hidden,
-        })
+        let (item, tab) = self.remote_hosts.tab_at(&at, tab_id)?;
+        let prefer_generated_titles = crate::pane_text::prefer_generated_titles(cx);
+        let notifications = &self.cached_config.notifications;
+        let records_seen = cx.try_global::<SeenRecords>();
+        let panes = tab
+            .slots()
+            .flat_map(|slot| slot.surfaces().map(move |surface| (slot.id, surface)))
+            .map(|(slot, surface)| {
+                let row = item.program_of(surface);
+                let label =
+                    crate::pane_text::of_surface(surface, row, prefer_generated_titles).text;
+                let records = row.map_or(&[][..], |row| &row.pane_facts.program_records);
+                let status = reported_status(records, false, notifications, |record| {
+                    row.zip(records_seen)
+                        .is_some_and(|(row, seen)| seen.is_seen(row.session.as_str(), record))
+                });
+                CardPane {
+                    opens: CardTarget::Remote(at.clone(), slot, surface.id),
+                    agent: row.and_then(crate::pane_text::program_of_row),
+                    document_icon: None,
+                    text: pane_lines(
+                        &label,
+                        row.and_then(crate::pane_text::directory_of_row),
+                        status,
+                    ),
+                }
+            })
+            .collect();
+        let text =
+            crate::app::sidebar::remote_rows::remote_tab_text(item, tab, prefer_generated_titles);
+        Some(CardContent::of(text, Vec::new(), panes))
+    }
+
+    fn tab_card_content(&self, key: CardKey, cx: &gpui::App) -> Option<CardContent> {
+        if !self.card_can_show(key) {
+            return None;
+        }
+        if let CardKey::Remote(key) = key {
+            return self.remote_card_content(key, cx);
+        }
+        let (ws, tab) = self.hovered_tab(key, cx)?;
+        let text = if ws.is_empty_shell() {
+            crate::tab_text::TabText {
+                raw: ws.title.clone(),
+                shown: ws.title.clone(),
+                directory_start: None,
+            }
+        } else {
+            self.tab_text(tab, cx)
+        };
+        let details = self.tab_checkout_details(ws, tab);
+        Some(CardContent::of(text, details, self.card_panes(tab, cx)))
     }
 
     pub(super) fn with_tab_card(
@@ -362,13 +430,14 @@ impl PaneFlowApp {
         })
     }
 
-    fn open_card_pane(
-        &mut self,
-        pane: &Entity<PaneGroup>,
-        surface_idx: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_card_pane(&mut self, target: &CardTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let (pane, surface_idx) = match target {
+            CardTarget::Local(pane, surface_idx) => (pane, *surface_idx),
+            CardTarget::Remote(at, slot, surface) => {
+                self.change_remote(at, RemoteChange::ShowPane(*slot, *surface), cx);
+                return;
+            }
+        };
         let Some(ws_idx) = self
             .workspaces
             .iter()
@@ -656,7 +725,7 @@ fn render_pane_row(
     .join(", ");
     let light = ui.tooltip_background_color.l > 0.5;
     let fill = ui.tooltip_text_color;
-    let (group, surface_idx) = (pane.pane.clone(), pane.surface_idx);
+    let target = pane.opens.clone();
     div()
         .id(("tab-hover-card-pane", index))
         .debug_selector(move || format!("tab-hover-card-pane-{index}"))
@@ -674,7 +743,7 @@ fn render_pane_row(
             card.left_at = None;
             card.hide(cx);
             let _ = card.app.update(cx, |app, cx| {
-                app.open_card_pane(&group, surface_idx, window, cx);
+                app.open_card_pane(&target, window, cx);
             });
         }))
         .child(render_icon(pane, light, ui))

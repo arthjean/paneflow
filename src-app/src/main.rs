@@ -341,6 +341,7 @@ struct PaneFlowApp {
     pub(crate) sidebar_space_menu_open: bool,
     tab_menu_open: Option<TabContextMenu>,
     detached_menu: Option<crate::app::sidebar::detached::DetachedMenu>,
+    remote_rows: crate::app::sidebar::remote_rows::RemoteRows,
     pane_menu_open: Option<PaneContextMenu>,
     pane_buttons_menu_open: Option<PaneButtonsMenu>,
     pending_pane_focus: Option<Entity<PaneGroup>>,

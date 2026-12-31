@@ -11,6 +11,7 @@ pub(crate) mod loader;
 mod meta;
 mod pane_fan;
 mod pull_request;
+pub(crate) mod remote_rows;
 mod resize;
 mod selection;
 pub(crate) mod space_switcher;
@@ -22,7 +23,6 @@ pub(crate) mod tab_strip;
 pub(crate) mod view;
 mod workspace_row;
 
-use crate::app::constants::SIDEBAR_TAB_CORNER_RADIUS;
 use crate::ui_primitives::TooltipDelayExt;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
@@ -56,12 +56,6 @@ use crate::{
     settings::components::with_alpha,
     workspace::{Tab, Workspace},
 };
-
-fn remote_inset(row: gpui::Div) -> gpui::Div {
-    row.mx(px(SIDEBAR_ROW_MARGIN_X))
-        .pl(px(SIDEBAR_ROW_PADDING_LEFT))
-        .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
-}
 
 struct Machine {
     name: SharedString,
@@ -270,14 +264,14 @@ fn machine_header(
         .into_any_element()
 }
 
-fn foldable_machine_body(
-    item: &crate::app::layout_bridge::sync::RemoteHost,
+fn foldable_body(
+    id: SharedString,
+    folded: bool,
+    height: std::rc::Rc<std::cell::Cell<f32>>,
     rows: Vec<AnyElement>,
 ) -> AnyElement {
-    let folded = crate::window_state::host_is_collapsed(&item.host.id);
-    let height = item.body_height().clone();
     div()
-        .id(SharedString::from(format!("remote-body-{}", item.host.id)))
+        .id(id)
         .flex_none()
         .animated_toggle(!folded, move |body, shown| {
             if shown <= 0. {
@@ -1306,69 +1300,20 @@ impl PaneFlowApp {
             }),
         };
         let rows = self.render_remote_rows(item, ui, cx);
+        let folded = crate::window_state::host_is_collapsed(&item.host.id)
+            && self.sidebar_filter_query(cx).is_empty();
         div()
             .flex_none()
             .flex()
             .flex_col()
             .child(machine_header(machine, ui, cx))
-            .child(foldable_machine_body(item, rows))
+            .child(foldable_body(
+                format!("remote-body-{}", item.host.id).into(),
+                folded,
+                item.body_height(),
+                rows,
+            ))
             .into_any_element()
-    }
-
-    fn render_remote_rows(
-        &self,
-        item: &crate::app::layout_bridge::sync::RemoteHost,
-        ui: crate::theme::ColorPalette,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let label = &item.host.label;
-        item.rows()
-            .iter()
-            .flat_map(|row| {
-                let server = item.host.id.clone();
-                let workspace = row.workspace_id;
-                let detached = self.render_remote_detached(&server, workspace, ui, cx);
-                let selected = self.remote_hosts.selected(&server, workspace);
-                let ports = item.ports_line(workspace);
-                let named = match &ports {
-                    Some(ports) => {
-                        format!("{label}: {}, listening: {ports}", row.title)
-                    }
-                    None => format!("{label}: {}", row.title),
-                };
-                let name = format!("remote-{server}-{workspace}");
-                let title = div()
-                    .id(SharedString::from(name.clone()))
-                    .debug_selector(|| name)
-                    .role(Role::TreeItem)
-                    .aria_level(1)
-                    .aria_selected(selected)
-                    .cursor_default()
-                    .rounded(SIDEBAR_TAB_CORNER_RADIUS)
-                    .when(selected, |row| {
-                        row.bg(crate::app::constants::sidebar_tab_hover_background())
-                    })
-                    .hover(|style| style.bg(crate::app::constants::sidebar_tab_hover_background()))
-                    .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.remote_hosts.select(&server, workspace);
-                        cx.notify();
-                    }))
-                    .aria_label(SharedString::from(named))
-                    .py(px(SIDEBAR_ROW_PADDING_Y))
-                    .truncate()
-                    .text_color(ui.text_color)
-                    .child(row.title.clone())
-                    .children(ports.map(|ports| {
-                        div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(ui.text_muted_color)
-                            .child(ports)
-                    }));
-                std::iter::once(remote_inset(div()).child(title).into_any_element())
-                    .chain(detached.into_iter().map(IntoElement::into_any_element))
-            })
-            .collect()
     }
 
     fn render_compact_remote_host(
@@ -1390,30 +1335,8 @@ impl PaneFlowApp {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(SIDEBAR_ROW_SPACING))
             .child(mark)
-            .children(item.rows().iter().flat_map(|row| {
-                let server = item.host.id.clone();
-                let workspace = row.workspace_id;
-                let detached = self.render_remote_detached(&server, workspace, ui, cx);
-                let selected = self.remote_hosts.selected(&server, workspace);
-                let tile = sidebar_compact_tile(
-                    format!("remote-{server}-{workspace}"),
-                    SIDEBAR_TAB_CORNER_RADIUS,
-                    ("icons/terminal.svg", ui.text_muted_color),
-                    SharedString::from(format!("{label}: {}", row.title)),
-                    selected,
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.remote_hosts.select(&server, workspace);
-                        cx.notify();
-                    }),
-                )
-                .role(Role::TreeItem)
-                .aria_level(1)
-                .aria_selected(selected)
-                .into_any_element();
-                std::iter::once(tile).chain(detached.into_iter().map(IntoElement::into_any_element))
-            }))
+            .children(self.render_remote_rows(item, ui, cx))
             .into_any_element()
     }
 
@@ -1616,7 +1539,11 @@ impl PaneFlowApp {
         if animating {
             window.request_animation_frame();
         }
-        if rows.is_empty() && !query.is_empty() && !animating {
+        if rows.is_empty()
+            && !query.is_empty()
+            && !animating
+            && !self.a_remote_row_matches(&query, cx)
+        {
             list = list.child(sidebar_no_match_message(&query, ui));
         }
         let slots = sidebar_drop_slots(&rows, self.workspaces.len());

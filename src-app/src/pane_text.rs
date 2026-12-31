@@ -85,6 +85,15 @@ pub(crate) fn of_session(
     cwd: Option<&str>,
     prefer_generated_titles: bool,
 ) -> String {
+    text_of_session(row, name, cwd, prefer_generated_titles).text
+}
+
+pub(crate) fn text_of_session(
+    row: Option<&paneflow_agents::host_row::HostAgentRow>,
+    name: Option<&str>,
+    cwd: Option<&str>,
+    prefer_generated_titles: bool,
+) -> PaneText {
     let facts = row.map(|row| &row.pane_facts);
     let foreground = facts.and_then(|facts| facts.foreground.as_ref());
     let text = pane_text(PaneTextFacts {
@@ -100,13 +109,12 @@ pub(crate) fn of_session(
             .map(TerminalAgent::display_name),
         prefer_generated_titles,
         home: home_text(),
-    })
-    .text;
+    });
     let directory = foreground
         .and_then(|foreground| foreground.cwd.as_deref())
         .or(cwd);
-    if text == NO_PROGRAM_TEXT {
-        return program_with_directory(NO_PROGRAM_TEXT, directory, home_text()).text;
+    if text.text == NO_PROGRAM_TEXT {
+        return program_with_directory(NO_PROGRAM_TEXT, directory, home_text());
     }
     text
 }
@@ -199,6 +207,32 @@ pub(crate) fn program_of_terminal(terminal: &TerminalState) -> Option<TerminalAg
         &terminal.pane_facts.program_records,
     )
     .or(terminal.detected_agent)
+}
+
+pub(crate) fn of_surface(
+    surface: &paneflow_layout::Surface,
+    row: Option<&paneflow_agents::host_row::HostAgentRow>,
+    prefer_generated_titles: bool,
+) -> PaneText {
+    if surface.is_terminal() || surface.has_session() {
+        return text_of_session(
+            row,
+            surface.display_name(),
+            surface.definition.cwd.as_deref(),
+            prefer_generated_titles,
+        );
+    }
+    PaneText::plain(
+        surface
+            .display_name()
+            .unwrap_or_else(|| surface.type_name()),
+    )
+}
+
+pub(crate) fn directory_of_row(row: &paneflow_agents::host_row::HostAgentRow) -> Option<String> {
+    let foreground = row.pane_facts.foreground.as_ref()?;
+    meaningful(foreground.cwd.as_deref())
+        .map(|directory| tilde_directory(directory, home_text().unwrap_or_default()))
 }
 
 pub(crate) fn directory_of_terminal(terminal: &TerminalState) -> Option<String> {

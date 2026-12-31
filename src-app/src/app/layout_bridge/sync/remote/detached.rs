@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paneflow_agents::host_row::{HostAgentRow, row_from_event};
 use paneflow_config::schema::SessionId;
-use paneflow_layout::{Op, Place, SlotId, Surface, SurfaceId, TabId, Workspace, WorkspaceId};
+use paneflow_layout::{Op, Place, SlotId, Surface, SurfaceId, TabId, WorkspaceId};
 use serde_json::Value;
 
 use super::{Phase, RemoteHost, RemoteHosts};
@@ -18,7 +18,8 @@ pub(crate) struct RemoteWorkspace {
 
 #[derive(Default)]
 pub(super) struct Programs {
-    rows: BTreeMap<SessionId, HostAgentRow>,
+    pub(super) rows: BTreeMap<SessionId, HostAgentRow>,
+    asked_about: BTreeSet<SessionId>,
     wanted: bool,
     reading: bool,
 }
@@ -27,6 +28,7 @@ impl Programs {
     pub(super) fn connected(&mut self) {
         self.wanted = true;
         self.reading = false;
+        self.asked_about.clear();
     }
 
     pub(super) fn read(&mut self, rows: Option<Vec<HostAgentRow>>) {
@@ -39,9 +41,18 @@ impl Programs {
         }
     }
 
+    pub(super) fn is_read(&self) -> bool {
+        !self.wanted && !self.reading
+    }
+
     fn ended(&self, session: &SessionId) -> bool {
         self.rows.get(session).is_some_and(|row| !row.live)
     }
+}
+
+fn reads_the_same(held: &HostAgentRow, next: &HostAgentRow) -> bool {
+    let text = |row| crate::pane_text::of_session(Some(row), None, None, true);
+    held.shows_the_same(next) && text(held) == text(next)
 }
 
 fn session_named(event: &Value) -> Option<SessionId> {
@@ -49,39 +60,32 @@ fn session_named(event: &Value) -> Option<SessionId> {
 }
 
 impl RemoteHost {
-    fn detached_in(&self, workspace: u64) -> Vec<Surface> {
-        self.sync
-            .views
-            .get(&workspace)
-            .and_then(|view| view.layout.0.get("detached"))
-            .and_then(|held| serde_json::from_value(held.clone()).ok())
-            .unwrap_or_default()
-    }
-
-    fn holds_detached(&self, session: &SessionId) -> bool {
-        self.sync
-            .views
-            .keys()
-            .flat_map(|workspace| self.detached_in(*workspace))
-            .any(|held| held.session() == Some(session))
+    fn holds(&self, session: &SessionId) -> bool {
+        self.layouts().any(|layout| {
+            layout
+                .surfaces()
+                .any(|surface| surface.session() == Some(session))
+        })
     }
 
     pub(super) fn note_viewed(&mut self, workspace: u64) {
-        let unknown = self
-            .detached_in(workspace)
-            .iter()
-            .filter_map(Surface::session)
-            .any(|session| !self.programs.rows.contains_key(session));
+        let unknown = self.layout(workspace).is_some_and(|layout| {
+            layout
+                .surfaces()
+                .filter_map(Surface::session)
+                .any(|session| {
+                    !self.programs.rows.contains_key(session)
+                        && !self.programs.asked_about.contains(session)
+                })
+        });
         self.programs.wanted |= unknown;
     }
 
-    pub(super) fn note_lifecycle(&mut self, event: &Value) -> bool {
-        let of_a_detached_one = event["type"]
+    pub(super) fn note_lifecycle(&mut self, event: &Value) {
+        self.programs.wanted |= event["type"]
             .as_str()
             .is_some_and(|kind| LIFECYCLE_EVENTS.contains(&kind))
-            && session_named(event).is_some_and(|session| self.holds_detached(&session));
-        self.programs.wanted |= of_a_detached_one;
-        of_a_detached_one
+            && session_named(event).is_some_and(|session| self.holds(&session));
     }
 
     pub(super) fn note_agent(&mut self, event: &Value) -> bool {
@@ -92,14 +96,20 @@ impl RemoteHost {
         let Some(session) = session_named(frame) else {
             return false;
         };
-        if self.programs.ended(&session) || !self.holds_detached(&session) {
+        if self.programs.ended(&session) || !self.holds(&session) {
             return false;
         }
         match row_from_event(&session, frame).filter(|_| event_keeps_row(frame)) {
-            Some(row) => self.programs.rows.insert(session, row),
-            None => self.programs.rows.remove(&session),
-        };
-        true
+            Some(row) => {
+                let held = self.programs.rows.insert(session.clone(), row);
+                let next = self.programs.rows.get(&session);
+                !held
+                    .as_ref()
+                    .zip(next)
+                    .is_some_and(|(held, next)| reads_the_same(held, next))
+            }
+            None => self.programs.rows.remove(&session).is_some(),
+        }
     }
 
     pub(super) fn ask_for_the_programs(&mut self) {
@@ -107,34 +117,28 @@ impl RemoteHost {
             return;
         }
         self.programs.wanted = false;
-        let holds_some = self
-            .sync
-            .views
-            .keys()
-            .any(|workspace| !self.detached_in(*workspace).is_empty());
-        if holds_some {
+        let held: BTreeSet<SessionId> = self
+            .layouts()
+            .flat_map(paneflow_layout::Workspace::surfaces)
+            .filter_map(Surface::session)
+            .cloned()
+            .collect();
+        if !held.is_empty() {
             self.programs.reading = self.sync.push(Request::Programs);
         }
+        self.programs.asked_about = held;
     }
 
     pub(crate) fn detached(&self, workspace: u64) -> Vec<(Surface, Option<&HostAgentRow>)> {
-        self.detached_in(workspace)
-            .into_iter()
-            .map(|surface| {
-                let row = surface
-                    .session()
-                    .and_then(|session| self.programs.rows.get(session));
-                (surface, row)
-            })
+        self.layout(workspace)
+            .map_or(&[][..], |layout| &layout.detached)
+            .iter()
+            .map(|surface| (surface.clone(), self.program_of(surface)))
             .collect()
     }
 
     fn sessions_in_tabs(&self, workspace: u64) -> usize {
-        let Some(view) = self.sync.views.get(&workspace) else {
-            return 0;
-        };
-        let layout = Value::Object(view.layout.0.clone());
-        let Ok(layout) = serde_json::from_value::<Workspace>(layout) else {
+        let Some(layout) = self.layout(workspace) else {
             return 0;
         };
         layout
@@ -146,7 +150,7 @@ impl RemoteHost {
 }
 
 impl RemoteHosts {
-    fn host_of(&self, at: &RemoteWorkspace) -> Option<&RemoteHost> {
+    pub(super) fn host_of(&self, at: &RemoteWorkspace) -> Option<&RemoteHost> {
         self.hosts.iter().find(|item| {
             item.host.id == at.host
                 && item
@@ -188,7 +192,7 @@ impl RemoteHosts {
         Some(route.shows())
     }
 
-    fn submit_at(&mut self, at: &RemoteWorkspace, op: &Op) -> bool {
+    pub(super) fn submit_at(&mut self, at: &RemoteWorkspace, op: &Op) -> bool {
         let Some(item) = self.live(&at.host) else {
             return false;
         };

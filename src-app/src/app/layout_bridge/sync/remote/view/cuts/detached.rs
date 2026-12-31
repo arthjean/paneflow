@@ -21,7 +21,7 @@ impl Lab<'_> {
         surface
     }
 
-    fn painted(&mut self, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    pub(super) fn painted(&mut self, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.app.update(self.cx, |_, cx| cx.notify());
         self.cx.run_until_parked();
         let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
@@ -29,7 +29,7 @@ impl Lab<'_> {
         self.cx.debug_bounds(selector)
     }
 
-    fn click(&mut self, selector: &str) {
+    pub(super) fn click(&mut self, selector: &str) {
         let target = self.painted(selector).expect(selector).center();
         self.cx.simulate_click(target, Modifiers::none());
         self.cx.run_until_parked();
@@ -192,9 +192,10 @@ fn a_server_that_does_not_send_its_detached_terminals_closes_a_workspace_as_befo
     let surface = lab.detach(second);
     let workspace = lab.workspace;
     lab.app.update(lab.cx, |app, _| {
-        let sync = &mut app.remote_hosts.hosts[0].sync;
-        let view = sync.views.get_mut(&workspace).unwrap();
+        let host = &mut app.remote_hosts.hosts[0];
+        let view = host.sync.views.get_mut(&workspace).unwrap();
         view.layout.0.remove("detached");
+        host.read_the_layout_again(workspace);
     });
     assert!(
         lab.painted(&format!("detached-row-{LAB}-{surface}"))

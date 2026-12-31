@@ -502,6 +502,8 @@ impl Render for PaneFlowApp {
             self.sync_window_title(window, cx);
             #[cfg(any(target_os = "macos", test))]
             self.sync_native_menu(window, cx);
+            self.mark_viewed_records_seen(window.is_window_active(), cx);
+            self.settle_the_rename_focus(window, cx);
             let width = self.sidebar_width();
             self.title_bar.update(cx, |bar, _| {
                 bar.brand_home = BrandHome::TitleBar;
@@ -663,21 +665,7 @@ impl Render for PaneFlowApp {
         if let Some(idx) = self.take_pane_palette_pending_launch() {
             self.pane_palette_launch(idx, window, cx);
         }
-        let rename_focus = self.rename_input.read(cx).focus_handle.clone();
-        let rename_live = self.renaming_tab.is_some();
-        if rename_live != self.rename_focus_live {
-            self.rename_focus_live = rename_live;
-            if rename_live {
-                window.focus(&rename_focus, cx);
-            } else if rename_focus.is_focused(window)
-                && let Some(ws) = self.active_workspace()
-            {
-                ws.focus_first(window, cx);
-            }
-        } else if rename_live && !rename_focus.is_focused(window) {
-            self.commit_rename(cx);
-            self.rename_focus_live = false;
-        }
+        self.settle_the_rename_focus(window, cx);
         self.prune_stale_split_palette(cx);
         self.ensure_pane_palette_for_empty_workspace(cx);
         if (self.active_workspace().is_none() || onboarding == Some(Placement::WholePanel))

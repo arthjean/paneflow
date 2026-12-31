@@ -32,11 +32,18 @@ impl PaneFlowApp {
             (title.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS).then(|| ws_title.clone());
         let compact = sidebar_is_compact(self.sidebar_width());
         let row_shell = if compact {
-            sidebar_compact_divider(ui, first)
+            sidebar_compact_divider(ui, first && !self.machines_have_headers())
         } else {
             sidebar_heading_shell(first)
         };
-        let compact_tooltip = compact.then(|| ws_title.clone());
+        let compact_tooltip = compact.then(|| {
+            if self.machines_have_headers() {
+                let machine = crate::app::remote_hosts::THIS_COMPUTER_LABEL;
+                SharedString::from(format!("{machine} \u{b7} {ws_title}"))
+            } else {
+                ws_title.clone()
+            }
+        });
         let title_tooltip = if compact { None } else { title_tooltip };
         let row_shell = row_shell
             .id(SharedString::from(format!("ws-{ws_id}")))
@@ -71,7 +78,7 @@ impl PaneFlowApp {
                     return;
                 }
                 this.dismiss_transient_surfaces();
-                let was_renaming = this.renaming_tab.is_some();
+                let was_renaming = this.is_renaming();
                 this.commit_rename(cx);
                 this.select_workspace(idx, window, cx);
                 if !was_renaming {

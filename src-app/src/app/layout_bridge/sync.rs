@@ -1,7 +1,9 @@
 mod remote;
 #[cfg(test)]
 pub(crate) use remote::DialedHost;
-pub(crate) use remote::{RemoteHost, RemoteHosts, RemoteWorkspace, THIS_COMPUTER};
+pub(crate) use remote::{
+    RemoteChange, RemoteHost, RemoteHosts, RemoteTabKey, RemoteWorkspace, THIS_COMPUTER,
+};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};

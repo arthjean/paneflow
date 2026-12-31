@@ -385,6 +385,30 @@ pub(crate) fn record_collapsed_host(id: &str, collapsed: bool) -> bool {
     mark(&mut collapsed_hosts_guard(), id, collapsed)
 }
 
+fn folded_session(host: &str, workspace: u64) -> String {
+    format!("session:{workspace}@{host}")
+}
+
+pub(crate) fn session_is_folded(host: &str, workspace: u64) -> bool {
+    host_is_collapsed(&folded_session(host, workspace))
+}
+
+pub(crate) fn record_folded_session(host: &str, workspace: u64, folded: bool) -> bool {
+    record_collapsed_host(&folded_session(host, workspace), folded)
+}
+
+pub(crate) fn keep_folded_sessions(host: &str, is_open: impl Fn(u64) -> bool) {
+    collapsed_hosts_guard().retain(|kept| {
+        let Some((workspace, of)) = kept
+            .strip_prefix("session:")
+            .and_then(|kept| kept.split_once('@'))
+        else {
+            return true;
+        };
+        of != host || workspace.parse().is_ok_and(&is_open)
+    });
+}
+
 fn mark(hosts: &mut Vec<String>, id: &str, marked: bool) -> bool {
     if hosts.iter().any(|kept| kept == id) == marked {
         return false;

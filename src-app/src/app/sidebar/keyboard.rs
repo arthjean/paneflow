@@ -281,6 +281,7 @@ impl PaneFlowApp {
             || self.sidebar_space_menu_open
             || self.sidebar_selection.menu().is_some()
             || self.detached_menu.is_some()
+            || self.remote_rows.menu.is_some()
     }
 
     fn move_cursor_row(&mut self, row: SidebarRow, down: bool, cx: &mut Context<Self>) {
@@ -336,7 +337,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.sidebar_focus.is_focused(window) || self.renaming_tab.is_some() {
+        if !self.sidebar_focus.is_focused(window) || self.is_renaming() {
             return;
         }
         let modifiers = event.keystroke.modifiers;

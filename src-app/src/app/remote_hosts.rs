@@ -525,7 +525,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn keep_what_the_window_knows_of_the_hosts(&self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_what_the_window_knows_of_the_hosts(&self, cx: &mut Context<Self>) {
         cx.background_spawn(async { crate::window_state::save() })
             .detach();
     }
@@ -818,6 +818,7 @@ impl PaneFlowApp {
         if let Some(menu) = &dialogs.menu {
             shown.extend(self.render_host_menu(menu, window, cx));
         }
+        shown.extend(self.render_remote_row_menu(window, cx));
         if let Some(editor) = &dialogs.editor {
             shown.push(self.render_host_editor(editor, cx));
         }

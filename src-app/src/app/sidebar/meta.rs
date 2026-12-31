@@ -19,7 +19,7 @@ pub(super) struct SidebarAgentSummary {
 }
 
 impl SidebarAgentSummary {
-    fn tooltip_state(self) -> String {
+    pub(super) fn tooltip_state(self) -> String {
         match self.state {
             SidebarAgentState::NeedsInput => {
                 agent_status_sentence(self.count, "needs input", "need input")
