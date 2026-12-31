@@ -9,11 +9,12 @@ use paneflow_api::methods::server::{Admission, ListenerStatus, Transport};
 use paneflow_relay_protocol::RelayAddress;
 use paneflow_wire::transport::{RemoteStream, TcpLink};
 use paneflow_wire::{ApiError, ErrorCode};
-use rustls::{ClientConnection, ServerConnection, StreamOwned};
+use rustls::{ClientConnection, ConnectionCommon, ServerConnection, SideData, StreamOwned};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::ops::DerefMut;
 use std::sync::PoisonError;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -73,15 +74,31 @@ impl Socket {
     }
 }
 
-impl PairStream for StreamOwned<ServerConnection, Socket> {
+impl<C, S> PairStream for StreamOwned<C, Socket>
+where
+    C: DerefMut<Target = ConnectionCommon<S>> + Send,
+    S: SideData,
+{
     fn allow(&mut self, wait: Duration) {
         self.sock.1 = Instant::now() + wait;
     }
-}
 
-impl PairStream for StreamOwned<ClientConnection, Socket> {
-    fn allow(&mut self, wait: Duration) {
-        self.sock.1 = Instant::now() + wait;
+    fn is_gone(&mut self) -> bool {
+        let mut socket = &self.sock.0;
+        if socket.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let is_gone = loop {
+            match self.conn.read_tls(&mut socket) {
+                Ok(0) => break true,
+                Ok(_) => match self.conn.process_new_packets() {
+                    Ok(state) if !state.peer_has_closed() => {}
+                    _ => break true,
+                },
+                Err(error) => break error.kind() != io::ErrorKind::WouldBlock,
+            }
+        };
+        socket.set_nonblocking(false).is_err() || is_gone
     }
 }
 
@@ -244,9 +261,7 @@ fn answer(
             return;
         }
         let exchanged = front.pair(&mut stream, first, key);
-        if let Some(token) = exchanged.claimed {
-            front.withdraw(&token);
-        }
+        front.part(exchanged);
         return;
     }
     let address = stream.sock.0.peer_addr().ok();

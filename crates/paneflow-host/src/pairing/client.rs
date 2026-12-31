@@ -5,7 +5,7 @@ use super::relay::{host, http};
 use super::*;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
-use paneflow_relay_protocol::{Identity, PairingSecret, RelayAddress};
+use paneflow_relay_protocol::{Identity, PairingSecret, REFUSED_PAIRING_GUEST, RelayAddress};
 use paneflow_wire::client::{HttpResponse, Tunnel, Tunnelled, tunnel};
 use paneflow_wire::transport::RemoteStream;
 use std::path::PathBuf;
@@ -59,6 +59,7 @@ impl Credentials {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unreached {
     Refused,
+    Occupied,
     Offline,
     Expired,
     Relay(Obstacle),
@@ -77,6 +78,7 @@ impl From<Unreached> for io::Error {
             Unreached::Refused | Unreached::Expired => {
                 (io::ErrorKind::PermissionDenied, joining::EXPIRED)
             }
+            Unreached::Occupied => (io::ErrorKind::AlreadyExists, joining::OCCUPIED),
             Unreached::Offline | Unreached::Silent => {
                 (io::ErrorKind::NotConnected, joining::NO_ANSWER)
             }
@@ -125,7 +127,11 @@ pub(super) async fn reach(
             connected = endpoint.connect(target, entrance.protocol) => {
                 connected.map_err(|_| Unreached::Silent)
             }
-            _ = quic::denied(&endpoint) => Err(Unreached::Refused),
+            reason = quic::denied(&endpoint) => Err(if reason == REFUSED_PAIRING_GUEST {
+                Unreached::Occupied
+            } else {
+                Unreached::Refused
+            }),
             gone = until_gone(&http, entrance.space) => Err(gone),
         }
     })

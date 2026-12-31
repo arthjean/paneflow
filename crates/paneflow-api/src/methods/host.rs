@@ -332,7 +332,7 @@ method! {
 method! {
     PairingReject {
         name: "server.pairing.reject",
-        summary: "Turn the waiting device away and close the pairing link.",
+        summary: "Turn the waiting device away. The device is told so, and cannot ask again with the same key through this link. The link works until `open_until`, so that another device can ask. Close it with server.pairing.close.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::NotPane,
@@ -340,7 +340,7 @@ method! {
         local: true,
         params: DeviceId,
         result: PairingChange,
-        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000","pairing":{"state":"off"}})],
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000","pairing":{"state":"on","open_until":"2026-12-24T09:35:00Z"}})],
     }
 }
 

@@ -83,7 +83,7 @@ impl Devices {
             }
             self.shown_address = address;
         }
-        if pairing.open_until.is_none() || pairing.request.is_some() {
+        if pairing.open_until.is_none() {
             self.invitation = None;
         }
         self.pairing = Some(pairing);
@@ -811,11 +811,13 @@ mod tests {
                 .unwrap()
                 .0
                 .devices;
-            let used = join(&invitation.link).err().unwrap();
-            assert!(used.contains("expired or was already used"), "{used}");
-            assert!(status(home).unwrap().request.is_none());
+            let now = status(home).unwrap();
+            assert!(now.request.is_none());
+            assert_eq!(now.open_until.is_some(), !confirm);
             let result = finish(client, other.path());
             if confirm {
+                let used = join(&invitation.link).err().unwrap();
+                assert!(used.contains("expired or was already used"), "{used}");
                 assert_eq!(
                     result.unwrap(),
                     format!("Paired with {}.", label_from_name(&machine_name()))

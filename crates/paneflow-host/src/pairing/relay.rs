@@ -613,9 +613,7 @@ async fn welcome_guest(front: Arc<Front>, mut stream: Stream, first: Message, ke
         if exchanged.is_answered {
             stream.finish().await;
         }
-        if let Some(token) = exchanged.claimed {
-            front.withdraw(&token);
-        }
+        front.part(exchanged);
     }
 }
 

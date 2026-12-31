@@ -44,6 +44,7 @@ const LIFETIME: Duration = Duration::from_secs(300);
 const STEP: Duration = Duration::from_secs(10);
 const OPENING: Duration = Duration::from_secs(25);
 const LOOK_AT_THE_CLOCK: Duration = Duration::from_secs(1);
+const ABANDONED_AFTER: Duration = Duration::from_secs(15);
 const HOST_NAME_BYTES: usize = 64;
 const LONGEST_MESSAGE: usize = 2048;
 const NO_RELAY: &str = "Set a relay first, so that other devices can reach this computer. Paneflow does not provide one: enter the address of a relay you host in Settings, Devices, or with paneflow pair relay ADDRESS. To pair on your own network only, set server.pairing.listen in paneflow.json.";
@@ -87,14 +88,32 @@ struct Window {
     token: Token,
     expires: Deadline,
     until: String,
-    claimed: bool,
-    pending: Option<PairingRequest>,
-    answer: Option<std::sync::mpsc::Sender<()>>,
+    guest: Option<Guest>,
+    refused: Vec<Hash>,
+}
+
+struct Guest {
+    key: Hash,
+    waiting: Option<(PairingRequest, std::sync::mpsc::Sender<()>)>,
+}
+
+impl Guest {
+    fn request(&self) -> Option<&PairingRequest> {
+        self.waiting.as_ref().map(|(request, _)| request)
+    }
 }
 
 impl Window {
     fn is_open(&self) -> bool {
         !self.expires.is_past()
+    }
+
+    fn hosts(&self, token: Token, key: Hash) -> bool {
+        self.token == token && self.guest.as_ref().is_some_and(|guest| guest.key == key)
+    }
+
+    fn request(&self) -> Option<&PairingRequest> {
+        self.guest.as_ref().and_then(Guest::request)
     }
 }
 
@@ -389,9 +408,8 @@ impl Service {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |now| (now + LIFETIME).as_secs()),
                 ),
-                claimed: false,
-                pending: None,
-                answer: None,
+                guest: None,
+                refused: Vec::new(),
             });
             if listener.relay.is_some() {
                 listener.front.wanted.send_modify(|wanted| {
@@ -481,21 +499,27 @@ impl Service {
             let request = window
                 .as_ref()
                 .filter(|window| window.is_open())
-                .and_then(|window| window.pending.as_ref())
+                .and_then(Window::request)
                 .filter(|request| request.device_id == id)
                 .ok_or_else(missing)?;
-            if confirms {
-                listener.front.registry().add(request)?;
-            }
-            let answer = window.take().and_then(|window| window.answer);
-            drop(window);
             if !confirms {
+                if let Some(window) = window.as_mut()
+                    && let Some(guest) = window.guest.take()
+                {
+                    window.refused.push(guest.key);
+                }
                 return Ok(());
             }
-            (answer, listener.follow_registry())
+            listener.front.registry().add(request)?;
+            let guest = window.take().and_then(|window| window.guest);
+            drop(window);
+            (
+                guest.and_then(|guest| guest.waiting),
+                listener.follow_registry(),
+            )
         };
         let _ = settle(settling, STEP);
-        if let Some(answer) = answer {
+        if let Some((_, answer)) = answer {
             let _ = answer.send(());
         }
         Ok(())
@@ -504,7 +528,7 @@ impl Service {
     pub(crate) fn close(&self) {
         if let Some(listener) = self.listener().as_ref()
             && let Some(window) = listener.front.window().take()
-            && !window.claimed
+            && window.guest.is_none()
         {
             listener.front.withdraw(&window.token);
         }
@@ -558,7 +582,7 @@ impl Service {
             .window()
             .as_ref()
             .filter(|window| window.is_open())
-            .map(|window| (window.until.clone(), window.pending.clone()))
+            .map(|window| (window.until.clone(), window.request().cloned()))
             .unzip();
         let devices = listener.front.registry().paired();
         let relay = listener.relay.as_ref().map(Relay::seen).unwrap_or_default();
@@ -630,6 +654,8 @@ fn send(stream: &mut (impl Write + ?Sized), message: Message) -> io::Result<()> 
 
 trait PairStream: Read + Write + Send {
     fn allow(&mut self, wait: Duration);
+
+    fn is_gone(&mut self) -> bool;
 }
 
 fn objection(window: Option<&Window>, first: &Message, peer: Option<Hash>) -> Option<Message> {
@@ -644,43 +670,24 @@ fn objection(window: Option<&Window>, first: &Message, peer: Option<Hash>) -> Op
             && bool::from(token.ct_eq(&window.token))
             && valid_name(name) =>
         {
-            window.claimed.then_some(Message::Conflict)
+            if window.refused.contains(key) {
+                Some(Message::Refused)
+            } else {
+                window.guest.is_some().then_some(Message::Conflict)
+            }
         }
         _ => Some(Message::Refused),
     }
 }
 
 fn exchange(
+    front: &Front,
     stream: &mut dyn PairStream,
-    first: Message,
-    peer: Option<Hash>,
-    state: &Mutex<Option<Window>>,
-    pin: Hash,
-    won: &mut Option<Token>,
+    token: Token,
+    key: Hash,
+    name: String,
+    claimed: Hash,
 ) -> io::Result<()> {
-    let objection = {
-        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let objection = objection(guard.as_ref(), &first, peer);
-        if objection.is_none()
-            && let Some(window) = guard.as_mut()
-        {
-            window.claimed = true;
-            *won = Some(window.token);
-        }
-        objection
-    };
-    if let Some(reply) = objection {
-        return send(stream, reply);
-    }
-    let Message::Commit {
-        token,
-        key,
-        name,
-        commitment: claimed,
-    } = first
-    else {
-        return Ok(());
-    };
     let server = random()?;
     send(stream, Message::Challenge(server))?;
     let Message::Reveal { nonce, challenge } = receive(stream)? else {
@@ -690,47 +697,48 @@ fn exchange(
         return send(stream, Message::Refused);
     }
     let (answer, decision) = std::sync::mpsc::channel();
-    let admitted = {
-        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
-        match guard.as_mut() {
-            Some(w) if w.is_open() && bool::from(token.ct_eq(&w.token)) => {
-                w.answer = Some(answer);
-                w.pending = Some(PairingRequest {
-                    device_id: device_id(key),
-                    name,
-                    code: code(pin, key, nonce, server, token),
-                    requested_at: paneflow_api::time::now(),
-                });
-                Ok(w.expires.clone())
-            }
-            _ => Err(Message::Refused),
-        }
+    let request = PairingRequest {
+        device_id: device_id(key),
+        name,
+        code: code(front.pin, key, nonce, server, token),
+        requested_at: paneflow_api::time::now(),
     };
-    let expires = match admitted {
-        Ok(expires) => expires,
-        Err(refusal) => return send(stream, refusal),
+    let admitted = front
+        .window()
+        .as_mut()
+        .filter(|window| window.is_open() && window.hosts(token, key))
+        .and_then(|window| {
+            window.guest.as_mut()?.waiting = Some((request, answer));
+            Some(window.expires.clone())
+        });
+    let Some(expires) = admitted else {
+        return send(stream, Message::Refused);
     };
     send(stream, Message::Pending)?;
+    let mut forgotten_at: Option<Deadline> = None;
     let answer = loop {
         match decision.recv_timeout(expires.left().min(LOOK_AT_THE_CLOCK)) {
             Err(RecvTimeoutError::Timeout) if !expires.is_past() => {}
             answer => break answer,
+        }
+        if forgotten_at.is_none() && stream.is_gone() {
+            forgotten_at = Some(front.clock.after(ABANDONED_AFTER));
+        }
+        if forgotten_at.as_ref().is_some_and(Deadline::is_past) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
         }
     };
     let verdict = match answer {
         Ok(()) => Message::Confirmed,
         Err(RecvTimeoutError::Disconnected) => Message::Refused,
         Err(RecvTimeoutError::Timeout) => {
-            let mut window = state.lock().unwrap_or_else(PoisonError::into_inner);
-            let is_undecided = window.as_ref().is_some_and(|window| window.token == token);
-            if is_undecided {
-                *window = None;
-            }
-            drop(window);
+            let expired = front.window().take_if(|window| window.hosts(token, key));
+            let is_undecided = expired.is_some();
+            drop(expired);
             match decision.recv() {
-                Ok(()) if !is_undecided => Message::Confirmed,
-                Err(_) if !is_undecided => Message::Refused,
-                _ => Message::Expired,
+                Ok(()) => Message::Confirmed,
+                Err(_) if is_undecided => Message::Expired,
+                Err(_) => Message::Refused,
             }
         }
     };

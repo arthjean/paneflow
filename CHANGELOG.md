@@ -57,6 +57,7 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Changed
 
+- **Rejecting a device keeps the pairing link open.** Only the rejected device is refused, so the right one can still use the same link. A device that goes away without an answer is forgotten after 15 seconds.
 - **Rounded and tabs above the panes are the new defaults.** They apply if you never chose an interface style or a tab placement. Pick **Classic** or **Left** in Settings › Interface to go back. The first run starts in light mode.
 - **A window with no open session shows one button, New session.** It replaces the welcome screen. `Ctrl+1` to `Ctrl+5` (`Cmd` on macOS) still open your recent workspaces.
 - **Classic has no bar above Settings and the other full pages.** The page background reaches the top of the window, and the buttons sit on it.

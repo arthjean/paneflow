@@ -2073,11 +2073,11 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
     );
     let rejected = local.call("server.pairing.reject", id.clone()).unwrap();
     assert_eq!(rejected["payload"]["device_id"], id["device_id"]);
-    assert_eq!(
-        rejected["payload"]["pairing"],
-        json!({"state": "off", "accepts_direct": true})
-    );
+    let still_open = &rejected["payload"]["pairing"];
+    assert!(still_open["open_until"].is_string(), "{still_open}");
+    assert_eq!(still_open["request"], json!(null));
     assert!(pending.wait(laptop.path()).is_err());
+    local.call("server.pairing.close", json!({})).unwrap();
     assert_eq!(
         local.call("server.status", json!({})).unwrap()["payload"]["pairing"],
         json!({"state": "off", "accepts_direct": true})

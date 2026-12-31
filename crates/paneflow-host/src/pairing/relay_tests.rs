@@ -263,7 +263,7 @@ fn a_server_nobody_can_reach_pairs_a_device_through_the_relay_and_serves_it() {
 }
 
 #[test]
-fn an_expired_used_closed_or_rejected_link_opens_nothing_through_the_relay() {
+fn an_expired_used_or_closed_link_opens_nothing_through_the_relay() {
     let (_relay, site) = relayed();
     let refused = |link: &str| {
         let attempt = Device::generate().unwrap().begin(link, "Other");
@@ -272,16 +272,20 @@ fn an_expired_used_closed_or_rejected_link_opens_nothing_through_the_relay() {
 
     let link = site.open();
     let pending = Device::generate().unwrap().begin(&link, "Laptop").unwrap();
-    assert_eq!(refused(&link), io::ErrorKind::PermissionDenied);
+    assert_eq!(refused(&link), io::ErrorKind::AlreadyExists);
     let id = pending.request.device_id.clone();
-    site.service.decide(&id, false).unwrap();
+    site.service.decide(&id, true).unwrap();
     let laptop = tempfile::tempdir().unwrap();
-    assert_eq!(
-        pending.wait(laptop.path()).err().unwrap().kind(),
-        io::ErrorKind::PermissionDenied
+    pending.wait(laptop.path()).unwrap();
+    let kind = refused(&link);
+    assert!(
+        matches!(
+            kind,
+            io::ErrorKind::PermissionDenied | io::ErrorKind::NotConnected
+        ),
+        "{kind:?}"
     );
-    assert!(!paneflow_home::pairing_dir_in(laptop.path()).exists());
-    assert_ne!(refused(&link), io::ErrorKind::InvalidInput);
+    site.service.remove(site.home.path(), &id).unwrap();
 
     let link = site.open();
     let listener = site.service.listener();
@@ -312,27 +316,124 @@ fn an_expired_used_closed_or_rejected_link_opens_nothing_through_the_relay() {
     assert_eq!(site.status().devices, []);
 }
 
-#[test]
-fn one_link_lets_one_device_ask_whichever_route_it_takes() {
+fn on_both_routes(paths: Paths) -> (LocalRelay, Site) {
     let mut relay = LocalRelay::new(false);
     let site = Site::new();
     relay.serve_for(&site);
     site.configure(serde_json::json!({"listen": ["127.0.0.1:0"], "relay": relay.address}));
-    site.start(Paths::default()).unwrap();
+    site.start(paths).unwrap();
+    (relay, site)
+}
+
+fn by_each_route(link: &str) -> [String; 2] {
+    let (head, rest) = link.split_once("?a=").unwrap();
+    let (addresses, rest) = rest.split_once('&').unwrap();
+    assert!(!addresses.is_empty());
+    let (direct, _) = link.split_once("&e=").unwrap();
+    [direct.to_owned(), format!("{head}?a=&{rest}")]
+}
+
+#[test]
+fn a_rejected_device_is_barred_and_leaves_its_link_to_another() {
+    let (_relay, site) = on_both_routes(Paths::default());
+    for route in 0..2 {
+        let link = &by_each_route(&site.open())[route];
+        let open_until = site.status().open_until;
+        let turned_away = Device::generate().unwrap();
+        let pending = turned_away.begin(link, "Laptop").unwrap();
+        let laptop = tempfile::tempdir().unwrap();
+        site.service
+            .decide(&pending.request.device_id, false)
+            .unwrap();
+        let told = pending.wait(laptop.path()).err().unwrap();
+        assert_eq!(
+            told.to_string(),
+            "The other computer declined this request."
+        );
+        assert!(!paneflow_home::pairing_dir_in(laptop.path()).exists());
+
+        let status = site.status();
+        assert_eq!(status.open_until, open_until, "route {route}");
+        assert_eq!(status.request, None);
+        assert_eq!(
+            turned_away.begin(link, "Laptop").err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        let pending = Device::generate().unwrap().begin(link, "Tablet").unwrap();
+        let request = site.status().request.unwrap();
+        assert_eq!(request.code, pending.request.code);
+        site.service.decide(&request.device_id, true).unwrap();
+        pending.wait(laptop.path()).unwrap();
+        assert_eq!(site.status().open_until, None);
+        assert!(Device::generate().unwrap().begin(link, "Late").is_err());
+    }
+}
+
+#[test]
+fn a_device_that_stops_asking_is_forgotten_and_leaves_its_link_to_another() {
+    let seconds = Arc::new(AtomicU64::new(1_000));
+    let reading = Arc::clone(&seconds);
+    let (_relay, site) = on_both_routes(Paths {
+        clock: Clock::reading(move || Duration::from_secs(reading.load(Ordering::Acquire))),
+        ..Paths::default()
+    });
+    for route in 0..2 {
+        let link = &by_each_route(&site.open())[route];
+        let open_until = site.status().open_until;
+        drop(Device::generate().unwrap().begin(link, "Laptop").unwrap());
+        assert_eq!(site.status().request.unwrap().name, "Laptop");
+        let early = Device::generate().unwrap().begin(link, "Tablet");
+        assert_eq!(early.err().unwrap().kind(), io::ErrorKind::AlreadyExists);
+
+        eventually("the device is forgotten", || {
+            seconds.fetch_add(1, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(500));
+            site.status().request.is_none()
+        });
+        assert_eq!(site.status().open_until, open_until, "route {route}");
+        let pending = Device::generate().unwrap().begin(link, "Tablet").unwrap();
+        let request = site.status().request.unwrap();
+        assert_eq!(request.code, pending.request.code);
+        site.service.decide(&request.device_id, true).unwrap();
+        let laptop = tempfile::tempdir().unwrap();
+        pending.wait(laptop.path()).unwrap();
+    }
+}
+
+#[test]
+fn a_device_that_keeps_asking_is_not_forgotten() {
+    let seconds = Arc::new(AtomicU64::new(1_000));
+    let reading = Arc::clone(&seconds);
+    let (_relay, site) = on_both_routes(Paths {
+        clock: Clock::reading(move || Duration::from_secs(reading.load(Ordering::Acquire))),
+        ..Paths::default()
+    });
+    for link in by_each_route(&site.open()) {
+        let pending = Device::generate().unwrap().begin(&link, "Laptop").unwrap();
+        for _ in 0..5 {
+            seconds.fetch_add(20, Ordering::AcqRel);
+            std::thread::sleep(LOOK_AT_THE_CLOCK);
+        }
+        assert_eq!(site.status().request.unwrap().name, "Laptop");
+        site.service
+            .decide(&pending.request.device_id, false)
+            .unwrap();
+    }
+}
+
+#[test]
+fn one_link_lets_one_device_ask_whichever_route_it_takes() {
+    let (_relay, site) = on_both_routes(Paths::default());
     for direct_first in [true, false] {
-        let link = site.open();
-        let (head, rest) = link.split_once("?a=").unwrap();
-        let (addresses, rest) = rest.split_once('&').unwrap();
-        assert!(!addresses.is_empty());
-        let relayed = format!("{head}?a=&{rest}");
-        let (direct, _) = link.split_once("&e=").unwrap();
+        let [direct, relayed] = by_each_route(&site.open());
         let (first, second) = if direct_first {
-            (direct, relayed.as_str())
+            (direct, relayed)
         } else {
-            (relayed.as_str(), direct)
+            (relayed, direct)
         };
-        let asked = Device::generate().unwrap().begin(first, "First").unwrap();
-        let refusal = Device::generate().unwrap().begin(second, "Second");
+        let asked = Device::generate().unwrap().begin(&first, "First").unwrap();
+        let refusal = Device::generate().unwrap().begin(&second, "Second");
         assert_eq!(
             refusal.err().unwrap().kind(),
             io::ErrorKind::AlreadyExists,

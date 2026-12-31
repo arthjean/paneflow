@@ -222,11 +222,23 @@ fn two_command_lines_pair_through_a_relay_set_from_one_of_them() {
     let owner = Terminal::running(studio, &["pair", "--name", "Studio"]);
     owner.wait_for("Press Ctrl+C to cancel it.");
     let link = link_in(&owner.text());
-    let joined = joining(laptop, &["pair", &link, "--name", "lab"]);
+    let turned_away = joining(laptop, &["pair", &link]);
     owner.wait_for("[y/n]");
+    owner.press("n\r");
+    owner.wait_for("Waiting for another device.");
+    let turned_away = turned_away.join().unwrap();
+    assert_eq!(turned_away.code, 1);
+    assert!(
+        turned_away
+            .err
+            .contains("The other computer declined this request."),
+        "{}",
+        turned_away.err
+    );
+    let joined = joining(laptop, &["pair", &link, "--name", "lab"]);
     let code = waiting_device(studio)["code"].as_str().unwrap().to_owned();
     let code = format!("{} {}", &code[..3], &code[3..]);
-    assert!(owner.text().contains(&format!("the code {code}")));
+    owner.wait_for(&format!("the code {code}"));
     owner.press("y\r");
     let joined = joined.join().unwrap();
     assert_eq!(joined.code, 0, "{}", joined.err);
@@ -272,6 +284,7 @@ fn a_link_left_open_is_answered_by_other_commands_and_every_refusal_is_readable(
     assert!(ok(studio, &["pair", "list"]).contains(&spaced));
     let left = read(studio, &["pair", "reject", &spaced, "--json"]);
     assert_eq!(left["request"], Value::Null);
+    assert!(left["open_until"].is_string(), "{left}");
     let declined = declined.join().unwrap();
     assert_eq!(declined.code, 1);
     assert!(

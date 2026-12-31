@@ -28863,7 +28863,8 @@
           "result": {
             "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000",
             "pairing": {
-              "state": "off"
+              "open_until": "2026-12-24T09:35:00Z",
+              "state": "on"
             }
           }
         }
@@ -29073,7 +29074,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Turn the waiting device away and close the pairing link."
+      "summary": "Turn the waiting device away. The device is told so, and cannot ask again with the same key through this link. The link works until `open_until`, so that another device can ask. Close it with server.pairing.close."
     },
     {
       "audience": "not_pane",

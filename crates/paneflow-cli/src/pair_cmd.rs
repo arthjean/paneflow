@@ -24,7 +24,7 @@ pub(super) const ABOUT: &str = "Pair a device, so that it can reach this server 
 
 On the computer with the server, `paneflow pair` shows a QR code and a link. Open the link on the other device, or run the command shown there. When the device asks to pair, both sides show the same six-digit code: compare them, then accept.
 
-The link lets one device pair, for 5 minutes or until this command stops. With --no-wait or --json, or when standard input is not a terminal, the command prints the link and exits, and the link keeps working. Answer the device with `paneflow pair confirm` or `paneflow pair reject`.
+The link lets one device pair, for 5 minutes or until this command stops. It still works for another device after you turn one away. With --no-wait or --json, or when standard input is not a terminal, the command prints the link and exits, and the link keeps working. Answer the device with `paneflow pair confirm` or `paneflow pair reject`.
 
 On the other computer, `paneflow pair LINK` asks the server to pair and saves it, so that -S reaches it by name.
 
@@ -103,14 +103,19 @@ pub(super) enum PairCommand {
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = "Turn away the device that waits to pair, and close the link")]
+    #[command(
+        about = "Turn away the device that waits to pair",
+        long_about = "Turn away the device that waits to pair. The link still works for another device. To stop it, run `paneflow pair close`."
+    )]
     Reject {
         #[arg(help = "The device's six-digit code or ID")]
         device: String,
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = "Stop the pairing link from working. Paired devices stay paired")]
+    #[command(
+        about = "Stop the pairing link from working. A device that waits is turned away, and paired devices stay paired"
+    )]
     Close {
         #[command(flatten)]
         output: Output,
@@ -189,7 +194,10 @@ fn manage(command: PairCommand, client: &Server) -> Result<i32, CliError> {
             (
                 "server.pairing.reject",
                 json!({"device_id": request.device_id}),
-                format!("Turned away {}. The link no longer works.", request.name),
+                format!(
+                    "Turned away {}. The link still works for another device.",
+                    request.name
+                ),
                 output,
             )
         }
@@ -467,15 +475,22 @@ fn answer(
             }));
         }
         if now.request != asking {
+            if let (Some(gone), None) = (&asking, &now.request) {
+                println!(
+                    "\n{} stopped asking. Waiting for another device.",
+                    gone.name
+                );
+            }
             asking = now.request;
             if let Some(request) = &asking {
+                let lines = typed.get_or_insert_with(typed_lines);
+                while lines.try_recv().is_ok() {}
                 println!(
                     "\n{} asks to pair. It shows the code {}.",
                     request.name,
                     spaced(&request.code)
                 );
                 prompt()?;
-                typed.get_or_insert_with(typed_lines);
             }
         }
         let Some((request, lines)) = asking.as_ref().zip(typed.as_ref()) else {
@@ -496,8 +511,8 @@ fn answer(
                 "n" | "no" => {
                     let id = json!({"device_id": request.device_id});
                     call(client, "server.pairing.reject", id)?;
-                    println!("Turned away {}. The link no longer works.", request.name);
-                    return Ok(EXIT_RUNTIME);
+                    println!("Turned away {}. Waiting for another device.", request.name);
+                    asking = None;
                 }
                 _ => prompt()?,
             },

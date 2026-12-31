@@ -364,6 +364,10 @@ impl PairStream for Stream {
     fn allow(&mut self, wait: Duration) {
         self.deadline = Instant::now() + wait;
     }
+
+    fn is_gone(&mut self) -> bool {
+        self.connection.close_reason().is_some()
+    }
 }
 
 impl Drop for Stream {

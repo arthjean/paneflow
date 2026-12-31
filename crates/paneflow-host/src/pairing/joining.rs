@@ -9,6 +9,8 @@ use std::path::Path;
 
 pub(super) const EXPIRED: &str =
     "This pairing link has expired or was already used. Create a new one on the other computer.";
+pub(super) const OCCUPIED: &str =
+    "Another device is waiting for an answer on the other computer. Try again in a moment.";
 pub(super) const NO_ANSWER: &str = "The other computer did not answer. It may be off, or this pairing link may have expired. Create a new one there and try again.";
 
 #[derive(Debug, thiserror::Error)]
@@ -30,9 +32,7 @@ fn reason(error: &io::Error) -> String {
         io::ErrorKind::InvalidInput => {
             "This is not a valid pairing link. Copy it again from the other computer."
         }
-        io::ErrorKind::AlreadyExists => {
-            "Another device is already using this pairing link. Create a new one on the other computer."
-        }
+        io::ErrorKind::AlreadyExists => OCCUPIED,
         io::ErrorKind::PermissionDenied => EXPIRED,
         _ => {
             "Could not connect to the other computer. It may be off, or on another network without a relay."

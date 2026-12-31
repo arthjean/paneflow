@@ -362,7 +362,7 @@ pub(crate) fn stopping() -> ApiError {
 fn explain(unreached: Unreached, entry: &Entry) -> ApiError {
     let name = entry.name();
     match unreached {
-        Unreached::Refused | Unreached::Expired => refused_unpaired_device(),
+        Unreached::Refused | Unreached::Occupied | Unreached::Expired => refused_unpaired_device(),
         Unreached::Relay(obstacle) => ApiError::new(
             ErrorCode::Internal,
             format!("Could not reach the relay of {name}. {}", obstacle.advice()),

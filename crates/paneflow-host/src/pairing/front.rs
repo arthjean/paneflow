@@ -1,7 +1,7 @@
 use super::clock::Clock;
 use super::registry::Registry;
 use super::relay::Wanted;
-use super::{Hash, Message, PairStream, Token, Window, exchange, objection};
+use super::{Guest, Hash, Message, PairStream, Token, Window, exchange, objection, send};
 use crate::server::{ConnectionGuard, MAX_CONNECTIONS};
 use iroh::endpoint::Connection;
 use paneflow_wire::http::refused_by_listener;
@@ -24,7 +24,7 @@ pub(super) struct Front {
 }
 
 pub(super) struct Exchanged {
-    pub(super) claimed: Option<Token>,
+    seated: Option<Token>,
     pub(super) is_answered: bool,
 }
 
@@ -64,12 +64,52 @@ impl Front {
         first: Message,
         key: Option<Hash>,
     ) -> Exchanged {
-        let mut claimed = None;
-        let (window, pin) = (&self.window, self.pin);
-        let is_answered = exchange(stream, first, key, window, pin, &mut claimed).is_ok();
-        Exchanged {
-            claimed,
-            is_answered,
+        let objection = {
+            let mut slot = self.window();
+            let objection = objection(slot.as_ref(), &first, key);
+            if objection.is_none()
+                && let Some(window) = slot.as_mut()
+                && let Some(key) = key
+            {
+                window.guest = Some(Guest { key, waiting: None });
+            }
+            objection
+        };
+        let answered = |outcome: std::io::Result<()>, seated| Exchanged {
+            seated,
+            is_answered: outcome.is_ok(),
+        };
+        if let Some(reply) = objection {
+            return answered(send(stream, reply), None);
+        }
+        let Message::Commit {
+            token,
+            key,
+            name,
+            commitment,
+        } = first
+        else {
+            return answered(send(stream, Message::Refused), None);
+        };
+        let outcome = exchange(self, stream, token, key, name, commitment);
+        if let Some(window) = self.window().as_mut()
+            && window.hosts(token, key)
+        {
+            window.guest = None;
+        }
+        answered(outcome, Some(token))
+    }
+
+    pub(super) fn part(&self, exchanged: Exchanged) {
+        let Some(token) = exchanged.seated else {
+            return;
+        };
+        let is_still_open = self
+            .window()
+            .as_ref()
+            .is_some_and(|window| window.token == token && window.is_open());
+        if !is_still_open {
+            self.withdraw(&token);
         }
     }
 
