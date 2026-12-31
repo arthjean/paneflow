@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use paneflow_agent_integrations::IntegrationBinaries;
 use paneflow_home::RefusedHome;
 
-use crate::{CliError, Edition, tmux_shim};
+use crate::{CliError, Edition, open_cmd, tmux_shim};
 
 const USAGE: i32 = 2;
 
@@ -30,7 +30,11 @@ pub fn enter() {
             }
         }
     }
-    let is_shim = tmux_shim::is_shim_invocation(argv.first().map(std::ffi::OsString::as_os_str));
+    let program = argv.first().map(std::ffi::OsString::as_os_str);
+    if open_cmd::is_program(program) {
+        std::process::exit(open_cmd::run_program());
+    }
+    let is_shim = tmux_shim::is_shim_invocation(program);
     if !is_shim
         && matches!(
             argv.iter()

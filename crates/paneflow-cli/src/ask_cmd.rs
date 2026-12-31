@@ -56,7 +56,7 @@ pub(super) struct Printed {
     pub(super) code: i32,
 }
 
-fn env_id(name: &str) -> Option<u64> {
+pub(super) fn env_id(name: &str) -> Option<u64> {
     std::env::var(name)
         .ok()
         .and_then(|value| value.parse().ok())

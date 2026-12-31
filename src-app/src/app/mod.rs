@@ -40,6 +40,7 @@ pub mod macos_menu;
 pub(crate) mod menu_icons;
 pub mod notifications;
 pub(crate) mod onboarding;
+pub(crate) mod opened_pages;
 pub(crate) mod pane_motion;
 pub mod pane_palette;
 pub(crate) mod pane_rearrange;

@@ -40,7 +40,7 @@ fn paneflow(home: &Path, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-fn ok(home: &Path, args: &[&str]) -> Value {
+pub(crate) fn ok(home: &Path, args: &[&str]) -> Value {
     let (code, stdout, stderr) = paneflow(home, args);
     assert_eq!(code, 0, "paneflow {args:?} failed: {stderr}");
     serde_json::from_str(stdout.trim()).unwrap_or(Value::Null)

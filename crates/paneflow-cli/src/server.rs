@@ -581,7 +581,7 @@ pub(super) fn color_stdout() -> bool {
     }
 }
 
-fn verbose(level: u8) -> bool {
+pub(super) fn verbose(level: u8) -> bool {
     VERBOSE.get().copied().unwrap_or_default() >= level
 }
 

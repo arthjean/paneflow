@@ -3,7 +3,7 @@ pub(super) mod remote;
 pub(crate) use remote::DialedHost;
 pub(crate) use remote::{
     ForwardNews, ForwardRow, RemoteChange, RemoteHost, RemoteHosts, RemoteTabKey, RemoteWorkspace,
-    THIS_COMPUTER,
+    SignIn, THIS_COMPUTER,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -818,6 +818,7 @@ impl PaneFlowApp {
         for message in self.remote_hosts.take_refusals() {
             self.show_toast(message, cx);
         }
+        self.open_the_pages_asked_by_hosts(cx);
         self.tell_the_forward_news(cx);
         if let Some(until) = self.remote_hosts.action_to_watch() {
             let left = until.saturating_duration_since(std::time::Instant::now());
@@ -938,6 +939,7 @@ impl PaneFlowApp {
             Incoming::RemoteAction { .. }
             | Incoming::RemoteError(_)
             | Incoming::AccessRemoved
+            | Incoming::PageAsked(_)
             | Incoming::SessionOpened(_)
             | Incoming::SessionNotOpened(_)
             | Incoming::Programs(_)

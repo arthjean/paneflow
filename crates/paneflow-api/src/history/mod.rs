@@ -31,6 +31,7 @@ mod moved_surfaces;
 mod navigation;
 mod network_details;
 mod network_plugins;
+mod open_pages;
 mod pairing;
 mod pairing_relay;
 mod pending_launches;
@@ -63,7 +64,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = dropped_flags::REVISION;
+pub const API_REVISION: u32 = open_pages::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const TERMINAL_LAUNCH_OPTIONS_REVISION: u32 = terminal_launch_options::REVISION;
@@ -350,6 +351,7 @@ impl History {
                 aimed_input::revision(),
                 held_notifications::revision(),
                 dropped_flags::revision(),
+                open_pages::revision(),
             ],
         }
     }

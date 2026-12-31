@@ -281,6 +281,7 @@ pub fn window_declarations() -> Vec<Descriptor> {
         Descriptor::of::<tmux::Compat>(),
         Descriptor::of::<config::ListBuiltinActions>(),
         Descriptor::of::<config::DispatchAction>(),
+        Descriptor::of::<config::OpenUrl>(),
         Descriptor::of::<system::Describe>(),
         Descriptor::of::<system::WhoAmI>(),
     ];

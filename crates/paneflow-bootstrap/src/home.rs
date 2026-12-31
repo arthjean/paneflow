@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use paneflow_host::helpers::{HELPER_VERSION, prune_versioned_helper_dirs};
 
@@ -19,7 +20,7 @@ pub fn refresh(home: &Path, controller: &Path) {
             .map_or(HELPER_VERSION, |identity| &identity.version),
     );
     #[cfg(unix)]
-    link_tmux_shim(home, controller);
+    link_commands(home, controller);
     #[cfg(windows)]
     let _ = controller;
 }
@@ -33,24 +34,43 @@ pub fn prune_helpers(home: &Path, live_server_version: &str) {
     }
 }
 
-pub fn link_tmux_shim(home: &Path, controller: &Path) {
-    if let Err(error) = replace_tmux_link(home, controller) {
+pub fn link_commands(home: &Path, controller: &Path) {
+    let tmux = tmux_in(home);
+    if let Err(error) = replace_link(&tmux, controller, controller) {
         log::warn!(
-            "paneflow: tmux-compat link in {} failed ({error}); Claude Code teams cannot open panes",
-            paneflow_host::tmux_compat::compat_dir_in(home).display()
+            "paneflow: tmux-compat link {} failed ({error}); Claude Code teams cannot open panes",
+            tmux.display()
+        );
+    }
+    let open = paneflow_host::pages::program_in(home);
+    if let Err(error) = replace_link(&open, controller, &tmux) {
+        log::warn!(
+            "paneflow: link {} failed ({error}); programs open pages on this machine",
+            open.display()
         );
     }
 }
 
+fn tmux_in(home: &Path) -> PathBuf {
+    use paneflow_host::tmux_compat::{SHIM_NAME, compat_dir_in};
+    compat_dir_in(home).join(format!("{SHIM_NAME}{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn folder_and_name(link: &Path) -> std::io::Result<(&Path, &OsStr)> {
+    link.parent()
+        .zip(link.file_name())
+        .ok_or_else(|| std::io::ErrorKind::InvalidInput.into())
+}
+
 #[cfg(windows)]
-fn replace_tmux_link(home: &Path, controller: &Path) -> std::io::Result<()> {
-    let dir = paneflow_host::tmux_compat::compat_dir_in(home);
-    std::fs::create_dir_all(&dir)?;
-    let link = dir.join("tmux.exe");
-    let staging = tempfile::tempdir_in(&dir)?;
-    let next = staging.path().join("tmux.exe");
+fn replace_link(link: &Path, controller: &Path, copied: &Path) -> std::io::Result<()> {
+    let (dir, name) = folder_and_name(link)?;
+    std::fs::create_dir_all(dir)?;
+    let staging = tempfile::tempdir_in(dir)?;
+    let next = staging.path().join(name);
     if std::os::windows::fs::symlink_file(controller, &next).is_err()
         && std::fs::hard_link(controller, &next).is_err()
+        && std::fs::hard_link(copied, &next).is_err()
     {
         std::fs::copy(controller, &next)?;
     }
@@ -58,18 +78,20 @@ fn replace_tmux_link(home: &Path, controller: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn replace_tmux_link(home: &Path, controller: &Path) -> std::io::Result<()> {
-    use paneflow_host::tmux_compat::{SHIM_NAME, compat_dir_in};
-    let dir = compat_dir_in(home);
-    std::fs::create_dir_all(&dir)?;
-    let link = dir.join(SHIM_NAME);
-    if std::fs::read_link(&link).is_ok_and(|current| current == controller) {
+fn replace_link(link: &Path, controller: &Path, _: &Path) -> std::io::Result<()> {
+    let (dir, name) = folder_and_name(link)?;
+    std::fs::create_dir_all(dir)?;
+    if std::fs::read_link(link).is_ok_and(|current| current == controller) {
         return Ok(());
     }
-    let staged = dir.join(format!(".{SHIM_NAME}.{}", std::process::id()));
+    let staged = dir.join(format!(
+        ".{}.{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&staged);
     std::os::unix::fs::symlink(controller, &staged)?;
-    std::fs::rename(&staged, &link)
+    std::fs::rename(&staged, link)
 }
 
 #[cfg(test)]
@@ -78,14 +100,16 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_service_refreshes_the_tmux_command_after_an_update() {
+    fn the_service_refreshes_its_commands_after_an_update() {
         let home = tempfile::tempdir().unwrap();
-        let link = paneflow_host::tmux_compat::compat_dir_in(home.path()).join("tmux.exe");
+        let open = paneflow_host::pages::program_in(home.path());
         for version in ["first", "second"] {
             let controller = home.path().join(version);
             std::fs::write(&controller, version).unwrap();
-            link_tmux_shim(home.path(), &controller);
-            assert_eq!(std::fs::read_to_string(&link).unwrap(), version);
+            link_commands(home.path(), &controller);
+            for link in [&tmux_in(home.path()), &open] {
+                assert_eq!(std::fs::read_to_string(link).unwrap(), version);
+            }
         }
     }
 
@@ -112,11 +136,16 @@ mod tests {
         assert!(versions.join(HELPER_VERSION).is_dir());
         #[cfg(unix)]
         {
-            let link = paneflow_host::tmux_compat::compat_dir_in(home).join("tmux");
-            assert_eq!(std::fs::read_link(&link).unwrap(), controller);
+            let links = [tmux_in(home), paneflow_host::pages::program_in(home)];
+            let lead_to = |program: &Path| {
+                links
+                    .iter()
+                    .all(|link| std::fs::read_link(link).unwrap() == program)
+            };
+            assert!(lead_to(&controller));
             let moved = home.join("elsewhere/paneflow");
             refresh(home, &moved);
-            assert_eq!(std::fs::read_link(&link).unwrap(), moved);
+            assert!(lead_to(&moved));
         }
     }
 }

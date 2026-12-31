@@ -19,7 +19,7 @@ use crate::host::SessionHost;
 const MAY_STILL_BE_WRITTEN: Duration = Duration::from_secs(1);
 const VERSION_BYTES: usize = 16;
 
-fn without_the_slash_of_a_url(path: &str) -> &str {
+pub fn without_the_slash_of_a_url(path: &str) -> &str {
     match path.strip_prefix('/') {
         Some(rest)
             if cfg!(windows)

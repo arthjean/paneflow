@@ -47,6 +47,7 @@ pub mod owner_facts;
 pub mod owner_watch;
 #[cfg(any(target_os = "macos", test))]
 mod paced_input;
+pub mod pages;
 pub mod pairing;
 pub mod pane_facts;
 pub mod pane_folder;

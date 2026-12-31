@@ -9,6 +9,11 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    pub(crate) fn on_the_host(address: Option<&str>, port: u16) -> Self {
+        let host = address.unwrap_or(LOCALHOST).to_owned();
+        Self { host, port }
+    }
+
     pub(crate) fn is_localhost(&self) -> bool {
         matches!(self.host.as_str(), LOCALHOST | "127.0.0.1" | "::1")
     }

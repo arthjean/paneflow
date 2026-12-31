@@ -5,13 +5,13 @@ use super::*;
 use crate::app::notifications::ToastAction;
 use crate::app::remote_files::FakeDownloads;
 
-struct Downloads {
+pub(super) struct Downloads {
     folder: tempfile::TempDir,
-    fake: FakeDownloads,
+    pub(super) fake: FakeDownloads,
 }
 
 impl Downloads {
-    fn of(lab: &mut Lab<'_>) -> Self {
+    pub(super) fn of(lab: &mut Lab<'_>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let fake = FakeDownloads {
             folder: folder.path().to_path_buf(),
@@ -26,7 +26,7 @@ impl Downloads {
         self.folder.path().join("Paneflow").join("Lab").join(name)
     }
 
-    fn opened(&self) -> Vec<PathBuf> {
+    pub(super) fn opened(&self) -> Vec<PathBuf> {
         std::mem::take(&mut *self.fake.opened.lock().unwrap())
     }
 
@@ -151,7 +151,7 @@ fn a_file_asked_of_a_host_you_disconnect_is_not_opened(cx: &mut TestAppContext) 
         app.update(cx, |app, cx| {
             let file = crate::app::remote_files::RemoteFile {
                 host: LAB.into(),
-                terminal: terminal.downgrade(),
+                source: crate::app::remote_files::FileSource::Terminal(terminal.downgrade()),
                 path: there.to_string_lossy().into_owned(),
             };
             app.open_remote_file(file, cx);

@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use paneflow_host::pages::{BROWSER_ENV, OPEN_PROGRAM};
+
 pub const APP_SUBDIR: &str = if cfg!(debug_assertions) {
     "paneflow-dev"
 } else {
@@ -24,6 +26,9 @@ pub(crate) unsafe fn shed_inherited_instance_env() {
         }
         for key in paneflow_home::RETIRED_ENDPOINT_ENV {
             std::env::remove_var(key);
+        }
+        if std::env::var_os(BROWSER_ENV).is_some_and(|browser| browser == OPEN_PROGRAM) {
+            std::env::remove_var(BROWSER_ENV);
         }
     }
 }

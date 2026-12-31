@@ -160,6 +160,7 @@ pub fn launch_env(
             env.insert("PATH".to_string(), path);
         }
     }
+    crate::pages::name_the_browser(&mut env, home, |name| std::env::var(name).ok());
     env
 }
 

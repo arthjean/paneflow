@@ -15,6 +15,7 @@ use crate::app::floating_panes::shared::toggle_op;
 #[cfg(test)]
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::app::layout_bridge::{gestures::terminal_definition, remote_grid::LOCAL_ONLY};
+use crate::app::remote_files::{FileSource, RemoteFile};
 use crate::app::window::FocusReturn;
 use crate::keybindings::ShortcutTable;
 use crate::pane::PaneSurface;
@@ -422,6 +423,11 @@ impl RemoteHosts {
             .iter()
             .filter_map(|item| item.page.actions_due.front())
             .map(|due| due.until)
+            .chain(
+                self.hosts
+                    .iter()
+                    .filter_map(|item| item.forwards.next_end()),
+            )
             .min()
     }
 
@@ -709,9 +715,9 @@ impl RemoteHosts {
                                 app.forward_port_of(&id, address.clone(), true, cx);
                             }
                             if let TerminalEvent::OpenRemoteFile(path) = event {
-                                let file = crate::app::remote_files::RemoteFile {
+                                let file = RemoteFile {
                                     host: id.clone(),
-                                    terminal: source.downgrade(),
+                                    source: FileSource::Terminal(source.downgrade()),
                                     path: path.clone(),
                                 };
                                 app.open_remote_file(file, cx);

@@ -147,7 +147,8 @@ fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         )
         .asynchronous::<config::DispatchAction>(|app, call, cx| {
             app.client_dispatch_action_reply(call.params.name, cx)
-        });
+        })
+        .asynchronous::<config::OpenUrl>(|app, call, cx| app.open_url_reply(call.params, cx));
     #[cfg(debug_assertions)]
     let builder = builder.asynchronous::<paneflow_api::methods::debug::ScrollReplay>(
         PaneFlowApp::debug_scroll_replay_reply,

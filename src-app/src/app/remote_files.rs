@@ -7,20 +7,26 @@ use crate::PaneFlowApp;
 use crate::app::diff_dock::code::spawn_blocking_then;
 use crate::app::files_sidebar::open_with::reveal_in_file_manager;
 use crate::app::notifications::ToastAction;
-use crate::remote_file::{danger_of, last_part};
+use crate::remote_file::{Wanted, danger_of, last_part};
 use crate::terminal::TerminalView;
 
 const QUIET_START: Duration = Duration::from_millis(200);
 const OPENED_MS: u64 = 2_500;
-const FAILED_MS: u64 = 8_000;
+pub(crate) const FAILED_MS: u64 = 8_000;
 const WHILE_IT_ARRIVES_MS: u64 = 24 * 60 * 60 * 1_000;
 const NO_DOWNLOADS_FOLDER: &str = "Paneflow could not find your Downloads folder.";
 const TERMINAL_CLOSED: &str = "The terminal closed.";
 
 #[derive(Clone, PartialEq)]
+pub(crate) enum FileSource {
+    Terminal(WeakEntity<TerminalView>),
+    Surface(u64),
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct RemoteFile {
     pub(crate) host: String,
-    pub(crate) terminal: WeakEntity<TerminalView>,
+    pub(crate) source: FileSource,
     pub(crate) path: String,
 }
 
@@ -57,12 +63,7 @@ impl PaneFlowApp {
             return;
         }
         let name = last_part(&file.path).to_owned();
-        let label = self.host_label(&file.host);
-        let wanted = file
-            .terminal
-            .upgrade()
-            .and_then(|terminal| terminal.read(cx).wanted_file(&file, label));
-        let Some(wanted) = wanted else {
+        let Some(wanted) = self.wanted_file(&file, cx) else {
             self.tell_a_failed_download(&name, TERMINAL_CLOSED, cx);
             return;
         };
@@ -120,6 +121,19 @@ impl PaneFlowApp {
                 }
             },
         );
+    }
+
+    pub(crate) fn wanted_file(&self, file: &RemoteFile, cx: &Context<Self>) -> Option<Wanted> {
+        match &file.source {
+            FileSource::Terminal(terminal) => {
+                let label = self.host_label(&file.host);
+                terminal.upgrade()?.read(cx).wanted_file(file, label)
+            }
+            FileSource::Surface(surface) => {
+                let host = self.remote_hosts.host(&file.host)?;
+                host.wanted_file(*surface, &file.path)
+            }
+        }
     }
 
     fn host_label(&self, host: &str) -> String {
@@ -180,7 +194,7 @@ impl PaneFlowApp {
     }
 }
 
-type Opener = Box<dyn FnOnce(&std::path::Path) -> std::io::Result<()> + Send>;
+pub(super) type Opener = Box<dyn FnOnce(&std::path::Path) -> std::io::Result<()> + Send>;
 
 #[cfg(not(test))]
 fn downloads_folder(_: &Context<PaneFlowApp>) -> Option<PathBuf> {
@@ -188,7 +202,7 @@ fn downloads_folder(_: &Context<PaneFlowApp>) -> Option<PathBuf> {
 }
 
 #[cfg(not(test))]
-fn opener(_: &Context<PaneFlowApp>) -> Opener {
+pub(super) fn opener(_: &Context<PaneFlowApp>) -> Opener {
     Box::new(crate::external_open::open_path)
 }
 
@@ -208,7 +222,7 @@ fn downloads_folder(cx: &Context<PaneFlowApp>) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-fn opener(cx: &Context<PaneFlowApp>) -> Opener {
+pub(super) fn opener(cx: &Context<PaneFlowApp>) -> Opener {
     let opened = cx.global::<FakeDownloads>().opened.clone();
     Box::new(move |path| {
         opened.lock().unwrap().push(path.to_path_buf());

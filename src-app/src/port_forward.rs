@@ -20,6 +20,7 @@ const ANSWER: Duration = Duration::from_secs(8);
 const START: Duration = Duration::from_secs(30);
 const RETURN: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(100);
+const NO_PORT: &str = "Paneflow could not listen on that port on this computer.";
 const NO_FREE_PORT: &str = "Paneflow could not listen on a port on this computer.";
 const NOT_CONNECTED: &str = "The connection to the host was lost.";
 const CLOSED_THERE: &str = "The tunnel was closed on the host.";
@@ -100,6 +101,7 @@ struct Shared {
     access: String,
     route: Arc<Route>,
     wake: AppWake,
+    needs_the_same_port: bool,
     state: Mutex<State>,
 }
 
@@ -114,6 +116,7 @@ impl PortForward {
         workspace: Option<u64>,
         route: Arc<Route>,
         wake: AppWake,
+        needs_the_same_port: bool,
     ) -> Self {
         let shared = Arc::new(Shared {
             target,
@@ -121,6 +124,7 @@ impl PortForward {
             access: uuid::Uuid::new_v4().simple().to_string(),
             route,
             wake,
+            needs_the_same_port,
             state: Mutex::default(),
         });
         let serving = Arc::clone(&shared);
@@ -188,10 +192,7 @@ impl Drop for PortForward {
 
 impl Shared {
     fn serve(self: &Arc<Self>) -> Result<(), String> {
-        let listener = listener::on_this_computer(self.target.port).map_err(|error| {
-            log::warn!("paneflow-forward: cannot listen: {error}");
-            NO_FREE_PORT.to_owned()
-        })?;
+        let listener = self.listen()?;
         let port = listener
             .local_addr()
             .map_err(|error| error.to_string())?
@@ -208,6 +209,25 @@ impl Shared {
         self.wake.notify();
         self.accept_from(&listener, surface);
         Ok(())
+    }
+
+    fn listen(&self) -> Result<TcpListener, String> {
+        let wanted = self.target.port;
+        let told = |error: &std::io::Error| log::warn!("paneflow-forward: cannot listen: {error}");
+        if !self.needs_the_same_port {
+            return listener::on_this_computer(wanted)
+                .inspect_err(told)
+                .map_err(|_| NO_FREE_PORT.to_owned());
+        }
+        listener::at_that_port(wanted)
+            .inspect_err(told)
+            .map_err(|error| {
+                if listener::is_taken(&error) {
+                    format!("Another program on this computer is using port {wanted}.")
+                } else {
+                    NO_PORT.to_owned()
+                }
+            })
     }
 
     fn dial(&self, port: u16) -> Result<u64, String> {

@@ -3,12 +3,21 @@ use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 
 pub(super) fn on_this_computer(wanted: u16) -> io::Result<TcpListener> {
     let any = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let answers_on_ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, wanted))
-        .is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse);
-    if answers_on_ipv6 {
-        return Ok(any);
+    Ok(at_that_port(wanted).unwrap_or(any))
+}
+
+pub(super) fn at_that_port(wanted: u16) -> io::Result<TcpListener> {
+    if let Err(error) = TcpListener::bind((Ipv6Addr::LOCALHOST, wanted))
+        && error.kind() == io::ErrorKind::AddrInUse
+    {
+        return Err(error);
     }
-    Ok(alone_on(wanted).unwrap_or(any))
+    alone_on(wanted)
+}
+
+pub(super) fn is_taken(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse
+        || cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied
 }
 
 #[cfg(not(windows))]
@@ -84,6 +93,7 @@ mod tests {
         let other = on_this_computer(free).unwrap().local_addr().unwrap();
         assert_ne!(other.port(), free);
         assert!(other.ip().is_loopback());
+        assert!(is_taken(&at_that_port(free).unwrap_err()));
         drop(same);
 
         if let Ok(taken) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {

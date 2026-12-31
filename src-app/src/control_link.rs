@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::app::server_restart::Outdated;
 
 pub(crate) const APP_KIND: &str = "app";
-const PERFORM_EVENT: &str = "client.perform";
+pub(crate) const PERFORM_EVENT: &str = "client.perform";
 const REPLY_METHOD: &str = "client.reply";
 const REPLY_DEADLINE: Duration = Duration::from_secs(10);
 const REACHABILITY_PROBE: Duration = Duration::from_secs(1);
@@ -396,6 +396,14 @@ fn answer_event_at(endpoint: &Path, link: &Link, event: LinkEvent) {
         forward(endpoint, Some(&event_type), StreamFrame::Frame(payload));
         return;
     }
+    answer(link, payload, perform);
+}
+
+pub(crate) fn answer(
+    link: &Link,
+    payload: Value,
+    perform: impl FnOnce(&Value) -> Result<Value, String> + Send + 'static,
+) {
     let link = link.clone();
     let _ = std::thread::Builder::new()
         .name("paneflow-client-perform".into())

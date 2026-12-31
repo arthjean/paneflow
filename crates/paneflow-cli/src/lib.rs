@@ -39,6 +39,7 @@ mod host_cmd;
 mod hosts_cmd;
 pub mod launch;
 mod layout_cmd;
+mod open_cmd;
 mod pair_cmd;
 mod poll_profile;
 mod read_cmds;
@@ -701,9 +702,16 @@ enum Commands {
         about = "Install and check Paneflow's terminal description"
     )]
     Terminfo(terminfo_cmd::TerminfoCommand),
-    #[command(about = "Open files in a new pane using the server's file opener")]
+    #[command(
+        about = "Open files in a new pane, and addresses in the browser of the window",
+        long_about = "Open files in a new pane using the server's file opener, and http, https, mailto and paneflow:// addresses on the computer of the Paneflow window.\n\nThe window that shows this pane opens the addresses. Name another one with --client before the command. When a sign-in page comes back to a port of this machine, a window on another computer listens on the same port until the sign-in is over."
+    )]
     Open {
-        #[arg(required = true, value_name = "PATH", help = "Files to open")]
+        #[arg(
+            required = true,
+            value_name = "PATH|URL",
+            help = "Files and addresses to open"
+        )]
         paths: Vec<std::path::PathBuf>,
         #[arg(long = "from", value_name = "PANE", help = TARGET_HELP)]
         opener: Option<String>,
@@ -1012,7 +1020,7 @@ fn run_edition(edition: Edition) -> i32 {
         }
     };
 
-    let Some(command) = cli.command else {
+    let Some(mut command) = cli.command else {
         if cli.server.is_some() {
             eprintln!("paneflow: -S requires a command");
             return EXIT_TARGET;
@@ -1240,6 +1248,24 @@ fn run_edition(edition: Edition) -> i32 {
                 e.code
             }
         };
+    }
+
+    if let Commands::Open { paths, .. } = &mut command {
+        let opened = open_cmd::take_addresses(paths).and_then(|pages| {
+            if pages.is_empty() {
+                Ok(())
+            } else {
+                open_cmd::open(&pages, cli.client, server::verbose(1))
+            }
+        });
+        match opened {
+            Ok(()) if paths.is_empty() => return EXIT_OK,
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                return e.code;
+            }
+        }
     }
 
     let result = match command {

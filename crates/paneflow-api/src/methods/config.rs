@@ -422,6 +422,37 @@ pub struct Dispatched {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenUrlParams {
+    #[schemars(
+        description = "An http, https or mailto address, a paneflow://workspace link, or the file:// address of a file on the machine the terminal runs on"
+    )]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The port a sign-in page comes back to. A window on another computer listens on the same port until the sign-in is over; a window on this computer ignores it"
+    )]
+    pub forward: Option<ReturnPort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnPort {
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The loopback address the program listens on; localhost by default")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The process that listens on the port, when it is known")]
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenedUrl {
+    pub opened: bool,
+}
+
 method! {
     Status {
         name: "config.status",
@@ -798,5 +829,21 @@ method! {
         params: DispatchParams,
         result: Dispatched,
         examples: [({"name": "toggle_zoom"} => {"dispatched": true, "name": "toggle_zoom"})],
+    }
+}
+
+method! {
+    OpenUrl {
+        name: "client.open_url",
+        summary: "Open an address or a file on the computer of the window. Address the window with client.perform and name the terminal that asks in surface_id.",
+        owner: WINDOW,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Async,
+        params: OpenUrlParams,
+        result: OpenedUrl,
+        examples: [
+            ({"url": "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Fcallback", "forward": {"port": 8976, "pid": 4242}} => {"opened": true})
+        ],
     }
 }

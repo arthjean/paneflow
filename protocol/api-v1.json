@@ -20540,6 +20540,105 @@
       "examples": [
         {
           "params": {
+            "forward": {
+              "pid": 4242,
+              "port": 8976
+            },
+            "url": "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Fcallback"
+          },
+          "result": {
+            "opened": true
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "client.open_url",
+      "ordered": false,
+      "owner": "window",
+      "params": {
+        "$defs": {
+          "ReturnPort": {
+            "additionalProperties": false,
+            "properties": {
+              "address": {
+                "description": "The loopback address the program listens on; localhost by default",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pid": {
+                "description": "The process that listens on the port, when it is known",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "port"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "forward": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReturnPort"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The port a sign-in page comes back to. A window on another computer listens on the same port until the sign-in is over; a window on this computer ignores it"
+          },
+          "url": {
+            "description": "An http, https or mailto address, a paneflow://workspace link, or the file:// address of a file on the machine the terminal runs on",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "OpenUrlParams",
+        "type": "object"
+      },
+      "reply": "async",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "opened": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "opened"
+        ],
+        "title": "OpenedUrl",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Open an address or a file on the computer of the window. Address the window with client.perform and name the terminal that asks in surface_id."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "method": "system.ping"
           },
           "result": {
@@ -23309,7 +23408,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "action": {
-            "description": "The client action to run: counters, list_actions, surface_read or dispatch_action, plus scroll_replay in a debug build, each authorized as the method it stands for",
+            "description": "The client action to run: counters, list_actions, surface_read, dispatch_action or open_url, plus scroll_replay in a debug build, each authorized as the method it stands for",
             "type": "string"
           },
           "args": true,

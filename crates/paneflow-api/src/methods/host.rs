@@ -614,6 +614,7 @@ pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
     ("list_actions", "client.list_actions"),
     ("surface_read", "surface.read"),
     ("dispatch_action", "client.dispatch_action"),
+    ("open_url", "client.open_url"),
 ];
 #[cfg(not(debug_assertions))]
 pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
@@ -621,6 +622,7 @@ pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
     ("list_actions", "client.list_actions"),
     ("surface_read", "surface.read"),
     ("dispatch_action", "client.dispatch_action"),
+    ("open_url", "client.open_url"),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -725,7 +727,7 @@ pub struct PerformParams {
     )]
     pub client_id: String,
     #[schemars(
-        description = "The client action to run: counters, list_actions, surface_read or dispatch_action, plus scroll_replay in a debug build, each authorized as the method it stands for"
+        description = "The client action to run: counters, list_actions, surface_read, dispatch_action or open_url, plus scroll_replay in a debug build, each authorized as the method it stands for"
     )]
     pub action: String,
     pub args: Option<serde_json::Value>,

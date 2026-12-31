@@ -694,7 +694,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             #[cfg(windows)]
             {
                 paneflow_bootstrap::home::refresh(home, controller);
-                paneflow_bootstrap::home::link_tmux_shim(home, controller);
+                paneflow_bootstrap::home::link_commands(home, controller);
             }
         } else {
             log::warn!(

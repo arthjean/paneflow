@@ -22,8 +22,9 @@ use serde_json::{Value, json};
 
 use super::set_aside::{self, Told};
 use crate::app::host_agents::LIFECYCLE_EVENTS;
+use crate::app::opened_pages::AskedPage;
 use crate::app::wake::AppWake;
-use crate::control_link::StreamFrame;
+use crate::control_link::{PERFORM_EVENT, StreamFrame, answer};
 use crate::terminal::host_link::LaunchedProgram;
 
 const RETRY: Duration = Duration::from_millis(500);
@@ -145,6 +146,7 @@ pub(crate) enum Incoming {
     SessionOpened(u64),
     SessionNotOpened(String),
     AccessRemoved,
+    PageAsked(AskedPage),
     RemoteAction {
         target: u64,
         action: String,
@@ -344,9 +346,24 @@ impl LayoutLink {
                         crate::control_link::APP_KIND,
                         crate::terminal::host_link::CLIENT_NAME,
                         env!("CARGO_PKG_VERSION"),
-                    );
+                    )
+                    .performing([paneflow_host::pages::SHOWS_PAGES]);
 
-                    Link::open_once(endpoint, hello, move |_, event| match event {
+                    Link::open_once(endpoint, hello, move |link, event| match event {
+                        LinkEvent::Event {
+                            event_type,
+                            payload,
+                        } if event_type == PERFORM_EVENT => {
+                            let page = AskedPage::asked_by(&payload);
+                            let answered = page
+                                .as_ref()
+                                .map(|_| json!({"opened": true}))
+                                .map_err(Clone::clone);
+                            answer(link, payload, |_| answered);
+                            if let Ok(page) = page {
+                                events.send(Incoming::PageAsked(page));
+                            }
+                        }
                         LinkEvent::Event {
                             event_type,
                             payload,

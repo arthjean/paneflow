@@ -1,8 +1,10 @@
 use gpui::{Context, Window};
+use paneflow_api::methods::config::ReturnPort;
 
 use crate::PaneFlowApp;
 use crate::app::command_palette::Scope;
-use crate::app::layout_bridge::sync::{ForwardNews, ForwardRow};
+use crate::app::layout_bridge::sync::{ForwardNews, ForwardRow, SignIn};
+use crate::app::remote_files::FAILED_MS;
 use crate::port_forward::{Address, Stage, Target};
 
 pub(crate) const NO_PORT_FORWARDS: &str = "No port forwards";
@@ -193,11 +195,55 @@ impl PaneFlowApp {
         cx.notify();
     }
 
+    pub(crate) fn forward_a_sign_in(
+        &mut self,
+        host: &str,
+        back: &ReturnPort,
+        surface: Option<u64>,
+        sign_in: SignIn,
+        cx: &mut Context<Self>,
+    ) {
+        let page = match self.remote_hosts.refuses_to_forward(host) {
+            Some(reason) => {
+                self.tell_a_failed_sign_in(back.port, &reason, cx);
+                sign_in.into_page()
+            }
+            None => {
+                let target = Target::on_the_host(back.address.as_deref(), back.port);
+                let wake = self.app_wake.clone();
+                self.remote_hosts
+                    .forward_a_sign_in(host, target, surface, sign_in, &wake)
+            }
+        };
+        if let Some(page) = page {
+            self.open_external_url(page, cx);
+        }
+        cx.notify();
+    }
+
+    fn tell_a_failed_sign_in(&mut self, port: u16, reason: &str, cx: &mut Context<Self>) {
+        let said = format!(
+            "Could not forward localhost:{port} for sign-in\n{reason} The page may not be able to finish the sign-in."
+        );
+        self.push_toast(said, Vec::new(), FAILED_MS, cx);
+    }
+
     pub(crate) fn tell_the_forward_news(&mut self, cx: &mut Context<Self>) {
         for news in self.remote_hosts.take_forward_news() {
             match news {
                 ForwardNews::Ready { port } => {
                     self.show_toast(format!("Forwarding localhost:{port}"), cx);
+                }
+                ForwardNews::SignInReady { port, page } => {
+                    let said = format!(
+                        "Forwarding localhost:{port} for sign-in\nThe forward closes when the sign-in is over."
+                    );
+                    self.push_toast(said, Vec::new(), FAILED_MS, cx);
+                    self.open_external_url(page, cx);
+                }
+                ForwardNews::SignInFailed { port, reason, page } => {
+                    self.tell_a_failed_sign_in(port, &reason, cx);
+                    self.open_external_url(page, cx);
                 }
                 ForwardNews::Opened { page } => self.open_external_url(page, cx),
                 ForwardNews::Failed { target, reason } => {

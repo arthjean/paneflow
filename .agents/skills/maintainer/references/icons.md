@@ -19,26 +19,24 @@ commit the regenerated outputs under `assets/icons/`, `assets/PaneFlow.icns`,
 
 ## The Paneflow mark
 
-The mark is two panes joined by one flowing stroke, painted with a mesh
-gradient lit orange at the top right and cooling through coral, pink and
-lavender to sky blue at the bottom left. The Windows master is a 1024 px export
-of the drawing, committed as it was delivered. The portable master is the same
-image cropped to the mark and scaled so it spans 1020 px.
-
-Linux and macOS still install the previous mark, a mouse head, until each gets
-its own master.
+The mark is a cloud holding a white `>_` prompt, painted with a mesh gradient
+that runs from lilac and pale blue at the top through violet and sky blue to
+deep indigo at the bottom. The Windows master is a 1024 px export of the
+drawing, committed as it was delivered. The portable and Linux masters are the
+same image cropped to the mark and scaled so it spans 1020 px. The tray icon and
+the onboarding header use the single-color drawing of the mark.
 
 | Master | Content |
 |---|---|
 | `paneflow-icon-1024.png` | The mark full-bleed (1020 px of 1024). Insets to 83.33% for the runtime icon (`paneflow.png`: the README header, the welcome screen, the system information dialog and Windows notifications), and feeds the About dialog and title bar glyphs. |
-| `paneflow-icon-windows-1024.png` | The mark spanning 90% of a transparent canvas, emitted with no inset. A Windows app icon carries no plate. |
-| `paneflow-icon-linux-1024.png` | The mouse full-bleed. The script applies the 87.5% keyline. |
-| `paneflow-icon-macos-1024.png` | The mouse at 74% on an opaque white tile. The ICNS cuts the tile with its rounded mask. |
+| `paneflow-icon-windows-1024.png` | The mark spanning 92% of a transparent canvas, emitted with no inset. A Windows app icon carries no plate. |
+| `paneflow-icon-linux-1024.png` | The mark full-bleed. The script applies the 87.5% keyline. |
+| `paneflow-icon-macos-1024.png` | The mark at 74% on an opaque white tile. The ICNS cuts the tile with its rounded mask. |
 
 No master has a simplified twin: the mark has no fine detail.
 
 The About dialog draws `src-app/assets/icons/paneflow-app-icon-large.svg`, a
-256 px render of the portable master inset to 80%, and the title bar draws
+512 px render of the portable master inset to 80%, and the title bar draws
 `src-app/assets/icons/paneflow-app-icon.svg`, a 96 px render with no inset.
 Both wrap the render as a base64 `<image>` that resvg decodes.
 
@@ -63,8 +61,8 @@ folder, which the shell prefers, lists the copy in
 hash in the name changes with the artwork, so the shell never serves a stale
 cached icon.
 
-The masters are `skins/<name>-1024.png`, committed as delivered: an 824 px tile
-inside a 100 px margin, the macOS icon grid, with a drop shadow.
+The masters are `skins/<name>-1024.png`: an 824 px tile inside a 100 px margin,
+the macOS icon grid, with a drop shadow.
 
 | Render | Used for |
 |---|---|

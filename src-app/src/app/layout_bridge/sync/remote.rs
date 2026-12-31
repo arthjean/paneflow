@@ -10,8 +10,10 @@ use paneflow_host::ssh::{Asker, Questions, REFUSED, Stop};
 use paneflow_wire::link::Link;
 
 use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase, refusal_message};
+use crate::app::opened_pages::AskedPage;
 use crate::app::wake::AppWake;
 use crate::keybindings::ShortcutTable;
+use crate::remote_file::Wanted;
 use crate::window_state::LastHost;
 
 pub(crate) const THIS_COMPUTER: &str = "";
@@ -30,6 +32,7 @@ pub(crate) struct RemoteHosts {
     close_asked: Option<RemoteWorkspace>,
     reopening: Option<Reopening>,
     forward_news: Vec<ForwardNews>,
+    asked_pages: Vec<(String, AskedPage)>,
     pub(crate) arriving: Vec<crate::app::remote_files::RemoteFile>,
 }
 
@@ -44,7 +47,7 @@ mod tabs;
 mod view;
 
 pub(crate) use detached::RemoteWorkspace;
-pub(crate) use forwards::{ForwardNews, ForwardRow};
+pub(crate) use forwards::{ForwardNews, ForwardRow, SignIn};
 pub(crate) use tabs::{RemoteChange, RemoteTabKey};
 pub(in crate::app::layout_bridge) use view::{PageDrawing, RemotePage, Route};
 
@@ -99,6 +102,7 @@ enum Received {
     Changed,
     Refused(u64, String),
     CloseAsked(u64),
+    PageAsked(AskedPage),
     NotOpened(String),
 }
 
@@ -158,6 +162,28 @@ impl RemoteHost {
             self.reset();
         }
         self.host = host;
+    }
+
+    fn session_of(&self, surface: u64) -> Option<String> {
+        self.sync
+            .views
+            .values()
+            .flat_map(|view| &view.tabs)
+            .flat_map(|tab| &tab.panes)
+            .find(|pane| pane.surface.surface_id == surface)
+            .and_then(|pane| pane.surface.session.clone())
+    }
+
+    pub(crate) fn wanted_file(&self, surface: u64, path: &str) -> Option<Wanted> {
+        Some(Wanted {
+            link: self.control.clone()?,
+            session: self.session_of(surface)?,
+            surface,
+            host: self.host.id.clone(),
+            label: self.host.label.clone(),
+            cwd: String::new(),
+            path: path.to_owned(),
+        })
     }
 
     pub(crate) fn body_height(&self) -> BodyHeight {
@@ -436,10 +462,12 @@ impl RemoteHost {
                 sync.list_wanted = true;
             }
             Incoming::SessionNotOpened(message) => return Received::NotOpened(message),
+            Incoming::PageAsked(page) => return Received::PageAsked(page),
             Incoming::Ports { session, ports } => {
                 sync.absorb_the_ports_read(&session, &ports);
             }
             Incoming::Surface(event) => {
+                self.forwards.note_event(&event);
                 if sync.absorb_port_event(&event).is_none() {
                     self.note_lifecycle(&event);
                     self.page.note_launch(&event);
@@ -474,6 +502,10 @@ impl RemoteHosts {
         self.refusals
             .extend(view::dropped_message(&std::mem::take(&mut self.unsaid)));
         std::mem::take(&mut self.refusals)
+    }
+
+    pub(crate) fn take_asked_pages(&mut self) -> Vec<(String, AskedPage)> {
+        std::mem::take(&mut self.asked_pages)
     }
 
     pub(super) fn action_timer_ended(&mut self) {
@@ -798,6 +830,10 @@ impl RemoteHosts {
                     Received::NotOpened(message) => {
                         changed = true;
                         self.refusals.push(message);
+                    }
+                    Received::PageAsked(page) => {
+                        changed = true;
+                        self.asked_pages.push((item.host.id.clone(), page));
                     }
                     Received::CloseAsked(workspace) => {
                         changed = true;

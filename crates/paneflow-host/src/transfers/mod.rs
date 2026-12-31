@@ -26,6 +26,7 @@ mod shell;
 mod streams;
 
 use kept::{Kept, KeptFolder, Root};
+pub use read::without_the_slash_of_a_url;
 pub(crate) use read::{download_begin, list_dir};
 use shell::Shown;
 

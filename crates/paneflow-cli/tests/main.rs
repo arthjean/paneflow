@@ -28,6 +28,7 @@ mod cli_keymap;
 mod cli_layout_options;
 mod cli_mcp_tombstone;
 mod cli_navigation;
+mod cli_open;
 mod cli_pair;
 mod cli_ports;
 mod cli_prompt_source;
