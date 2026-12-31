@@ -303,6 +303,18 @@ fn pin_the_window_names_the_programs_of_a_layout_set_aside(cx: &mut TestAppConte
     finish(&mut rig, server);
 }
 
+fn leave_no_pane_to_stop(rig: &mut Rig<'_>) {
+    rig.act(|app, _, cx| {
+        for stand_in in app.attached_terminals(cx) {
+            stand_in.update(cx, |view, _| {
+                view.terminal.host_link = crate::terminal::host_link::HostLinkState::Unavailable(
+                    "no session behind it".into(),
+                );
+            });
+        }
+    });
+}
+
 #[gpui::test]
 fn pin_quitting_leaves_the_server_and_a_detached_terminal_running(cx: &mut TestAppContext) {
     if super::super::ran_in_its_own_home(

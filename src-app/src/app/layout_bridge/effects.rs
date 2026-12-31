@@ -366,13 +366,6 @@ impl PaneFlowApp {
             .collect()
     }
 
-    pub(crate) fn unbind_layout_sessions(&mut self, _: &mut Context<Self>) {
-        for surface in self.layout_surfaces_holding(|_| true) {
-            self.layout
-                .submit(&paneflow_layout::Op::UnbindSession { surface });
-        }
-    }
-
     pub(crate) fn layout_held_sessions(&self) -> std::collections::HashSet<SessionId> {
         self.layout.held.keys().cloned().collect()
     }

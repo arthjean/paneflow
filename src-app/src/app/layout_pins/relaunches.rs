@@ -1741,6 +1741,38 @@ fn a_terminal_announced_before_its_program_starts_comes_alive_in_every_window(
 }
 
 #[gpui::test]
+fn a_quit_that_stops_everything_closes_the_window_before_any_program_ends(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_quit_that_stops_everything_closes_the_window_before_any_program_ends,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open_in(Rig::mount_rendered(cx));
+    let windows = vec![bench.first_window()];
+    let session = bench.attached(&windows);
+    bench.act(&windows[0], |app, cx| {
+        app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Stop);
+        app.request_quit(cx);
+        assert!(app.session_exit_pending, "the quit never starts");
+    });
+    bench.until(&windows, "the window is ready to close", |bench| {
+        assert_eq!(bench.shown_in(&windows[0]).1, HostLinkState::Attached);
+        assert!(bench.rig.cx.debug_bounds("host-link-text").is_none());
+        !bench
+            .rig
+            .cx
+            .read(|cx| windows[0].read(cx).session_exit_pending)
+    });
+    let stops = || crate::tray::SERVER_STOPS_FOR_TEST.load(Ordering::Acquire);
+    assert!(bench.runs(&session), "the program ends before the window");
+    assert_eq!(stops(), 0, "the server stops before the window closes");
+    bench.rig.cx.quit();
+    assert_eq!(stops(), 1);
+    let _ = bench.server().host().request_shutdown(true);
+    bench.server.take().expect("the server").stop();
+}
+
+#[gpui::test]
 fn restarts_from_a_script_show_in_every_window_each_time(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(restarts_from_a_script_show_in_every_window_each_time) {
         return;

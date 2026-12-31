@@ -489,6 +489,10 @@ pub fn tray_log_path_in(home: &Path) -> PathBuf {
     home.join("tray.log")
 }
 
+pub fn server_stop_log_path_in(home: &Path) -> PathBuf {
+    home.join("server-stop.log")
+}
+
 pub fn last_update_check_path_in(home: &Path) -> PathBuf {
     home.join("last-update-check.json")
 }

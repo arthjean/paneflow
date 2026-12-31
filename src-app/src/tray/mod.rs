@@ -17,11 +17,15 @@ use window_link::WindowCommand;
 
 const TRAY_FLAG: &str = "--tray";
 const ACTION_FLAG: &str = "--tray-action";
+const STOP_THE_SERVER: [&str; 3] = ["server", "stop", "--yes"];
 const USAGE: i32 = 2;
 const MAX_OWNER_BYTES: u64 = 64 * 1024;
 
 static FOLLOWING: AtomicBool = AtomicBool::new(false);
 static SHOWN: Mutex<Option<bool>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static SERVER_STOPS_FOR_TEST: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Owner {
@@ -156,7 +160,31 @@ fn start_in(home: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     owner.name_in(home)?;
-    spawn_apart(&program, &[OsStr::new(TRAY_FLAG), home.as_os_str()], home)
+    spawn_apart(
+        &program,
+        &[OsStr::new(TRAY_FLAG), home.as_os_str()],
+        home,
+        Stdio::null(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn stop_the_server_apart() {
+    SERVER_STOPS_FOR_TEST.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(not(test))]
+pub(crate) fn stop_the_server_apart() {
+    let Some(home) = paneflow_home::paneflow_home() else {
+        return;
+    };
+    let log = std::fs::File::create(paneflow_home::server_stop_log_path_in(&home))
+        .map_or_else(|_| Stdio::null(), Stdio::from);
+    let stopping = program()
+        .and_then(|program| spawn_apart(&program, &STOP_THE_SERVER.map(OsStr::new), &home, log));
+    if let Err(error) = stopping {
+        log::error!("paneflow: the server was not told to stop: {error}");
+    }
 }
 
 #[cfg(windows)]
@@ -186,13 +214,18 @@ pub(crate) fn start_beside_a_login_server() {
     }
 }
 
-fn spawn_apart(program: &Path, arguments: &[&OsStr], home: &Path) -> std::io::Result<()> {
+fn spawn_apart(
+    program: &Path,
+    arguments: &[&OsStr],
+    home: &Path,
+    log: Stdio,
+) -> std::io::Result<()> {
     let mut command = Command::new(program);
     command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(log)
         .env_remove(paneflow_home::SERVER_ENV);
     if !paneflow_home::is_default_home(home) {
         command.env(paneflow_home::HOME_ENV, home);

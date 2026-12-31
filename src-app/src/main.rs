@@ -310,7 +310,6 @@ struct PaneFlowApp {
     pending_settings: std::collections::HashMap<String, crate::app::settings::PendingSetting>,
     background_style_save_sequence: u64,
     worker_boot_watch: Option<gpui::Task<()>>,
-    stopping_everything: Option<terminal::host_link::StoppingEverything>,
     shortcut_conflict: Option<crate::settings::tabs::shortcuts::ShortcutConflict>,
     shortcut_search_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     shortcut_key_search: bool,

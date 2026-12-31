@@ -74,6 +74,10 @@ fn await_the_end_of_the_quit(rig: &mut Rig<'_>) {
     }
 }
 
+fn server_stops() -> usize {
+    crate::tray::SERVER_STOPS_FOR_TEST.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn on_screen(rig: &mut Rig<'_>, text: &'static str) -> bool {
     rig.cx.debug_bounds(text).is_some()
 }
@@ -261,7 +265,7 @@ fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
             assert!(app.session_exit_pending, "the quit never starts");
         });
         await_the_end_of_the_quit(&mut rig);
-        rig.act(|app, _, _| assert!(app.stopping_everything.is_none(), "the agent is stopped"));
+        assert_eq!(server_stops(), 0, "the agent is stopped");
     }
     rig.act(|app, _, cx| {
         pane.update(cx, |view, _| view.terminal.hosted = None);
@@ -269,12 +273,10 @@ fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
         app.request_quit_from_the_tray(TrayQuit::StopsTheServer, cx);
         assert!(app.session_exit_pending, "the quit never starts");
     });
-    let deadline = Instant::now() + PATIENCE;
-    while !server.is_told_to_stop() {
-        rig.act(|app, _, _| assert!(!app.asks_before_it_quits(), "the icon's Quit asks"));
-        assert!(Instant::now() < deadline, "the server is never stopped");
-        next_frame(&mut rig);
-    }
+    await_the_end_of_the_quit(&mut rig);
+    rig.act(|app, _, _| assert!(!app.asks_before_it_quits(), "the icon's Quit asks"));
+    rig.cx.quit();
+    assert_eq!(server_stops(), 1, "the server is never stopped");
     server.shut();
 }
 
@@ -306,10 +308,11 @@ fn pin_a_waiting_window_with_a_live_session_quits_without_asking_or_stopping_it(
     await_the_end_of_the_quit(&mut rig);
     rig.act(|app, _, _| {
         assert!(app.quit_dialog.is_none(), "the window asks before it quits");
-        assert!(app.stopping_everything.is_none(), "the session is stopped");
     });
     server.shut();
     await_the_end_of_the_wait(&mut rig);
+    rig.cx.quit();
+    assert_eq!(server_stops(), 0, "the session is stopped");
 }
 
 #[gpui::test]

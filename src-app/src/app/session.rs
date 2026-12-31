@@ -208,23 +208,6 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
         on_saved: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        self.save_session_before_exit_as(false, cx, on_saved);
-    }
-
-    pub(crate) fn save_stopped_session_before_exit(
-        &mut self,
-        cx: &mut Context<Self>,
-        on_saved: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-    ) {
-        self.save_session_before_exit_as(true, cx, on_saved);
-    }
-
-    fn save_session_before_exit_as(
-        &mut self,
-        forget_sessions: bool,
-        cx: &mut Context<Self>,
-        on_saved: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-    ) {
         if self.session_exit_pending {
             return;
         }
@@ -232,9 +215,6 @@ impl PaneFlowApp {
         self.record_window_layout(cx);
         if self.layout_is_attached() {
             self.adopt_layout(cx);
-            if forget_sessions {
-                self.unbind_layout_sessions(cx);
-            }
         }
         cx.spawn(async move |this, cx| {
             let deadline = std::time::Instant::now() + ATTACHED_EXIT_WAIT;

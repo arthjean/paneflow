@@ -93,12 +93,6 @@ impl Running {
             .expect("the server is told to stop");
     }
 
-    pub(super) fn is_told_to_stop(&self) -> bool {
-        self.host
-            .as_ref()
-            .is_some_and(|host| host.is_shutting_down())
-    }
-
     pub(super) fn open(home: &Path) -> Self {
         Self::open_at(home, home)
     }
@@ -2746,48 +2740,6 @@ fn pin_only_the_server_writes_the_layout_even_from_another_home(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(
-        pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session,
-    ) {
-        return;
-    }
-    let (home, mut rig) = mount(cx);
-    let server = open_alpha(&home);
-    attach(&mut rig);
-    rig.focus("a");
-    split(&mut rig);
-    assert_converged(&mut rig, &home);
-    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
-    let done = quit.clone();
-    rig.act(|app, _, cx| app.save_stopped_session_before_exit(cx, move |_, _| done.set(true)));
-    pump(&mut rig, "the stopping quit", |_| quit.get());
-    let sessions = |home: &Path| -> Vec<Option<paneflow_config::schema::SessionId>> {
-        server_view(home)
-            .state
-            .workspaces
-            .iter()
-            .flat_map(|ws| ws.tabs.iter())
-            .filter_map(|tab| tab.root.as_ref())
-            .flat_map(Node::slots)
-            .flat_map(|slot| slot.surfaces())
-            .map(|surface| surface.definition.session.clone())
-            .collect()
-    };
-    let deadline = Instant::now() + PATIENCE;
-    while sessions(&home) != vec![None, None] {
-        assert!(
-            Instant::now() < deadline,
-            "the server never forgot the sessions: {:?}",
-            sessions(&home)
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    finish(&mut rig, server);
-    assert_eq!(saved_panes(&home), 2);
-}
-
-#[gpui::test]
 fn pin_an_ended_session_no_surface_holds_is_forgotten_once_the_window_attaches(
     cx: &mut TestAppContext,
 ) {
@@ -3810,88 +3762,6 @@ fn pin_a_tab_added_to_a_floating_pane_keeps_the_focus_in_it(cx: &mut TestAppCont
         "the new tab of the floating pane has the keyboard"
     );
     finish(&mut rig, server);
-}
-
-fn leave_no_pane_to_stop(rig: &mut Rig<'_>) {
-    rig.act(|app, _, cx| {
-        for stand_in in app.attached_terminals(cx) {
-            stand_in.update(cx, |view, _| {
-                view.terminal.host_link = crate::terminal::host_link::HostLinkState::Unavailable(
-                    "no session behind it".into(),
-                );
-            });
-        }
-    });
-}
-
-fn stop_everything_and_quit(rig: &mut Rig<'_>) {
-    rig.act(|app, _, cx| {
-        app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Stop);
-        app.request_quit_checked(cx);
-    });
-}
-
-fn quit_was_given_up(app: &PaneFlowApp) -> bool {
-    app.quit_dialog.is_some() && !app.session_exit_pending
-}
-
-fn a_reconnecting_pane_starts_a_server() -> bool {
-    use crate::terminal::host_link;
-    let target = host_link::host_endpoint().expect("the isolated home");
-    let started = std::cell::Cell::new(false);
-    let joined = host_link::connect_or(&target, || {
-        started.set(true);
-        Ok(())
-    });
-    assert!(joined.is_err(), "no server is left to join");
-    started.get()
-}
-
-#[gpui::test]
-fn pin_quitting_after_stopping_everything_starts_no_server_until_the_quit_ends(
-    cx: &mut TestAppContext,
-) {
-    if super::ran_in_its_own_home(
-        pin_quitting_after_stopping_everything_starts_no_server_until_the_quit_ends,
-    ) {
-        return;
-    }
-    let (home, mut rig) = mount(cx);
-    let mut server = open_alpha(&home);
-    attach(&mut rig);
-    leave_no_pane_to_stop(&mut rig);
-    stop_everything_and_quit(&mut rig);
-    pump(&mut rig, "the start of the stop", |app| {
-        app.stopping_everything.is_some()
-    });
-    pump(&mut rig, "the end of the quit", |app| {
-        assert!(!quit_was_given_up(app), "the stop failed");
-        app.stopping_everything.is_none()
-    });
-    server.shut();
-    assert!(!a_reconnecting_pane_starts_a_server());
-}
-
-#[gpui::test]
-fn pin_a_quit_that_could_not_stop_everything_lets_panes_start_a_server_again(
-    cx: &mut TestAppContext,
-) {
-    if super::ran_in_its_own_home(
-        pin_a_quit_that_could_not_stop_everything_lets_panes_start_a_server_again,
-    ) {
-        return;
-    }
-    let (home, mut rig) = mount(cx);
-    let mut server = open_alpha(&home);
-    attach(&mut rig);
-    stop_everything_and_quit(&mut rig);
-    pump(
-        &mut rig,
-        "the unreachable pane failing the stop",
-        quit_was_given_up,
-    );
-    server.shut();
-    assert!(a_reconnecting_pane_starts_a_server());
 }
 
 struct Drawn;

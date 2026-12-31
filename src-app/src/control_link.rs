@@ -293,6 +293,7 @@ pub(crate) fn request(
         .map_err(|error| error.message)
 }
 
+#[cfg(test)]
 pub(crate) fn forget(endpoint: &Path) {
     let removed = LINKS
         .lock()

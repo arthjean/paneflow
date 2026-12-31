@@ -272,7 +272,7 @@ impl Helper {
             return Ok(());
         }
         let arguments = [OsStr::new(ACTION_FLAG), OsStr::new(command.name())];
-        spawn_apart(&self.owner.program, &arguments, &self.home)
+        spawn_apart(&self.owner.program, &arguments, &self.home, Stdio::null())
     }
 
     fn quit(&self) -> io::Result<()> {
@@ -287,7 +287,11 @@ impl Helper {
         match without_a_window {
             Quit::Leave => {}
             Quit::Confirm => return self.on_the_window(WindowCommand::ConfirmQuit),
-            Quit::Stop => self.stop_server()?,
+            Quit::Stop => {
+                if let Err(error) = self.stop_server() {
+                    log::warn!("paneflow: the tray could not stop the server: {error}");
+                }
+            }
         }
         self.leaving.store(true, Ordering::Release);
         Ok(())
@@ -295,7 +299,7 @@ impl Helper {
 
     fn stop_server(&self) -> io::Result<()> {
         let mut stop = Command::new(&self.owner.program);
-        stop.args(["server", "stop", "--yes"])
+        stop.args(super::STOP_THE_SERVER)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         #[cfg(windows)]
