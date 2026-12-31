@@ -82,6 +82,8 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub worktrees: WorktreesConfig,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub ssh: SshConfig,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub line_height: Option<f32>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub cell_width: Option<f32>,
@@ -223,6 +225,54 @@ impl EditorDisplayConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshAgent {
+    #[default]
+    System,
+    Custom,
+}
+
+impl SshAgent {
+    pub const ALL: [Self; 2] = [Self::System, Self::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshConfig {
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub agent: SshAgent,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub agent_socket: Option<String>,
+}
+
+impl SshConfig {
+    pub fn custom_agent_socket(&self) -> Option<std::path::PathBuf> {
+        let raw = self.agent_socket.as_deref()?.trim();
+        if self.agent != SshAgent::Custom || raw.is_empty() {
+            return None;
+        }
+        expand_home(raw)
+    }
+}
+
+fn expand_home(raw: &str) -> Option<std::path::PathBuf> {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return Some(dirs::home_dir()?.join(rest));
+    }
+    if raw == "~" {
+        return dirs::home_dir();
+    }
+    Some(raw.into())
+}
+
 pub const WORKTREES_KEEP_LIMIT_DEFAULT: u32 = 15;
 pub const WORKTREES_KEEP_LIMIT_MAX: u32 = 200;
 
@@ -249,14 +299,7 @@ impl WorktreesConfig {
         if raw.is_empty() {
             return None;
         }
-        let expanded =
-            if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-                dirs::home_dir()?.join(rest)
-            } else if raw == "~" {
-                dirs::home_dir()?
-            } else {
-                std::path::PathBuf::from(raw)
-            };
+        let expanded = expand_home(raw)?;
         expanded.is_absolute().then_some(expanded)
     }
 
@@ -1100,6 +1143,34 @@ mod tests {
             let config: PaneFlowConfig = serde_json::from_str(json).unwrap();
             assert_eq!(config.resolved_on_quit(), expected, "{json}");
         }
+    }
+
+    #[test]
+    fn a_custom_ssh_agent_needs_its_choice_and_its_socket() {
+        let socket = |ssh: &str| {
+            let config: PaneFlowConfig =
+                serde_json::from_str(&format!(r#"{{"ssh": {ssh}}}"#)).unwrap();
+            config.ssh.custom_agent_socket()
+        };
+        for ssh in [
+            r#"{}"#,
+            r#"7"#,
+            r#"{"agent_socket": "/run/agent"}"#,
+            r#"{"agent": "system", "agent_socket": "/run/agent"}"#,
+            r#"{"agent": "unknown", "agent_socket": "/run/agent"}"#,
+            r#"{"agent": "custom"}"#,
+            r#"{"agent": "custom", "agent_socket": "  "}"#,
+        ] {
+            assert_eq!(socket(ssh), None, "{ssh}");
+        }
+        assert_eq!(
+            socket(r#"{"agent": "custom", "agent_socket": " /run/agent "}"#),
+            Some("/run/agent".into())
+        );
+        assert_eq!(
+            socket(r#"{"agent": "custom", "agent_socket": "~/agent.sock"}"#),
+            dirs::home_dir().map(|home| home.join("agent.sock"))
+        );
     }
 
     #[test]

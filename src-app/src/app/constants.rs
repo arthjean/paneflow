@@ -198,6 +198,16 @@ pub(crate) fn status_done_color() -> Hsla {
     STATUS_DONE_RGBA.into()
 }
 
+pub(crate) fn host_warning_color() -> Hsla {
+    gpui::Rgba {
+        r: 0.95,
+        g: 0.55,
+        b: 0.16,
+        a: 1.0,
+    }
+    .into()
+}
+
 pub(crate) fn status_blocked_color() -> Hsla {
     STATUS_BLOCKED_RGBA.into()
 }

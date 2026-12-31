@@ -55,6 +55,7 @@ fn test_serialization_roundtrip() {
         },
         editor: EditorDisplayConfig::default(),
         language_servers: Default::default(),
+        ssh: Default::default(),
         worktrees: WorktreesConfig::default(),
         line_height: None,
         cell_width: None,

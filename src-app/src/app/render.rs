@@ -616,6 +616,7 @@ impl Render for PaneFlowApp {
             if let Some(menu) = self.detached_menu_shown() {
                 content = content.child(self.render_detached_menu(menu, window, cx));
             }
+            content = content.children(self.render_host_dialogs(window, cx));
             content = content.children(self.render_key_mode_badge(ui));
             if let Some(toast) = self.shown_toast(self.primary_sidebar_visible()) {
                 content = content.child(self.render_toast(&toast, ui, window, cx));
@@ -1522,6 +1523,7 @@ impl Render for PaneFlowApp {
 
         app_content = app_content.children(self.render_set_aside_dialog(window, cx));
         app_content = app_content.children(self.render_surface_creator(window, cx));
+        app_content = app_content.children(self.render_host_dialogs(window, cx));
 
         if self.system_info_dialog.is_some() {
             app_content = app_content.child(self.render_system_info_dialog(cx));

@@ -22,6 +22,7 @@ use crate::keybindings::ShortcutTable;
 use crate::terminal::host_link::LaunchedProgram;
 use crate::terminal::{ShownReceipt, TerminalEvent, TerminalView};
 use crate::ui_primitives::AccessibleControlExt as _;
+use crate::window_state::LastHost;
 
 const LOCAL_ONLY: &str = "Available for workspaces on this machine.";
 
@@ -392,6 +393,11 @@ impl RemoteHosts {
     }
 
     pub(crate) fn local(&mut self) {
+        self.leave_the_shown_host();
+        self.remember(None);
+    }
+
+    fn leave_the_shown_host(&mut self) {
         if let Some(Route { id, .. }) = self.current.take()
             && let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id)
         {
@@ -409,7 +415,7 @@ impl RemoteHosts {
         {
             return;
         }
-        self.local();
+        self.leave_the_shown_host();
         if let Some(item) = self.hosts.iter_mut().find(|item| {
             item.host.id == id
                 && item.sync.is_live()
@@ -427,6 +433,10 @@ impl RemoteHosts {
                 },
                 Some(workspace),
             );
+            self.remember(Some(LastHost {
+                host: id.to_owned(),
+                workspace,
+            }));
         }
     }
 

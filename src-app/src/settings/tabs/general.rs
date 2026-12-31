@@ -297,7 +297,7 @@ impl PaneFlowApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn general_select_row(
+    pub(super) fn general_select_row(
         &self,
         which: GeneralDropdown,
         copy: &'static search::SettingCopy,

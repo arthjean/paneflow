@@ -14,6 +14,7 @@ use paneflow_api::methods::host::{
     PairingClosed, PairingOpenResult, PairingStatus, RelayState, RelayStatus, ServerStatusResult,
 };
 use paneflow_api::methods::hosts::{HostList, labels_match};
+use paneflow_config::schema::{SshAgent, SshConfig};
 use paneflow_host::pairing::{self, Pending};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -23,6 +24,11 @@ use std::time::Duration;
 const UNAVAILABLE: &str = "Could not reach the local server.";
 const NO_RELAY: &str = "No relay is set. Devices on other networks need one, and Paneflow doesn't provide it. Enter the address of a relay you host.";
 const ADDRESS_HEIGHT: f32 = 32.;
+const AGENT_SOCKET_EXAMPLE: &str = if cfg!(windows) {
+    r"\\.\pipe\openssh-ssh-agent"
+} else {
+    "~/.1password/agent.sock"
+};
 
 struct Invitation {
     link: String,
@@ -32,6 +38,7 @@ struct Invitation {
 
 pub(crate) struct Devices {
     address: Entity<TextInput>,
+    agent_socket: Entity<TextInput>,
     shown_address: String,
     pairing: Option<PairingStatus>,
     is_unreachable: bool,
@@ -53,8 +60,13 @@ impl Devices {
                 .with_accessible_name("Relay address")
         });
         cx.observe(&address, |_, _, cx| cx.notify()).detach();
+        let agent_socket = cx.new(|cx| {
+            TextInput::new("", AGENT_SOCKET_EXAMPLE, cx)
+                .with_accessible_name(search::SSH_AGENT_SOCKET.title)
+        });
         Self {
             address,
+            agent_socket,
             shown_address: String::new(),
             pairing: None,
             is_unreachable: false,
@@ -102,6 +114,13 @@ fn ended(before: &PairingStatus, now: &PairingStatus, at: &str) -> Option<String
         None if at >= until => "This pairing link has expired. Create a new one.".into(),
         None => "This pairing link was closed. Create a new one to pair a device.".into(),
     })
+}
+
+fn ssh_value(ssh: &SshConfig) -> Value {
+    if *ssh == SshConfig::default() {
+        return Value::Null;
+    }
+    serde_json::to_value(ssh).unwrap_or(Value::Null)
 }
 
 fn qr_image(link: &str) -> Option<Arc<RenderImage>> {
@@ -229,6 +248,10 @@ fn allow_command(relay: &RelayStatus) -> Option<String> {
 
 impl PaneFlowApp {
     pub(crate) fn open_devices(&mut self, cx: &mut Context<Self>) {
+        let socket = self.cached_config.ssh.agent_socket.clone();
+        self.devices.agent_socket.update(cx, |input, cx| {
+            input.set_value(socket.unwrap_or_default(), cx)
+        });
         self.device_action(Action::Load, cx);
         if self.devices.polling {
             return;
@@ -453,6 +476,90 @@ impl PaneFlowApp {
             .into_any_element()
     }
 
+    #[cfg(test)]
+    pub(crate) fn type_the_agent_socket(&mut self, socket: &str, cx: &mut Context<Self>) {
+        self.devices
+            .agent_socket
+            .update(cx, |input, cx| input.set_value(socket.to_owned(), cx));
+    }
+
+    fn save_agent_socket(&mut self, cx: &mut Context<Self>) {
+        let socket = self.devices.agent_socket.read(cx).value();
+        let socket = Some(socket.trim().to_owned()).filter(|socket| !socket.is_empty());
+        let ssh = SshConfig {
+            agent_socket: socket,
+            ..self.cached_config.ssh.clone()
+        };
+        self.persist_setting(false, "ssh", ssh_value(&ssh), cx);
+    }
+
+    fn render_ssh(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let ui = crate::theme::active_palette();
+        let held = &self.cached_config.ssh;
+        let options = SshAgent::ALL
+            .into_iter()
+            .map(|agent| {
+                let ssh = SshConfig {
+                    agent,
+                    ..held.clone()
+                };
+                (
+                    agent.label().to_owned(),
+                    None,
+                    ssh_value(&ssh),
+                    agent == held.agent,
+                )
+            })
+            .collect();
+        let agent = self.general_select_row(
+            crate::GeneralDropdown::SshAgent,
+            &search::SSH_AGENT,
+            held.agent.label().to_owned(),
+            None,
+            options,
+            "ssh",
+            ink,
+            ui,
+            cx,
+        );
+        let control = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, _, cx| {
+                if matches!(modal_key(event), Some(ModalKey::Confirm)) {
+                    cx.stop_propagation();
+                    app.save_agent_socket(cx);
+                }
+            }))
+            .child(div().flex_1().min_w_0().child(input_box_sized(
+                self.devices.agent_socket.clone(),
+                true,
+                ADDRESS_HEIGHT,
+                ui,
+            )))
+            .child(
+                kit::button(
+                    "ssh-agent-socket-save",
+                    "Save",
+                    Tone::Secondary,
+                    Size::Medium,
+                    ink,
+                )
+                .debug_selector(|| "ssh-agent-socket-save".into())
+                .on_activate(cx.listener(|app, _, _, cx| app.save_agent_socket(cx))),
+            );
+        let copy = search::SSH_AGENT_SOCKET;
+        let text = Text::new(copy.title).line(kit::line(ink, copy.description));
+        kit::group(ink)
+            .child(agent)
+            .child(kit::rule(ink))
+            .child(kit::stacked_row(ink, text, control))
+            .into_any_element()
+    }
+
     fn paste_pairing_link(&mut self, cx: &mut Context<Self>) {
         if self.devices.joining {
             return;
@@ -578,6 +685,7 @@ impl PaneFlowApp {
                         !state.busy && can_pair,
                         ink,
                     )
+                    .debug_selector(|| "open-pairing".into())
                     .on_activate(cx.listener(|app, _, _, cx| app.device_action(Action::Open, cx)))
                     .into_any_element(),
                 ),
@@ -607,6 +715,7 @@ impl PaneFlowApp {
                                 Size::Small,
                                 ink,
                             )
+                            .debug_selector(|| "copy-pairing".into())
                             .on_activate(move |_, _, cx| {
                                 crate::user_clipboard::copy(
                                     cx,
@@ -705,6 +814,12 @@ impl PaneFlowApp {
                     kit::separated(ink, rows),
                 ))
             })
+            .child(kit::section(
+                ink,
+                "SSH",
+                Some(search::SSH_AGENT.description),
+                self.render_ssh(ink, cx),
+            ))
             .into_any_element()
     }
 }

@@ -64,6 +64,9 @@ pub(crate) enum Request {
         beside: Option<u64>,
         direction: Option<SplitDirection>,
     },
+    NewSession {
+        name: String,
+    },
     Keymap,
     Programs,
     Ports {
@@ -91,6 +94,7 @@ impl Request {
             | Self::Hosts
             | Self::SurfaceCatalog
             | Self::TerminalOn { .. }
+            | Self::NewSession { .. }
             | Self::Keymap
             | Self::Programs
             | Self::Ports { .. } => None,
@@ -137,6 +141,8 @@ pub(crate) enum Incoming {
     SurfaceCatalog(SurfaceTypeList),
     RemoteError(String),
     TerminalNotOpened(String),
+    SessionOpened(u64),
+    SessionNotOpened(String),
     AccessRemoved,
     RemoteAction {
         target: u64,
@@ -793,6 +799,19 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
             } => {
                 open_terminal_on(link, &host, beside, direction, inbox);
                 continue;
+            }
+            Request::NewSession { name } => {
+                match call(link, "workspace.create", json!({"name": name})) {
+                    Ok(created) => match created["workspace_id"].as_u64() {
+                        Some(workspace) => Incoming::SessionOpened(workspace),
+                        None => continue,
+                    },
+                    Err(error) if error.is_transport() => {
+                        let _ = inbox.send(Incoming::SessionNotOpened(error.message));
+                        return true;
+                    }
+                    Err(error) => Incoming::SessionNotOpened(error.message),
+                }
             }
             Request::Keymap => match read_keymap(link) {
                 Ok(keymap) => Incoming::Keymap {

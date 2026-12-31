@@ -150,7 +150,7 @@ impl PaneFlowApp {
             return;
         }
         if self.remote_hosts.iter().next().is_none() {
-            self.show_toast("Add a machine in the sidebar first.", cx);
+            self.show_toast("Add a remote host first.", cx);
             return;
         }
         if !self.command_palette_open {
@@ -160,6 +160,17 @@ impl PaneFlowApp {
             self.command_palette_section = None;
             self.command_palette_lua_category = None;
             self.enter_palette_scope(Scope::TerminalHost, cx);
+        }
+    }
+
+    pub(crate) fn open_add_remote_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.command_palette_open {
+            self.open_command_palette(window, cx);
+        }
+        if self.command_palette_open {
+            self.command_palette_section = None;
+            self.command_palette_lua_category = None;
+            self.enter_palette_scope(Scope::AddRemoteHost, cx);
         }
     }
 
@@ -240,6 +251,7 @@ impl PaneFlowApp {
             Needs::TerminalHosts => {
                 self.active_workspace().is_some() && self.remote_hosts.iter().next().is_some()
             }
+            Needs::RemoteHosts => self.remote_hosts.iter().next().is_some(),
             Needs::SurfaceCatalog => {
                 self.remote_hosts.shown().is_none()
                     && self.active_workspace().is_some()
@@ -810,6 +822,11 @@ impl PaneFlowApp {
             Apply::CreateSurface(choice) => {
                 self.pick_surface(&choice.variant.variant, None, cx);
             }
+            Apply::AddRemoteHost(typed) => match crate::app::remote_hosts::host_address(&typed) {
+                Ok(address) => self.add_remote_host(address, cx),
+                Err(reason) => self.show_toast(reason, cx),
+            },
+            Apply::RemoveRemoteHost(host) => self.ask_to_remove_host(&host, window, cx),
             Apply::TerminalOn(host) => {
                 if let Some(target) = self.focused_layout_pane() {
                     if let Err(message) = self.open_terminal_in_pane_on(
@@ -846,6 +863,12 @@ impl PaneFlowApp {
                     && let Some(reason) = &choice.unavailable
                 {
                     self.show_toast(reason.clone(), cx);
+                    return;
+                }
+                if let Apply::AddRemoteHost(typed) = &value.apply
+                    && let Err(reason) = crate::app::remote_hosts::host_address(typed)
+                {
+                    self.show_toast(reason, cx);
                     return;
                 }
                 self.close_command_palette(window, cx);
@@ -1082,6 +1105,7 @@ impl PaneFlowApp {
             Some(Scope::Activity) if Scope::Activity.values(self, cx).is_empty() => {
                 crate::app::activity::NOTHING_NEEDS_YOU
             }
+            Some(Scope::AddRemoteHost) => crate::app::remote_hosts::ENTER_AN_ADDRESS,
             _ => PALETTE_EMPTY,
         }
     }

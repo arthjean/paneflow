@@ -124,6 +124,10 @@ mod tests {
                     settings: Some(serde_json::json!({"semanticTokens": true})),
                 },
             )])),
+            ssh: SshConfig {
+                agent: SshAgent::Custom,
+                agent_socket: Some("/run/agent".to_string()),
+            },
             worktrees: WorktreesConfig {
                 dir: Some("/tmp/worktrees".to_string()),
                 auto_remove: Some(true),
@@ -290,6 +294,11 @@ mod tests {
             object_keys(&serialized["language_servers"]["gopls"]),
             object_keys(&schema["definitions"]["languageServer"]["properties"]),
             "LanguageServerEntry and public JSON Schema drifted"
+        );
+        assert_eq!(
+            object_keys(&serialized["ssh"]),
+            object_keys(&schema["properties"]["ssh"]["properties"]),
+            "SshConfig and public JSON Schema drifted"
         );
         assert_eq!(
             object_keys(&serialized["worktrees"]),

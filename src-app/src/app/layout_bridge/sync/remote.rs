@@ -5,21 +5,34 @@ use std::time::{Duration, Instant};
 use paneflow_api::methods::hosts::{Host, HostList};
 use paneflow_api::methods::workspace::WorkspaceRow;
 use paneflow_config::schema::HostInstanceToken;
-use paneflow_host::ssh::{Asker, Questions, UNATTENDED};
+use paneflow_host::ssh::{Asker, Questions, REFUSED, Stop};
 use paneflow_wire::link::Link;
 
 use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase, refusal_message};
 use crate::app::wake::AppWake;
 use crate::keybindings::ShortcutTable;
+use crate::window_state::LastHost;
+
+pub(crate) const THIS_COMPUTER: &str = "";
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const SLOWEST_RETRY: Duration = Duration::from_secs(30);
+const REOPENS_WITHIN: Duration = Duration::from_secs(90);
 
 #[derive(Default)]
 pub(crate) struct RemoteHosts {
     hosts: Vec<RemoteHost>,
+    local_at: usize,
     current: Option<view::Route>,
     refusals: Vec<String>,
     unsaid: Vec<(String, view::Dropped)>,
     action_timer: Option<Instant>,
     close_asked: Option<RemoteWorkspace>,
+    reopening: Option<Reopening>,
+}
+
+struct Reopening {
+    last: LastHost,
+    until: Instant,
 }
 
 mod detached;
@@ -35,10 +48,17 @@ type Dial = dyn Fn(
     + Send
     + Sync;
 
+type NewQuestions = dyn Fn() -> Questions + Send + Sync;
+
 pub(crate) struct RemoteHost {
     dial: Option<Arc<Dial>>,
+    new_questions: Option<Arc<NewQuestions>>,
     questions: Option<Questions>,
-    needs_an_answer: Arc<AtomicBool>,
+    declined: Arc<AtomicBool>,
+    was_live: bool,
+    installing: bool,
+    opening: Option<u64>,
+    body_height: std::rc::Rc<std::cell::Cell<f32>>,
     missing_at: Arc<Mutex<Option<String>>>,
     delay: Duration,
     pub(crate) host: Host,
@@ -65,6 +85,13 @@ enum Received {
     Changed,
     Refused(u64, String),
     CloseAsked(u64),
+    NotOpened(String),
+}
+
+fn spread_out(delay: Duration) -> Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    delay.mul_f64(0.8 + 0.2 * (random as f64 / u64::MAX as f64))
 }
 
 impl Received {
@@ -74,6 +101,51 @@ impl Received {
 }
 
 impl RemoteHost {
+    fn new(host: Host) -> Self {
+        Self {
+            host,
+            sync: LayoutSync::default(),
+            page: Default::default(),
+            programs: Default::default(),
+            connection: Arc::default(),
+            generation: 0,
+            server: None,
+            control: None,
+            shortcuts: ShortcutTable::default(),
+            dial: None,
+            new_questions: None,
+            questions: None,
+            declined: Arc::default(),
+            was_live: false,
+            installing: false,
+            opening: None,
+            body_height: Default::default(),
+            missing_at: Arc::default(),
+            delay: Duration::ZERO,
+            error: None,
+            unsaid: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_dialed(&self) -> bool {
+        self.dial.is_some()
+    }
+
+    fn take(&mut self, host: Host) {
+        if self.host.endpoints != host.endpoints {
+            self.reset();
+        }
+        self.host = host;
+    }
+
+    pub(crate) fn body_height(&self) -> &std::rc::Rc<std::cell::Cell<f32>> {
+        &self.body_height
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.sync.phase == Phase::Live
+    }
+
     pub(crate) fn reconnecting(&self) -> bool {
         self.sync.phase == Phase::Away
     }
@@ -87,22 +159,25 @@ impl RemoteHost {
             return;
         };
         let host = self.host.clone();
-        let questions = self.questions.take().unwrap_or_else(Questions::unattended);
+        let questions = self
+            .new_questions
+            .as_ref()
+            .map_or_else(Questions::unattended, |new| new());
         self.questions = Some(questions.clone());
-        let needs_an_answer = self.needs_an_answer.clone();
+        let declined = self.declined.clone();
         let missing_at = self.missing_at.clone();
         self.generation += 1;
         self.shortcuts = ShortcutTable::default();
         match LayoutLink::remote(
             self.connection.clone(),
             self.generation,
-            self.delay,
+            spread_out(self.delay),
             self.page.workspace_shown(),
             wake,
             move |open| {
                 let dialed = dial(host, &questions, open);
-                let unanswered = dialed.is_err() && questions.went_unanswered();
-                needs_an_answer.store(unanswered, Ordering::Release);
+                let refused = dialed.is_err() && questions.stopped() == Some(Stop::Refused);
+                declined.store(refused, Ordering::Release);
                 *lock(&missing_at) = dialed
                     .is_err()
                     .then(|| questions.paneflow_is_missing_at())
@@ -118,17 +193,28 @@ impl RemoteHost {
         }
     }
 
-    pub(crate) fn action(&self) -> &'static str {
-        match self.sync.phase {
-            Phase::Connecting => "Cancel",
-            Phase::Live | Phase::Away => "Disconnect",
-            _ if self.error.is_some() => "Retry",
-            _ => "Connect",
-        }
+    pub(crate) fn is_trying(&self) -> bool {
+        matches!(self.sync.phase, Phase::Connecting | Phase::Away)
+    }
+
+    pub(crate) fn is_left_disconnected(&self) -> bool {
+        !self.is_dialed() && self.error.is_none()
+    }
+
+    pub(crate) fn failure(&self) -> Option<String> {
+        let reason = self.error.as_ref().filter(|_| !self.is_live())?;
+        let reason = reason.trim_end_matches('.');
+        Some(format!(
+            "Could not connect to {} (reason: {reason})",
+            self.host.label
+        ))
     }
 
     pub(crate) fn install_address(&self) -> Option<String> {
-        self.error.as_ref().and(lock(&self.missing_at).clone())
+        self.error
+            .as_ref()
+            .filter(|_| !self.installing)
+            .and(lock(&self.missing_at).clone())
     }
 
     pub(crate) fn rows(&self) -> &[WorkspaceRow] {
@@ -145,7 +231,7 @@ impl RemoteHost {
         if let Some(questions) = self.questions.take() {
             questions.cancel();
         }
-        self.needs_an_answer = Arc::default();
+        self.declined = Arc::default();
         self.missing_at = Arc::default();
     }
 
@@ -153,6 +239,10 @@ impl RemoteHost {
         self.stop_asking();
         self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.dial = None;
+        self.new_questions = None;
+        self.was_live = false;
+        self.installing = false;
+        self.opening = None;
         self.server = None;
         self.control = None;
         self.delay = Duration::ZERO;
@@ -169,24 +259,15 @@ impl RemoteHost {
     }
 
     fn lost(&mut self, message: String) {
-        let missing_at = self.missing_at.clone();
         self.drop_the_actions_due(view::Dropped::ConnectionLost);
-        if self.sync.phase == Phase::Connecting {
-            self.reset();
-            self.missing_at = missing_at;
-            self.error = Some(message);
-            return;
-        }
-        if lock(&missing_at).is_some() {
-            self.stop_dialing(&message);
-            self.missing_at = missing_at;
-            return;
-        }
         self.questions = None;
-        if self.needs_an_answer.load(Ordering::Acquire) {
-            self.stop_dialing(UNATTENDED);
+        self.opening = None;
+        if self.declined.load(Ordering::Acquire) {
+            self.stop_dialing(REFUSED);
             return;
         }
+        let was_cut = self.sync.phase == Phase::Live;
+        let explains = !self.was_live || lock(&self.missing_at).is_some();
         self.sync = LayoutSync {
             phase: Phase::Away,
             rows: std::mem::take(&mut self.sync.rows),
@@ -194,14 +275,20 @@ impl RemoteHost {
             ..LayoutSync::default()
         };
         self.shortcuts = ShortcutTable::default();
-        self.error = None;
-        self.delay = (self.delay * 2).clamp(Duration::from_millis(250), Duration::from_secs(5));
+        self.error = explains.then_some(message);
+        self.delay = if was_cut {
+            Duration::ZERO
+        } else {
+            (self.delay * 2).clamp(FIRST_RETRY, SLOWEST_RETRY)
+        };
     }
 
     fn stop_dialing(&mut self, reason: &str) {
         self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.stop_asking();
         self.dial = None;
+        self.new_questions = None;
+        self.opening = None;
         self.delay = Duration::ZERO;
         self.sync = LayoutSync {
             rows: std::mem::take(&mut self.sync.rows),
@@ -232,6 +319,9 @@ impl RemoteHost {
         match incoming {
             Incoming::Connected(connected) => {
                 self.delay = Duration::ZERO;
+                self.was_live = true;
+                self.installing = false;
+                self.error = None;
                 self.programs.connected();
                 sync.phase = Phase::Live;
                 sync.views = connected
@@ -299,10 +389,15 @@ impl RemoteHost {
                     if not_found && let Some(id) = request.workspace {
                         sync.wanted.insert(id);
                     } else {
-                        self.error = Some(message);
+                        return Received::NotOpened(message);
                     }
                 }
             }
+            Incoming::SessionOpened(workspace) => {
+                self.opening = Some(workspace);
+                sync.list_wanted = true;
+            }
+            Incoming::SessionNotOpened(message) => return Received::NotOpened(message),
             Incoming::Ports { session, ports } => {
                 sync.absorb_the_ports_read(&session, &ports);
             }
@@ -324,6 +419,10 @@ impl RemoteHost {
         }
         Received::Changed
     }
+}
+
+fn ask_in_the_window() -> crate::app::prompts::ssh::InTheWindow {
+    crate::app::prompts::ssh::InTheWindow::new()
 }
 
 impl RemoteHosts {
@@ -354,6 +453,10 @@ impl RemoteHosts {
         self.hosts.iter()
     }
 
+    pub(crate) fn around_this_computer(&self) -> (&[RemoteHost], &[RemoteHost]) {
+        self.hosts.split_at(self.local_at.min(self.hosts.len()))
+    }
+
     pub(super) fn replace(&mut self, list: HostList) {
         let mut previous: std::collections::HashMap<_, _> = self
             .hosts
@@ -365,47 +468,199 @@ impl RemoteHosts {
             .into_iter()
             .map(|host| {
                 if let Some(mut item) = previous.remove(&host.id) {
-                    if item.host.endpoints != host.endpoints {
-                        item.reset();
-                    }
-                    item.host = host;
+                    item.take(host);
                     return item;
                 }
-                RemoteHost {
-                    host,
-                    sync: LayoutSync::default(),
-                    page: Default::default(),
-                    programs: Default::default(),
-                    connection: Arc::default(),
-                    generation: 0,
-                    server: None,
-                    control: None,
-                    shortcuts: ShortcutTable::default(),
-                    dial: None,
-                    questions: None,
-                    needs_an_answer: Arc::default(),
-                    missing_at: Arc::default(),
-                    delay: Duration::ZERO,
-                    error: None,
-                    unsaid: Vec::new(),
-                }
+                RemoteHost::new(host)
             })
             .collect();
         for mut item in previous.into_values() {
+            crate::window_state::record_disconnected_host(&item.host.id, false);
+            crate::window_state::record_collapsed_host(&item.host.id, false);
             item.drop_the_actions_due(view::Dropped::ConnectionLost);
             self.unsaid.append(&mut item.unsaid);
+        }
+        self.arrange();
+    }
+
+    fn arrange(&mut self) {
+        let order = crate::window_state::host_order();
+        let place = |id: &str| order.iter().position(|placed| placed == id);
+        self.hosts
+            .sort_by_key(|item| place(&item.host.id).unwrap_or(usize::MAX));
+        self.local_at = place(THIS_COMPUTER).map_or(0, |local| {
+            self.hosts
+                .iter()
+                .filter(|item| place(&item.host.id).is_some_and(|at| at < local))
+                .count()
+        });
+    }
+
+    pub(crate) fn host(&self, id: &str) -> Option<&RemoteHost> {
+        self.hosts.iter().find(|item| item.host.id == id)
+    }
+
+    pub(crate) fn adopt(&mut self, host: Host) {
+        match self.hosts.iter_mut().find(|item| item.host.id == host.id) {
+            Some(item) => item.take(host),
+            None => self.hosts.push(RemoteHost::new(host)),
+        }
+        self.arrange();
+    }
+
+    pub(crate) fn at_the_ends(&self, id: &str) -> (bool, bool) {
+        let order = self.order();
+        let is = |placed: Option<&String>| placed.is_some_and(|placed| placed == id);
+        (is(order.first()), is(order.last()))
+    }
+
+    fn order(&self) -> Vec<String> {
+        let (before, after) = self.around_this_computer();
+        let id = |item: &RemoteHost| item.host.id.clone();
+        before
+            .iter()
+            .map(id)
+            .chain(std::iter::once(THIS_COMPUTER.to_owned()))
+            .chain(after.iter().map(id))
+            .collect()
+    }
+
+    pub(crate) fn move_host(&mut self, id: &str, up: bool) -> bool {
+        let mut order = self.order();
+        let from = order.iter().position(|placed| placed == id);
+        let to = from.and_then(|at| if up { at.checked_sub(1) } else { Some(at + 1) });
+        let (Some(from), Some(to)) = (from, to.filter(|at| *at < order.len())) else {
+            return false;
+        };
+        order.swap(from, to);
+        crate::window_state::record_host_order(order);
+        self.arrange();
+        true
+    }
+
+    pub(crate) fn take_the_place_of(&mut self, id: &str, replaced: &str) {
+        let mut order = crate::window_state::host_order();
+        if !order.iter().any(|placed| placed == replaced) {
+            order = self.order();
+        }
+        if let Some(place) = order.iter_mut().find(|placed| *placed == replaced) {
+            *place = id.to_owned();
+        }
+        crate::window_state::record_host_order(order);
+        let disconnected = crate::window_state::disconnected_hosts();
+        let keeps_away = disconnected.iter().any(|kept| kept == replaced);
+        crate::window_state::record_disconnected_host(id, keeps_away);
+        crate::window_state::record_disconnected_host(replaced, false);
+    }
+
+    pub(crate) fn connect_the_saved(&mut self, wake: &AppWake) {
+        let disconnected = crate::window_state::disconnected_hosts();
+        let waiting: Vec<String> = self
+            .hosts
+            .iter()
+            .filter(|item| item.dial.is_none() && item.error.is_none())
+            .map(|item| item.host.id.clone())
+            .filter(|id| !disconnected.contains(id))
+            .collect();
+        for id in waiting {
+            self.connect(&id, wake.clone());
+        }
+        if let Some(last) = crate::window_state::take_the_host_to_reopen() {
+            self.reopening = Some(Reopening {
+                last,
+                until: Instant::now() + REOPENS_WITHIN,
+            });
+        }
+    }
+
+    fn reopen_the_last_host(&mut self) {
+        let Some(Reopening { last, until }) = &self.reopening else {
+            return;
+        };
+        let disconnected = crate::window_state::disconnected_hosts();
+        if self.current.is_some() || Instant::now() > *until || disconnected.contains(&last.host) {
+            self.reopening = None;
+            return;
+        }
+        let shown = self.host(&last.host).and_then(|item| {
+            let rows = item.rows().iter().map(|row| row.workspace_id);
+            let kept = rows.clone().find(|workspace| *workspace == last.workspace);
+            kept.or_else(|| rows.clone().next())
+                .filter(|_| item.is_live())
+                .map(|workspace| (item.host.id.clone(), workspace))
+        });
+        if let Some((host, workspace)) = shown {
+            self.reopening = None;
+            self.select(&host, workspace);
+        }
+    }
+
+    fn remember(&self, last: Option<LastHost>) {
+        use crate::window_state::{record_collapsed_host, record_last_host, save};
+        let machine = last.as_ref().map_or(THIS_COMPUTER, |last| &last.host);
+        let unfolded = record_collapsed_host(machine, false);
+        if record_last_host(last) || unfolded {
+            smol::unblock(save).detach();
+        }
+    }
+
+    pub(crate) fn connect(&mut self, id: &str, wake: AppWake) {
+        crate::window_state::record_disconnected_host(id, false);
+        if self.host(id).is_some_and(|item| !item.is_dialed()) {
+            self.toggle(id, wake);
+        }
+    }
+
+    pub(crate) fn retry(&mut self, id: &str, wake: AppWake) {
+        let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id) else {
+            return;
+        };
+        if !item.is_dialed() {
+            self.toggle(id, wake);
+        } else if item.reconnecting() {
+            item.stop_asking();
+            item.delay = Duration::ZERO;
+            item.start(wake);
+        }
+    }
+
+    pub(crate) fn new_session(&mut self, id: &str) {
+        let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id) else {
+            return;
+        };
+        let name = (1..)
+            .map(|n| format!("Session {n}"))
+            .find(|name| !item.rows().iter().any(|row| row.title == *name))
+            .unwrap_or_default();
+        if !item.is_live() || !item.sync.push(super::Request::NewSession { name }) {
+            let message = format!("{} is not connected.", item.host.label);
+            self.refusals.push(message);
+        }
+    }
+
+    fn show_the_opened_sessions(&mut self) {
+        let opened = self.hosts.iter().find_map(|item| {
+            let workspace = item.opening?;
+            let listed = |row: &WorkspaceRow| row.workspace_id == workspace;
+            (item.is_live() && item.rows().iter().any(listed))
+                .then(|| (item.host.id.clone(), workspace))
+        });
+        if let Some((id, workspace)) = opened {
+            if let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id) {
+                item.opening = None;
+            }
+            self.select(&id, workspace);
         }
     }
 
     pub(crate) fn install_started(&mut self, address: &str) {
         for host in &mut self.hosts {
-            lock(&host.missing_at).take_if(|missing| missing == address);
+            host.installing |= lock(&host.missing_at).as_deref() == Some(address);
         }
     }
 
     pub(crate) fn toggle(&mut self, id: &str, wake: AppWake) {
-        let asker = crate::app::prompts::ssh::InTheWindow::new();
-        self.toggle_asking(id, wake, asker, |host, questions, open| {
+        self.toggle_asking(id, wake, ask_in_the_window, |host, questions, open| {
             let home = paneflow_home::paneflow_home().ok_or("Missing Paneflow home")?;
             paneflow_host::remote::connect(&host, &home, questions, open).map(|(link, _, _)| link)
         });
@@ -424,15 +679,16 @@ impl RemoteHosts {
         + Sync
         + 'static,
     ) {
-        let asker = crate::app::prompts::ssh::InTheWindow::new();
-        self.toggle_asking(id, wake, asker, move |host, _, open| connect(host, open));
+        self.toggle_asking(id, wake, ask_in_the_window, move |host, _, open| {
+            connect(host, open)
+        });
     }
 
-    fn toggle_asking(
+    fn toggle_asking<A: Asker + 'static>(
         &mut self,
         id: &str,
         wake: AppWake,
-        asker: impl Asker + 'static,
+        asker: impl Fn() -> A + Send + Sync + 'static,
         connect: impl Fn(
             Host,
             &Questions,
@@ -445,12 +701,14 @@ impl RemoteHosts {
         let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id) else {
             return;
         };
-        if item.dial.is_some() {
+        let disconnects = item.dial.is_some();
+        crate::window_state::record_disconnected_host(id, disconnects);
+        if disconnects {
             item.reset();
             return;
         }
         item.error = None;
-        item.questions = Some(Questions::to(asker));
+        item.new_questions = Some(Arc::new(move || Questions::to(asker())));
         item.dial = Some(Arc::new(connect));
         item.sync.phase = Phase::Connecting;
         item.start(wake);
@@ -495,6 +753,10 @@ impl RemoteHosts {
                             self.refusals.push(message);
                         }
                     }
+                    Received::NotOpened(message) => {
+                        changed = true;
+                        self.refusals.push(message);
+                    }
                     Received::CloseAsked(workspace) => {
                         changed = true;
                         self.close_asked = Some(RemoteWorkspace {
@@ -522,6 +784,8 @@ impl RemoteHosts {
             item.ask_for_the_programs();
             item.sync.converge();
         }
+        self.show_the_opened_sessions();
+        self.reopen_the_last_host();
         changed
     }
 }
@@ -618,6 +882,16 @@ impl RemoteHosts {
             .map(str::to_owned)
     }
 
+    pub(crate) fn sleep_before_the_next_try(&mut self, id: &str, wake: AppWake) {
+        let item = self
+            .hosts
+            .iter_mut()
+            .find(|item| item.host.id == id)
+            .unwrap();
+        item.delay = Duration::from_secs(3600);
+        item.start(wake);
+    }
+
     pub(crate) fn drop_link_for_test(&self, id: &str) {
         if let Some(link) = self
             .hosts
@@ -656,7 +930,7 @@ mod tests {
                 "remote states: {:?}",
                 hosts
                     .iter()
-                    .map(|item| (item.action(), &item.error, item.rows()))
+                    .map(|item| (item.is_trying(), &item.error, item.rows()))
                     .collect::<Vec<_>>()
             );
             std::thread::sleep(Duration::from_millis(10));
@@ -818,20 +1092,24 @@ mod tests {
         wait_for(&mut hosts, &wake, |items| items[0].reconnecting());
         hosts.toggle("lab", wake.clone());
         assert!(hosts.hosts[0].sync.link.is_none());
-        assert_eq!(hosts.hosts[0].action(), "Connect");
+        assert!(hosts.hosts[0].is_left_disconnected());
         assert!(hosts.hosts[0].rows().is_empty());
     }
 
     #[test]
-    fn a_host_that_needs_an_answer_asks_after_a_click_and_never_on_its_own() {
+    fn a_host_that_needs_an_answer_asks_and_a_refusal_stops_the_dialing() {
         use paneflow_host::ssh::{Answer, Question};
         use std::sync::atomic::AtomicUsize;
 
-        struct Counting(Arc<AtomicUsize>);
-        impl Asker for Counting {
+        #[derive(Clone, Default)]
+        struct Asked {
+            times: Arc<AtomicUsize>,
+            refuse: Arc<AtomicBool>,
+        }
+        impl Asker for Asked {
             fn ask(&self, _: &Question, canceled: &dyn Fn() -> bool) -> Answer {
-                self.0.fetch_add(1, Ordering::AcqRel);
-                while !canceled() {
+                self.times.fetch_add(1, Ordering::AcqRel);
+                while !canceled() && !self.refuse.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Answer::Refused
@@ -854,49 +1132,66 @@ mod tests {
         let (wake, _rx) = AppWake::channel();
         let dials = Arc::new(AtomicUsize::new(0));
         let online = Arc::new(AtomicBool::new(true));
+        let asked = Asked::default();
         let click = |hosts: &mut RemoteHosts| {
             let (dials, online, endpoint) =
                 (dials.clone(), online.clone(), server.endpoint.clone());
-            let asker = Counting(Arc::default());
-            hosts.toggle_asking("lab", wake.clone(), asker, move |_, questions, open| {
-                dials.fetch_add(1, Ordering::AcqRel);
-                if online.load(Ordering::Acquire) {
-                    questions.settle();
-                    return open((&endpoint).into());
-                }
-                let question = Question {
-                    kind: paneflow_host::ssh::QuestionKind::Secret,
-                    destination: "lab".into(),
-                    text: "Password:".into(),
-                    after_a_cut: false,
-                };
-                match questions.put(&question, &|| false) {
-                    Answer::Unavailable(reason) => Err(reason),
-                    _ => Err("refused".into()),
-                }
-            });
+            let asker = asked.clone();
+            hosts.toggle_asking(
+                "lab",
+                wake.clone(),
+                move || asker.clone(),
+                move |_, questions, open| {
+                    dials.fetch_add(1, Ordering::AcqRel);
+                    if online.load(Ordering::Acquire) {
+                        questions.settle();
+                        return open((&endpoint).into());
+                    }
+                    let question = Question {
+                        kind: paneflow_host::ssh::QuestionKind::Secret,
+                        destination: "lab".into(),
+                        text: "Password:".into(),
+                        after_a_cut: false,
+                    };
+                    match questions.put(&question, &|| false) {
+                        Answer::Unavailable(reason) => Err(reason),
+                        _ => Err("refused".into()),
+                    }
+                },
+            );
         };
         click(&mut hosts);
         wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
         online.store(false, Ordering::Release);
         hosts.drop_link_for_test("lab");
-        wait_for(&mut hosts, &wake, |items| {
-            items[0].error.as_deref() == Some(UNATTENDED)
+        wait_for(&mut hosts, &wake, |_| {
+            asked.times.load(Ordering::Acquire) == 1
         });
-        assert_eq!(hosts.hosts[0].action(), "Retry");
-        std::thread::sleep(Duration::from_secs(1));
-        hosts.process(&wake);
-        assert_eq!(dials.load(Ordering::Acquire), 2, "one click, one reconnect");
+        asked.refuse.store(true, Ordering::Release);
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].error.as_deref() == Some(REFUSED)
+        });
+        assert_eq!(
+            hosts.hosts[0].failure(),
+            Some(format!(
+                "Could not connect to Lab (reason: {})",
+                REFUSED.trim_end_matches('.')
+            ))
+        );
+        hosts.connect_the_saved(&wake);
+        assert!(!hosts.hosts[0].is_dialed(), "a refusal waits for a click");
+        assert_eq!(dials.load(Ordering::Acquire), 2);
 
+        asked.refuse.store(false, Ordering::Release);
         click(&mut hosts);
         wait_for(&mut hosts, &wake, |_| dials.load(Ordering::Acquire) == 3);
-        assert_eq!(hosts.hosts[0].action(), "Cancel");
+        assert!(hosts.hosts[0].is_trying());
         click(&mut hosts);
-        assert_eq!(hosts.hosts[0].action(), "Connect");
+        assert!(hosts.hosts[0].is_left_disconnected());
         online.store(true, Ordering::Release);
         click(&mut hosts);
         wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
-        assert_eq!(hosts.hosts[0].action(), "Disconnect");
+        assert!(hosts.hosts[0].is_live() || hosts.hosts[0].reconnecting());
     }
 
     #[test]
@@ -917,29 +1212,33 @@ mod tests {
         let installed = Arc::new(AtomicBool::new(false));
         let click = |hosts: &mut RemoteHosts| {
             let (installed, endpoint) = (installed.clone(), server.endpoint.clone());
-            let asker = crate::app::prompts::ssh::InTheWindow::new();
-            hosts.toggle_asking("lab", wake.clone(), asker, move |host, questions, open| {
-                if installed.load(Ordering::Acquire) {
-                    return open((&endpoint).into());
-                }
-                questions.note_missing(&host.endpoints[0]);
-                Err("missing".into())
-            });
+            hosts.toggle_asking(
+                "lab",
+                wake.clone(),
+                ask_in_the_window,
+                move |host, questions, open| {
+                    if installed.load(Ordering::Acquire) {
+                        return open((&endpoint).into());
+                    }
+                    questions.note_missing(&host.endpoints[0]);
+                    Err("missing".into())
+                },
+            );
         };
         assert_eq!(hosts.hosts[0].install_address(), None);
         click(&mut hosts);
         wait_for(&mut hosts, &wake, |items| items[0].error.is_some());
         let offered = Some("ssh://lab".to_owned());
         assert_eq!(hosts.hosts[0].install_address(), offered);
-        installed.store(true, Ordering::Release);
-        click(&mut hosts);
+        hosts.install_started("ssh://lab");
         assert_eq!(hosts.hosts[0].install_address(), None);
+        installed.store(true, Ordering::Release);
         wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
         installed.store(false, Ordering::Release);
         hosts.drop_link_for_test("lab");
         wait_for(&mut hosts, &wake, |items| items[0].error.is_some());
         assert_eq!(hosts.hosts[0].install_address(), offered);
-        assert_eq!(hosts.hosts[0].action(), "Retry");
+        assert!(hosts.hosts[0].is_dialed());
     }
 
     #[test]
@@ -1022,9 +1321,9 @@ mod tests {
         .unwrap();
         hosts.toggle_with("lab", wake.clone(), move |_, open| open(paused.clone()));
         assert_eq!(seen.recv_timeout(PATIENCE).unwrap(), "reading");
-        assert_eq!(hosts.hosts[0].action(), "Cancel");
+        assert!(hosts.hosts[0].is_trying());
         hosts.toggle("lab", wake.clone());
-        assert_eq!(hosts.hosts[0].action(), "Connect");
+        assert!(hosts.hosts[0].is_left_disconnected());
         let path = server.endpoint.clone();
         hosts.toggle_with("lab", wake.clone(), move |_, open| {
             events.send("reopening").unwrap();
@@ -1036,7 +1335,9 @@ mod tests {
             first, "closed",
             "the cancelled host still owns a control link when Connect dials again"
         );
-        wait_for(&mut hosts, &wake, |items| items[0].action() == "Disconnect");
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].is_live() || items[0].reconnecting()
+        });
         assert_eq!(hosts.hosts[0].rows()[0].title, "Original");
     }
 
@@ -1089,7 +1390,7 @@ mod tests {
         for (index, item) in hosts.iter().take(2).enumerate() {
             assert_eq!(item.rows()[0].workspace_id, id);
             assert_eq!(item.sync.views[&id].title, format!("Project {index}"));
-            assert_eq!(item.action(), "Disconnect");
+            assert!(item.is_live() || item.reconnecting());
         }
         let pane = hosts.hosts[0].sync.views[&id].tabs[0].panes[0].slot_id;
         assert_eq!(
@@ -1151,7 +1452,7 @@ mod tests {
     fn a_server_that_removed_this_device_is_not_dialed_again_until_it_is_paired_and_retried() {
         use crate::test_server::{Network, pair_through, pairing_address};
         use std::sync::atomic::{AtomicBool, Ordering};
-        const REMOVED: &str = "This server removed your access. Pair with it again in Settings > Devices, then select Retry in the sidebar.";
+        const REMOVED: &str = "This server removed your access. Pair with it again in Settings > Devices, then select the warning icon in the sidebar.";
         let (owner, laptop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let address = pairing_address();
         let config = json!({"server":{"pairing":{"listen":[address.to_string()]}}});
@@ -1207,8 +1508,8 @@ mod tests {
         std::thread::sleep(Duration::from_secs(2));
         hosts.process(&wake);
         assert_eq!(network.dials(), dialed, "a removed device stops dialing");
-        assert!(!hosts.hosts[0].reconnecting());
-        assert_eq!(hosts.hosts[0].action(), "Retry");
+        assert!(!hosts.hosts[0].is_trying());
+        assert!(hosts.hosts[0].failure().is_some());
         assert_eq!(
             hosts.title().as_deref(),
             Some("Lab / Original - Paneflow"),

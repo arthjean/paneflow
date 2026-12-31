@@ -28,14 +28,6 @@ pub fn connect_observing<T>(
                 .map_err(|_| format!("{} down: missing pairing credentials", host.label))
         })
         .transpose()?;
-    if let Some(entry) = &entry
-        && entry.addresses() != host.endpoints
-    {
-        return Err(format!(
-            "{} down: pairing addresses have changed",
-            host.label
-        ));
-    }
     let relay = entry.as_ref().and_then(Entry::relay_address);
     let mut addresses = host.endpoints.clone();
     addresses.extend(relay.filter(|relay| !host.endpoints.contains(relay)));

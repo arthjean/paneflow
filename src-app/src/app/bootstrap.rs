@@ -530,6 +530,7 @@ impl PaneFlowApp {
             pane_palette: None,
             surface_catalog: Vec::new(),
             surface_creator: None,
+            host_dialogs: crate::app::remote_hosts::HostDialogs::new(cx.focus_handle()),
             pane_palette_focus: cx.focus_handle(),
             pending_palette_focus: false,
             self_update: crate::SelfUpdateState {
@@ -622,6 +623,7 @@ impl PaneFlowApp {
             app.start_lua_config_stream();
             app.start_prompt_stream();
             app.start_layout_client(true, cx);
+            app.look_for_a_battery(cx);
             app.refresh_usage_inventory(false, cx);
             app.start_usage_auto_refresh(cx);
 

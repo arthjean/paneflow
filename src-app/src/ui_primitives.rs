@@ -906,6 +906,7 @@ pub(crate) fn tooltip_shell() -> Div {
 pub(crate) struct PaneflowTooltip {
     label: SharedString,
     trigger: Bounds<Pixels>,
+    max_width: Pixels,
 }
 
 impl PaneflowTooltip {
@@ -923,6 +924,7 @@ impl PaneflowTooltip {
         Self {
             label: label.into(),
             trigger,
+            max_width: TOOLTIP_MAX_WIDTH,
         }
     }
 }
@@ -936,6 +938,7 @@ impl Render for PaneflowTooltip {
             .snap_to_window_with_margin(TOOLTIP_WINDOW_MARGIN)
             .child(
                 tooltip_shell()
+                    .max_w(self.max_width)
                     .debug_selector(|| "paneflow-tooltip".into())
                     .child(self.label.clone()),
             )
@@ -945,9 +948,17 @@ impl Render for PaneflowTooltip {
 pub(crate) fn text_tooltip(
     label: impl Into<SharedString>,
 ) -> impl Fn(Option<Bounds<Pixels>>, &mut Window, &mut App) -> AnyView + 'static {
+    text_tooltip_within(label, TOOLTIP_MAX_WIDTH)
+}
+
+pub(crate) fn text_tooltip_within(
+    label: impl Into<SharedString>,
+    max_width: Pixels,
+) -> impl Fn(Option<Bounds<Pixels>>, &mut Window, &mut App) -> AnyView + 'static {
     let label: SharedString = label.into();
     move |trigger, window, cx| {
-        let tooltip = PaneflowTooltip::new(label.clone(), trigger, window);
+        let mut tooltip = PaneflowTooltip::new(label.clone(), trigger, window);
+        tooltip.max_width = max_width;
         cx.new(|_| tooltip).into()
     }
 }

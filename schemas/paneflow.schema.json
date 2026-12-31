@@ -340,6 +340,24 @@
       "additionalProperties": { "$ref": "#/definitions/languageServer" },
       "default": {}
     },
+    "ssh": {
+      "type": ["object", "null"],
+      "description": "How ssh finds its keys when Paneflow reaches ssh:// hosts. A change applies to the next connection.",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": ["string", "null"],
+          "enum": ["system", "custom", null],
+          "description": "system leaves the choice to ssh, including IdentityAgent in ~/.ssh/config. custom passes agent_socket to ssh as SSH_AUTH_SOCK. Default system.",
+          "default": "system"
+        },
+        "agent_socket": {
+          "type": ["string", "null"],
+          "description": "Path of a custom agent's socket or named pipe, such as \\\\.\\pipe\\openssh-ssh-agent. Used when agent is custom. '~' expands to the home directory.",
+          "default": null
+        }
+      }
+    },
     "worktrees": {
       "type": ["object", "null"],
       "description": "Where Paneflow keeps the git worktrees it creates for branches, and how it cleans them up.",

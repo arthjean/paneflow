@@ -93,6 +93,7 @@ pub(crate) enum TerminalDropdown {
 pub(crate) enum GeneralDropdown {
     Editor,
     Shell,
+    SshAgent,
     TaskbarCorner,
     InterfaceStyle,
     SidebarTabStyle,

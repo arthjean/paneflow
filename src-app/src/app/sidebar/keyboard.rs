@@ -220,7 +220,8 @@ impl PaneFlowApp {
         match rows.get(index) {
             Some(SidebarNavRow::Agent(surface_id)) => self.scroll_agents_to(*surface_id, cx),
             Some(SidebarNavRow::Tree(_)) => {
-                self.sidebar_scroll.scroll_to_item(index * 2 + 1);
+                self.sidebar_scroll
+                    .scroll_to_item(self.sidebar_child_of_row(index));
             }
             None => {}
         }

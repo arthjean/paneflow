@@ -372,6 +372,10 @@ impl Network {
         network
     }
 
+    pub(crate) fn another_way(&self) -> Self {
+        Self::to(self.server)
+    }
+
     pub(crate) fn cut(&self) {
         self.up.store(false, Ordering::Release);
         for stream in self.open.lock().unwrap().drain(..) {

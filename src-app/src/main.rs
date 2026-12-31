@@ -22,6 +22,7 @@ mod allocation_probe;
 mod app;
 mod app_icon;
 mod assets;
+mod battery;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod color_emoji_raster;
@@ -421,6 +422,7 @@ struct PaneFlowApp {
     pane_palette: Option<app::pane_palette::PanePaletteState>,
     surface_catalog: Vec<paneflow_api::methods::surface_type::SurfaceType>,
     surface_creator: Option<app::surface_creator::SurfaceCreator>,
+    host_dialogs: app::remote_hosts::HostDialogs,
     pane_palette_focus: FocusHandle,
     pending_palette_focus: bool,
     self_update: SelfUpdateState,

@@ -3065,6 +3065,27 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
 }
 
 #[test]
+fn ssh_asks_the_agent_the_settings_name() {
+    for (ssh, agent) in [
+        (json!({"agent_socket": "chosen"}), "inherited"),
+        (
+            json!({"agent": "custom", "agent_socket": "chosen"}),
+            "chosen",
+        ),
+    ] {
+        let home = configured_home(json!({"ssh": ssh}));
+        let output = command(home.path(), &["-S", "ssh://missing", "ls"])
+            .env("PATH", ssh_fixture(home.path()))
+            .env("SSH_AUTH_SOCK", "inherited")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let asked = std::fs::read_to_string(home.path().join("agent")).unwrap();
+        assert_eq!(asked, agent, "{ssh}");
+    }
+}
+
+#[test]
 fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
     let local = configured_home(json!({}));
     let other = configured_home(json!({}));

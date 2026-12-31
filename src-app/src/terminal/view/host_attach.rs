@@ -2585,7 +2585,7 @@ mod tests {
         shows(
             cx,
             Some(
-                "This server removed your access. Pair with it again in Settings > Devices, then select Retry in the sidebar.",
+                "This server removed your access. Pair with it again in Settings > Devices, then select the warning icon in the sidebar.",
             ),
         );
         std::thread::sleep(Duration::from_secs(2));

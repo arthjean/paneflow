@@ -23,6 +23,7 @@ pub(crate) enum Needs {
     Spaces,
     ManyTabs,
     TerminalHosts,
+    RemoteHosts,
     SurfaceCatalog,
 }
 
@@ -53,6 +54,8 @@ pub(crate) enum Scope {
     DefaultEditor,
     Activity,
     TerminalHost,
+    AddRemoteHost,
+    RemoveRemoteHost,
     SurfaceType,
 }
 
@@ -160,6 +163,8 @@ pub(crate) enum Apply {
     Shell(paneflow_config::schema::Shell),
     Surface(u64),
     TerminalOn(String),
+    AddRemoteHost(String),
+    RemoveRemoteHost(String),
     CreateSurface(Box<crate::app::surface_creator::SurfaceChoice>),
 }
 
@@ -180,6 +185,8 @@ impl Apply {
             | Apply::Shell(_)
             | Apply::Surface(_)
             | Apply::TerminalOn(_)
+            | Apply::AddRemoteHost(_)
+            | Apply::RemoveRemoteHost(_)
             | Apply::CreateSurface(_) => false,
         }
     }
@@ -218,11 +225,16 @@ impl Scope {
             Scope::DefaultEditor => "Editor",
             Scope::Activity => "Activity",
             Scope::TerminalHost => "Machine",
+            Scope::AddRemoteHost => "Remote host",
+            Scope::RemoveRemoteHost => "Remote host to remove",
             Scope::SurfaceType => "Pane type",
         }
     }
 
     pub(crate) fn placeholder(self) -> String {
+        if self == Scope::AddRemoteHost {
+            return "Host name or URL".into();
+        }
         format!("Select {}…", self.title().to_lowercase())
     }
 
@@ -250,6 +262,24 @@ impl Scope {
                     label: host.host.label.clone(),
                     current: false,
                     apply: Apply::TerminalOn(host.host.id.clone()),
+                })
+                .collect(),
+            Scope::AddRemoteHost => Some(app.palette_query(cx).trim().to_owned())
+                .filter(|typed| !typed.is_empty())
+                .map(|typed| ScopeValue {
+                    label: typed.clone(),
+                    current: false,
+                    apply: Apply::AddRemoteHost(typed),
+                })
+                .into_iter()
+                .collect(),
+            Scope::RemoveRemoteHost => app
+                .remote_hosts
+                .iter()
+                .map(|item| ScopeValue {
+                    label: item.host.label.clone(),
+                    current: false,
+                    apply: Apply::RemoveRemoteHost(item.host.id.clone()),
                 })
                 .collect(),
             Scope::LightTheme => theme_values(app, PaletteAppearance::Light),
@@ -790,6 +820,22 @@ pub(crate) const COMMANDS: &[Command] = &[
         needs: Needs::TerminalHosts,
         section: Section::Panes,
         kind: Kind::Scope(Scope::TerminalHost),
+    },
+    Command {
+        label: "Add remote host…",
+        icon: Some("icons/menu/server.svg"),
+        keywords: "machine server ssh connect device",
+        needs: Needs::Always,
+        section: Section::Workspaces,
+        kind: Kind::Scope(Scope::AddRemoteHost),
+    },
+    Command {
+        label: "Remove remote host…",
+        icon: Some("icons/menu/server.svg"),
+        keywords: "machine server ssh forget delete device",
+        needs: Needs::RemoteHosts,
+        section: Section::Workspaces,
+        kind: Kind::Scope(Scope::RemoveRemoteHost),
     },
     Command {
         label: "Split vertical",

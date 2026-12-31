@@ -63,6 +63,44 @@ struct PersistedWindowState {
         deserialize_with = "lenient_entries"
     )]
     docks: Vec<PersistedDock>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_entries"
+    )]
+    host_order: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_entries"
+    )]
+    disconnected_hosts: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_entries"
+    )]
+    collapsed_hosts: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_last_host"
+    )]
+    last_host: Option<LastHost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LastHost {
+    pub(crate) host: String,
+    pub(crate) workspace: u64,
+}
+
+fn lenient_last_host<'de, D>(deserializer: D) -> Result<Option<LastHost>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 fn lenient_entries<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
@@ -114,6 +152,10 @@ impl PersistedWindowState {
             sidebar_collapsed: None,
             files_tree_width: None,
             docks: Vec::new(),
+            host_order: Vec::new(),
+            disconnected_hosts: Vec::new(),
+            collapsed_hosts: Vec::new(),
+            last_host: None,
         }
     }
 
@@ -130,6 +172,26 @@ impl PersistedWindowState {
     fn with_files_tree_width(mut self, width: Option<f32>) -> Self {
         self.files_tree_width =
             width.filter(|width| crate::app::files_sidebar::valid_files_tree_width(*width));
+        self
+    }
+
+    fn with_host_order(mut self, order: Vec<String>) -> Self {
+        self.host_order = order;
+        self
+    }
+
+    fn with_disconnected_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.disconnected_hosts = hosts;
+        self
+    }
+
+    fn with_collapsed_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.collapsed_hosts = hosts;
+        self
+    }
+
+    fn with_last_host(mut self, last: Option<LastHost>) -> Self {
+        self.last_host = last;
         self
     }
 
@@ -161,6 +223,11 @@ static AGENTS_SECTION: Mutex<AgentsSectionState> = Mutex::new(AgentsSectionState
 static SIDEBAR_WIDTH: Mutex<Option<f32>> = Mutex::new(None);
 static SIDEBAR_COLLAPSED: Mutex<bool> = Mutex::new(false);
 static FILES_TREE_WIDTH: Mutex<Option<f32>> = Mutex::new(None);
+static HOST_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static DISCONNECTED_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static COLLAPSED_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LAST_HOST: Mutex<Option<LastHost>> = Mutex::new(None);
+static HOST_TO_REOPEN: Mutex<Option<LastHost>> = Mutex::new(None);
 static LAYOUT_STATE: Mutex<Option<WindowLayoutState>> = Mutex::new(None);
 static LOADED_LAYOUT: Mutex<Option<WindowLayoutState>> = Mutex::new(None);
 
@@ -185,6 +252,19 @@ pub(crate) fn initial_bounds(cx: &App) -> Bounds<Pixels> {
         .as_ref()
         .is_some_and(|state| state.sidebar_collapsed == Some(true));
     *files_tree_width_guard() = loaded.as_ref().and_then(|state| state.files_tree_width());
+    *host_order_guard() = loaded
+        .as_ref()
+        .map(|state| state.host_order.clone())
+        .unwrap_or_default();
+    *disconnected_hosts_guard() = loaded
+        .as_ref()
+        .map(|state| state.disconnected_hosts.clone())
+        .unwrap_or_default();
+    *collapsed_hosts_guard() = loaded
+        .as_ref()
+        .map(|state| state.collapsed_hosts.clone())
+        .unwrap_or_default();
+    *host_to_reopen_guard() = loaded.as_ref().and_then(|state| state.last_host.clone());
     *loaded_layout_guard() = loaded.as_ref().map(|state| WindowLayoutState {
         docks: state.docks.clone(),
     });
@@ -281,6 +361,63 @@ pub(crate) fn record_files_tree_width(width: Option<f32>) {
     *files_tree_width_guard() = width;
 }
 
+pub(crate) fn host_order() -> Vec<String> {
+    host_order_guard().clone()
+}
+
+pub(crate) fn record_host_order(order: Vec<String>) {
+    *host_order_guard() = order;
+}
+
+pub(crate) fn disconnected_hosts() -> Vec<String> {
+    disconnected_hosts_guard().clone()
+}
+
+pub(crate) fn record_disconnected_host(id: &str, disconnected: bool) {
+    mark(&mut disconnected_hosts_guard(), id, disconnected);
+}
+
+pub(crate) fn host_is_collapsed(id: &str) -> bool {
+    collapsed_hosts_guard().iter().any(|kept| kept == id)
+}
+
+pub(crate) fn record_collapsed_host(id: &str, collapsed: bool) -> bool {
+    mark(&mut collapsed_hosts_guard(), id, collapsed)
+}
+
+fn mark(hosts: &mut Vec<String>, id: &str, marked: bool) -> bool {
+    if hosts.iter().any(|kept| kept == id) == marked {
+        return false;
+    }
+    if marked {
+        hosts.push(id.to_owned());
+    } else {
+        hosts.retain(|kept| kept != id);
+    }
+    true
+}
+
+pub(crate) fn record_last_host(last: Option<LastHost>) -> bool {
+    let mut held = last_host_guard();
+    let changed = *held != last;
+    *held = last;
+    changed
+}
+
+pub(crate) fn take_the_host_to_reopen() -> Option<LastHost> {
+    host_to_reopen_guard().take()
+}
+
+#[cfg(test)]
+pub(crate) fn last_host() -> Option<LastHost> {
+    last_host_guard().clone()
+}
+
+#[cfg(test)]
+pub(crate) fn start_again_from_what_was_kept() {
+    *host_to_reopen_guard() = last_host_guard().take();
+}
+
 pub(crate) fn loaded_dock(tab: u64) -> Option<paneflow_config::schema::DockSession> {
     loaded_layout_guard()
         .as_ref()?
@@ -329,6 +466,10 @@ fn save_to(path: &std::path::Path) {
     let state = PersistedWindowState::new(size, *agents_section_guard(), *sidebar_width_guard())
         .with_sidebar_collapsed(*sidebar_collapsed_guard())
         .with_files_tree_width(*files_tree_width_guard())
+        .with_host_order(host_order())
+        .with_disconnected_hosts(disconnected_hosts())
+        .with_collapsed_hosts(collapsed_hosts_guard().clone())
+        .with_last_host(last_host_to_save())
         .with_layout(layout_to_save(
             layout_state_guard().clone(),
             loaded_layout_guard().clone(),
@@ -336,6 +477,11 @@ fn save_to(path: &std::path::Path) {
     if let Err(error) = write_state(path, &state) {
         log::warn!("window state: failed to persist: {error}");
     }
+}
+
+fn last_host_to_save() -> Option<LastHost> {
+    let shown = last_host_guard().clone();
+    shown.or_else(|| host_to_reopen_guard().clone())
 }
 
 fn write_state(path: &std::path::Path, state: &PersistedWindowState) -> std::io::Result<()> {
@@ -416,6 +562,32 @@ fn layout_state_guard() -> MutexGuard<'static, Option<WindowLayoutState>> {
 
 fn loaded_layout_guard() -> MutexGuard<'static, Option<WindowLayoutState>> {
     LOADED_LAYOUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn host_order_guard() -> MutexGuard<'static, Vec<String>> {
+    HOST_ORDER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn disconnected_hosts_guard() -> MutexGuard<'static, Vec<String>> {
+    DISCONNECTED_HOSTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn collapsed_hosts_guard() -> MutexGuard<'static, Vec<String>> {
+    COLLAPSED_HOSTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn last_host_guard() -> MutexGuard<'static, Option<LastHost>> {
+    LAST_HOST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn host_to_reopen_guard() -> MutexGuard<'static, Option<LastHost>> {
+    HOST_TO_REOPEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 fn files_tree_width_guard() -> MutexGuard<'static, Option<f32>> {
@@ -687,6 +859,40 @@ mod tests {
             assert_eq!(loaded.sidebar_width(), Some(300.), "{raw}");
             assert_eq!((loaded.size.width, loaded.size.height), (1400., 950.));
         }
+    }
+
+    #[test]
+    fn what_the_window_knows_of_the_hosts_round_trips_and_a_bad_entry_keeps_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("window-state.json");
+        let order = vec!["host:studio".to_owned(), "host:lab".to_owned()];
+        let last = LastHost {
+            host: "host:lab".to_owned(),
+            workspace: 4,
+        };
+        write_state(
+            &path,
+            &PersistedWindowState::new(size(), AgentsSectionState::default(), None)
+                .with_host_order(order.clone())
+                .with_disconnected_hosts(order[1..].to_vec())
+                .with_collapsed_hosts(order[..1].to_vec())
+                .with_last_host(Some(last.clone())),
+        )
+        .expect("write");
+        let loaded = load_from(&path).expect("loaded");
+        assert_eq!(loaded.host_order, order);
+        assert_eq!(loaded.disconnected_hosts, order[1..]);
+        assert_eq!(loaded.collapsed_hosts, order[..1]);
+        assert_eq!(loaded.last_host, Some(last));
+
+        std::fs::write(
+            &path,
+            r#"{"width": 1400.0, "height": 950.0, "last_host": 7, "host_order": ["host:studio", 7, "host:lab"]}"#,
+        )
+        .expect("seed");
+        let loaded = load_from(&path).expect("loaded");
+        assert_eq!(loaded.host_order, order);
+        assert_eq!(loaded.last_host, None);
     }
 
     #[test]

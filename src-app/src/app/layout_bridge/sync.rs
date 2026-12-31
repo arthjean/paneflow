@@ -1,7 +1,7 @@
 mod remote;
 #[cfg(test)]
 pub(crate) use remote::DialedHost;
-pub(crate) use remote::{RemoteHost, RemoteHosts, RemoteWorkspace};
+pub(crate) use remote::{RemoteHost, RemoteHosts, RemoteWorkspace, THIS_COMPUTER};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -919,6 +919,8 @@ impl PaneFlowApp {
             Incoming::RemoteAction { .. }
             | Incoming::RemoteError(_)
             | Incoming::AccessRemoved
+            | Incoming::SessionOpened(_)
+            | Incoming::SessionNotOpened(_)
             | Incoming::Programs(_)
             | Incoming::Keymap { .. } => {
                 unreachable!()
@@ -936,6 +938,7 @@ impl PaneFlowApp {
             Incoming::TerminalNotOpened(message) => self.show_toast(message, cx),
             Incoming::Hosts(list) => {
                 self.remote_hosts.replace(list);
+                self.remote_hosts.connect_the_saved(&self.app_wake);
                 self.project_host_labels(cx);
                 cx.notify();
             }

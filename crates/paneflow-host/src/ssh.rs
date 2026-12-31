@@ -267,6 +267,12 @@ impl Login {
         if cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
             command.env("DISPLAY", "paneflow");
         }
+        if let Some(socket) = paneflow_config::loader::load_config()
+            .ssh
+            .custom_agent_socket()
+        {
+            command.env("SSH_AUTH_SOCK", socket);
+        }
         Ok(command)
     }
 

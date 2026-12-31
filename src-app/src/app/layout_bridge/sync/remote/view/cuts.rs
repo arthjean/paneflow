@@ -867,9 +867,7 @@ fn a_refused_layout_action_leaves_every_workspace_of_the_server_open(cx: &mut Te
             split(SlotId(first), Direction::Vertical),
         );
     });
-    lab.pump("the refusal", |app, _| {
-        app.remote_hosts.hosts[0].error.is_some()
-    });
+    lab.pump("the refusal", |app, _| app.toast.is_some());
     lab.app.update(lab.cx, |app, _| {
         app.remote_hosts.local();
         app.remote_hosts.select(LAB, workspace);

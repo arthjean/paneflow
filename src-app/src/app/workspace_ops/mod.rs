@@ -104,6 +104,7 @@ impl PaneFlowApp {
         self.tab_menu_open = None;
         self.sidebar_selection.close_menu();
         self.detached_menu = None;
+        self.host_dialogs.close_menu();
         self.pane_menu_open = None;
         self.pane_buttons_menu_open = None;
         self.files_menu_open = None;

@@ -48,7 +48,7 @@ use tab_drag::RowRect;
 pub(crate) use tab_drag::SidebarTabDrag;
 use tab_row::{checkout_diffstat_visible, tab_has_own_checkout, workspace_checkout};
 
-use crate::ui_primitives::AccessibleControlExt as _;
+use crate::ui_primitives::{AccessibleControlExt as _, AnimatedHoverExt as _};
 use crate::{
     PaneFlowApp, SIDEBAR_WIDTH, TabDrag, TabKey, WorkspaceDrag, ai_types,
     app::pull_request::PullRequest,
@@ -63,6 +63,302 @@ fn remote_inset(row: gpui::Div) -> gpui::Div {
         .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
 }
 
+struct Machine {
+    name: SharedString,
+    id: String,
+    glyph: &'static str,
+    label: SharedString,
+    first: bool,
+    state: MachineState,
+    notes: Vec<AnyElement>,
+    opens: Option<(SharedString, SharedString)>,
+}
+
+#[derive(Default)]
+struct MachineState {
+    is_trying: bool,
+    is_left_disconnected: bool,
+    failure: Option<SharedString>,
+}
+
+impl MachineState {
+    fn of(item: &crate::app::layout_bridge::sync::RemoteHost) -> Self {
+        Self {
+            is_trying: item.is_trying(),
+            is_left_disconnected: item.is_left_disconnected(),
+            failure: item.failure().map(SharedString::from),
+        }
+    }
+
+    fn spoken(&self, label: &SharedString) -> SharedString {
+        match self {
+            Self {
+                failure: Some(_), ..
+            } => format!("{label}, not connected").into(),
+            Self {
+                is_trying: true, ..
+            } => format!("{label}, connecting").into(),
+            Self {
+                is_left_disconnected: true,
+                ..
+            } => format!("{label}, disconnected").into(),
+            _ => label.clone(),
+        }
+    }
+}
+
+fn machine_mark(
+    id: &str,
+    glyph: &'static str,
+    state: MachineState,
+    ink: gpui::Hsla,
+    cx: &Context<PaneFlowApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let (glyph, size, color) = match state.failure {
+        Some(_) => (
+            "icons/triangle-alert.svg",
+            MACHINE_WARNING_SIZE,
+            crate::app::constants::host_warning_color(),
+        ),
+        None => (glyph, SIDEBAR_TAB_TEXT_SIZE, ink),
+    };
+    let pulse = if state.is_trying {
+        lane::working_pulse()
+    } else {
+        1.
+    };
+    let name = SharedString::from(format!("machine-mark-{id}"));
+    let selector = name.to_string();
+    div()
+        .id(name)
+        .debug_selector(|| selector)
+        .flex_none()
+        .w(px(MACHINE_MARK_WIDTH))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(pulse)
+        .child(
+            svg()
+                .flex_none()
+                .size(px(size))
+                .path(glyph)
+                .text_color(color),
+        )
+        .when_some(state.failure, |mark, failure| {
+            let id = id.to_owned();
+            mark.role(Role::Button)
+                .aria_label(format!("{failure}. Retry"))
+                .delayed_tooltip(crate::ui_primitives::text_tooltip_within(
+                    failure,
+                    px(MACHINE_FAILURE_WIDTH),
+                ))
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.retry_host(&id, cx);
+                }))
+        })
+}
+
+fn machine_header(
+    machine: Machine,
+    ui: crate::theme::ColorPalette,
+    cx: &Context<PaneFlowApp>,
+) -> AnyElement {
+    let Machine {
+        name,
+        id,
+        glyph,
+        label,
+        first,
+        state,
+        notes,
+        opens,
+    } = machine;
+    let ink = ui.text_color.opacity(if state.is_left_disconnected {
+        MACHINE_DISCONNECTED_OPACITY
+    } else {
+        MACHINE_OPACITY
+    });
+    let spoken = state.spoken(&label);
+    let mark = machine_mark(&id, glyph, state, ink, cx);
+    let folded = crate::window_state::host_is_collapsed(&id);
+    let (arrow, arrow_label) = if folded {
+        ("icons/chevron-right.svg", "Expand Host")
+    } else {
+        ("icons/chevron-down.svg", "Collapse Host")
+    };
+    let arrow_name = SharedString::from(format!("{name}-arrow"));
+    let selector = name.to_string();
+    let fold = |id: &str| {
+        let id = id.to_owned();
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.toggle_the_fold_of(&id, cx);
+        })
+    };
+    let (fold_from_the_header, fold_from_the_arrow) = (fold(&id), fold(&id));
+    let opens_on = id.clone();
+    let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        this.new_session_on(&opens_on, window, cx);
+    });
+    let header = div()
+        .mx(px(SIDEBAR_ROW_MARGIN_X))
+        .mt(px(if first {
+            MACHINE_FIRST_MARGIN
+        } else {
+            MACHINE_MARGIN
+        }))
+        .px(px(MACHINE_PADDING_X))
+        .id(name)
+        .debug_selector(|| selector)
+        .role(Role::TreeItem)
+        .aria_label(spoken)
+        .aria_expanded(!folded)
+        .cursor_default()
+        .h(px(MACHINE_HEADER_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(MACHINE_GAP))
+        .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
+        .text_color(ink)
+        .on_activate(fold_from_the_header);
+    let dragging = cx.has_active_drag();
+    machine_menu(header, &id, cx)
+        .animated_hover_element(move |row, reveal| {
+            let hover = if dragging { 0. } else { reveal };
+            let title = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(label);
+            let actions = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(MACHINE_GAP))
+                .children(notes)
+                .children(opens.map(|(name, label)| {
+                    sidebar_heading_button(
+                        name,
+                        "icons/plus.svg",
+                        label,
+                        MACHINE_NEW_SESSION_OPACITY * hover,
+                        ui,
+                        open,
+                    )
+                }))
+                .child(sidebar_heading_button(
+                    arrow_name,
+                    arrow,
+                    arrow_label.into(),
+                    SIDEBAR_HEADING_BUTTON_OPACITY * hover,
+                    ui,
+                    fold_from_the_arrow,
+                ));
+            row.extend([
+                mark.into_any_element(),
+                title.into_any_element(),
+                actions.into_any_element(),
+            ]);
+        })
+        .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
+        .into_any_element()
+}
+
+fn foldable_machine_body(
+    item: &crate::app::layout_bridge::sync::RemoteHost,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
+    let folded = crate::window_state::host_is_collapsed(&item.host.id);
+    let height = item.body_height().clone();
+    div()
+        .id(SharedString::from(format!("remote-body-{}", item.host.id)))
+        .flex_none()
+        .animated_toggle(!folded, move |body, shown| {
+            if shown <= 0. {
+                return;
+            }
+            let natural = height.get();
+            let measured = gpui::canvas(
+                move |painted, _, _| height.set(f32::from(painted.size.height)),
+                |_, _, _, _| {},
+            );
+            let content = div()
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(measured.absolute().inset_0())
+                .children(rows);
+            let clip = div().flex().flex_col().when(shown < 1., |clip| {
+                clip.overflow_hidden().h(px((natural * shown).round()))
+            });
+            body.extend([clip.child(content).into_any_element()]);
+        })
+        .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
+        .into_any_element()
+}
+
+fn machine_menu(
+    machine: gpui::Stateful<gpui::Div>,
+    id: &str,
+    cx: &Context<PaneFlowApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.to_owned();
+    machine.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        if event.is_right_click()
+            && let Some(position) = event.mouse_position()
+        {
+            this.open_host_menu(&id, position, cx);
+            cx.stop_propagation();
+        }
+    }))
+}
+
+fn compact_machine_mark(
+    id: SharedString,
+    glyph: &'static str,
+    name: SharedString,
+    ui: crate::theme::ColorPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(|| selector)
+        .w_full()
+        .h(px(MACHINE_COMPACT_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .flex_none()
+                .size(px(SIDEBAR_TAB_TEXT_SIZE))
+                .path(glyph)
+                .text_color(ui.text_muted_color),
+        )
+        .aria_label(name.clone())
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(name))
+}
+
+const MACHINE_HEADER_HEIGHT: f32 = 32.0;
+const MACHINE_COMPACT_HEIGHT: f32 = 28.0;
+const MACHINE_MARK_WIDTH: f32 = 20.0;
+const MACHINE_WARNING_SIZE: f32 = 44. / 3.;
+const MACHINE_FAILURE_WIDTH: f32 = 280.0;
+const MACHINE_PADDING_X: f32 = 4.0;
+const MACHINE_GAP: f32 = 6.0;
+const MACHINE_FIRST_MARGIN: f32 = 4.0;
+const MACHINE_MARGIN: f32 = 12.0;
+const MACHINE_OPACITY: f32 = 0.7;
+const MACHINE_DISCONNECTED_OPACITY: f32 = 0.35;
+const MACHINE_NEW_SESSION_OPACITY: f32 = 0.5;
 const SIDEBAR_EMPTY_STATE_WIDTH: f32 = 192.0;
 pub(super) const SIDEBAR_NEW_SESSION: &str = "New session";
 pub(super) const NEW_SESSION_ICON: &str = "icons/new-session.svg";
@@ -681,7 +977,13 @@ impl PaneFlowApp {
             .pb(px(4.))
             .child(pane_fan::fan_stage());
 
+        let (before, after) = self.remote_hosts.around_this_computer();
+        let grouped = self.machines_have_headers();
+        if grouped {
+            list = list.children(self.render_remote_hosts(before, compact, ui, cx));
+        }
         if !self.activity_rows_shown()
+            && !self.local_rows_are_folded("")
             && !self
                 .workspaces
                 .iter()
@@ -695,146 +997,13 @@ impl PaneFlowApp {
         }
 
         let edge_fade = EdgeFadeLine::default();
+        if grouped {
+            list = list.child(self.render_this_computer(compact, ui, cx));
+        }
         list = self.render_workspace_rows(list, &edge_fade, ui, window, cx);
-        let remote_hosts = self
-            .remote_hosts
-            .iter()
-            .filter(|_| !self.activity_rows_shown());
-        list = list.children(remote_hosts.map(|item| {
-            if compact {
-                return self.render_compact_remote_host(item, ui, cx);
-            }
-            let id = item.host.id.clone();
-            let action = item.action();
-            let label = &item.host.label;
-            let button = |name: String, spoken: String| {
-                div()
-                    .id(SharedString::from(name))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(spoken))
-                    .flex_none()
-                    .rounded(rail_row_radius())
-                    .px(px(6.))
-                    .py(px(3.))
-                    .text_color(ui.text_muted_color)
-                    .child(crate::ui_primitives::button_hover())
-                    .hover(|style| style.text_color(ui.text_color))
-                    .cursor_default()
-            };
-            let host = id.clone();
-            let open = match item.install_address() {
-                Some(address) => button(
-                    format!("remote-install-{id}"),
-                    format!("Install Paneflow on {label}"),
-                )
-                .debug_selector(|| "remote-install".into())
-                .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.install_on_a_remote_host(&address, window, cx);
-                }))
-                .child("Install"),
-                None => button(
-                    format!("remote-terminal-{id}"),
-                    format!("New Terminal on {label}"),
-                )
-                .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_terminal_on(&host, cx);
-                }))
-                .child("New Terminal"),
-            };
-            let toggle = button(format!("remote-{id}"), format!("{action} {label}"))
-                .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.remote_hosts.toggle(&id, this.app_wake.clone());
-                    cx.notify();
-                }))
-                .child(action);
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .mt(px(8.))
-                .child(
-                    remote_inset(div())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(12.))
-                        .text_color(ui.text_muted_color)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(label.clone()),
-                        )
-                        .child(div().flex().flex_none().child(open).child(toggle)),
-                )
-                .when(item.reconnecting(), |list| {
-                    list.child(
-                        remote_inset(div())
-                            .id(SharedString::from(format!("reconnecting-{}", item.host.id)))
-                            .role(Role::Status)
-                            .aria_label("Reconnecting")
-                            .text_size(px(11.))
-                            .text_color(ui.text_muted_color)
-                            .child("Reconnecting"),
-                    )
-                })
-                .children(item.error.iter().map(|message| {
-                    remote_inset(div())
-                        .id(SharedString::from(format!("remote-error-{}", item.host.id)))
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(format!("{label}: {message}")))
-                        .text_size(px(11.))
-                        .text_color(ui.danger_color)
-                        .child(message.clone())
-                }))
-                .children(item.rows().iter().flat_map(|row| {
-                    let server = item.host.id.clone();
-                    let workspace = row.workspace_id;
-                    let detached = self.render_remote_detached(&server, workspace, ui, cx);
-                    let selected = self.remote_hosts.selected(&server, workspace);
-                    let ports = item.ports_line(workspace);
-                    let named = match &ports {
-                        Some(ports) => {
-                            format!("{label}: {}, listening: {ports}", row.title)
-                        }
-                        None => format!("{label}: {}", row.title),
-                    };
-                    let title = div()
-                        .id(SharedString::from(format!(
-                            "remote-{}-{}",
-                            item.host.id, row.workspace_id
-                        )))
-                        .role(Role::TreeItem)
-                        .aria_level(1)
-                        .aria_selected(selected)
-                        .cursor_default()
-                        .rounded(SIDEBAR_TAB_CORNER_RADIUS)
-                        .when(selected, |row| {
-                            row.bg(crate::app::constants::sidebar_tab_hover_background())
-                        })
-                        .hover(|style| {
-                            style.bg(crate::app::constants::sidebar_tab_hover_background())
-                        })
-                        .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.remote_hosts.select(&server, workspace);
-                            cx.notify();
-                        }))
-                        .aria_label(SharedString::from(named))
-                        .py(px(SIDEBAR_ROW_PADDING_Y))
-                        .truncate()
-                        .text_color(ui.text_color)
-                        .child(row.title.clone())
-                        .children(ports.map(|ports| {
-                            div()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(ui.text_muted_color)
-                                .child(ports)
-                        }));
-                    std::iter::once(remote_inset(div()).child(title)).chain(detached)
-                }))
-        }));
+        if grouped {
+            list = list.children(self.render_remote_hosts(after, compact, ui, cx));
+        }
         let fade = scroll_edge_fades(
             self.sidebar_scroll.clone(),
             self.sidebar_edge_fade_surface(window),
@@ -1025,32 +1194,204 @@ impl PaneFlowApp {
             .into_any_element()
     }
 
+    fn render_remote_hosts(
+        &self,
+        hosts: &[crate::app::layout_bridge::sync::RemoteHost],
+        compact: bool,
+        ui: crate::theme::ColorPalette,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        hosts
+            .iter()
+            .map(|item| {
+                if compact {
+                    self.render_compact_remote_host(item, ui, cx)
+                } else {
+                    self.render_remote_host(item, ui, cx)
+                }
+            })
+            .collect()
+    }
+
+    fn render_this_computer(
+        &self,
+        compact: bool,
+        ui: crate::theme::ColorPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use crate::app::layout_bridge::sync::THIS_COMPUTER;
+        use crate::app::remote_hosts::{THIS_COMPUTER_LABEL, this_computer_glyph};
+        if compact {
+            return machine_menu(
+                div()
+                    .id("this-computer")
+                    .flex_none()
+                    .child(compact_machine_mark(
+                        "this-computer-mark".into(),
+                        this_computer_glyph(),
+                        THIS_COMPUTER_LABEL.into(),
+                        ui,
+                    )),
+                THIS_COMPUTER,
+                cx,
+            )
+            .into_any_element();
+        }
+        let machine = Machine {
+            name: "this-computer".into(),
+            id: THIS_COMPUTER.to_owned(),
+            glyph: this_computer_glyph(),
+            label: THIS_COMPUTER_LABEL.into(),
+            first: self.remote_hosts.around_this_computer().0.is_empty(),
+            state: MachineState::default(),
+            notes: Vec::new(),
+            opens: Some((
+                "this-computer-new-session".into(),
+                "New Local Session".into(),
+            )),
+        };
+        machine_header(machine, ui, cx)
+    }
+
+    fn render_remote_host(
+        &self,
+        item: &crate::app::layout_bridge::sync::RemoteHost,
+        ui: crate::theme::ColorPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = item.host.id.clone();
+        let label = &item.host.label;
+        let button = |name: String, spoken: String| {
+            div()
+                .id(SharedString::from(name))
+                .role(Role::Button)
+                .aria_label(SharedString::from(spoken))
+                .flex_none()
+                .rounded(rail_row_radius())
+                .px(px(6.))
+                .py(px(3.))
+                .text_color(ui.text_muted_color)
+                .child(crate::ui_primitives::button_hover())
+                .hover(|style| style.text_color(ui.text_color))
+                .cursor_default()
+        };
+        let install = item.install_address().map(|address| {
+            button(
+                format!("remote-install-{id}"),
+                format!("Install Paneflow on {label}"),
+            )
+            .debug_selector(|| "remote-install".into())
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.install_on_a_remote_host(&address, window, cx);
+            }))
+            .child("Install")
+        });
+        let machine = Machine {
+            name: SharedString::from(format!("remote-host-{id}")),
+            id: id.clone(),
+            glyph: crate::app::remote_hosts::host_glyph(item.host.icon.as_deref()),
+            label: label.clone().into(),
+            first: self.remote_hosts.at_the_ends(&id).0,
+            state: MachineState::of(item),
+            notes: install
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect(),
+            opens: item.is_live().then(|| {
+                (
+                    SharedString::from(format!("remote-new-session-{id}")),
+                    SharedString::from(format!("New Session on {label}")),
+                )
+            }),
+        };
+        let rows = self.render_remote_rows(item, ui, cx);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(machine_header(machine, ui, cx))
+            .child(foldable_machine_body(item, rows))
+            .into_any_element()
+    }
+
+    fn render_remote_rows(
+        &self,
+        item: &crate::app::layout_bridge::sync::RemoteHost,
+        ui: crate::theme::ColorPalette,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let label = &item.host.label;
+        item.rows()
+            .iter()
+            .flat_map(|row| {
+                let server = item.host.id.clone();
+                let workspace = row.workspace_id;
+                let detached = self.render_remote_detached(&server, workspace, ui, cx);
+                let selected = self.remote_hosts.selected(&server, workspace);
+                let ports = item.ports_line(workspace);
+                let named = match &ports {
+                    Some(ports) => {
+                        format!("{label}: {}, listening: {ports}", row.title)
+                    }
+                    None => format!("{label}: {}", row.title),
+                };
+                let name = format!("remote-{server}-{workspace}");
+                let title = div()
+                    .id(SharedString::from(name.clone()))
+                    .debug_selector(|| name)
+                    .role(Role::TreeItem)
+                    .aria_level(1)
+                    .aria_selected(selected)
+                    .cursor_default()
+                    .rounded(SIDEBAR_TAB_CORNER_RADIUS)
+                    .when(selected, |row| {
+                        row.bg(crate::app::constants::sidebar_tab_hover_background())
+                    })
+                    .hover(|style| style.bg(crate::app::constants::sidebar_tab_hover_background()))
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.remote_hosts.select(&server, workspace);
+                        cx.notify();
+                    }))
+                    .aria_label(SharedString::from(named))
+                    .py(px(SIDEBAR_ROW_PADDING_Y))
+                    .truncate()
+                    .text_color(ui.text_color)
+                    .child(row.title.clone())
+                    .children(ports.map(|ports| {
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(ui.text_muted_color)
+                            .child(ports)
+                    }));
+                std::iter::once(remote_inset(div()).child(title).into_any_element())
+                    .chain(detached.into_iter().map(IntoElement::into_any_element))
+            })
+            .collect()
+    }
+
     fn render_compact_remote_host(
         &self,
         item: &crate::app::layout_bridge::sync::RemoteHost,
         ui: crate::theme::ColorPalette,
         cx: &Context<Self>,
-    ) -> gpui::Div {
+    ) -> AnyElement {
         let label = &item.host.label;
-        let name = SharedString::from(match &item.error {
-            Some(message) => format!("{label}: {message}"),
-            None if item.reconnecting() => format!("{label}: Reconnecting"),
-            None => label.clone(),
-        });
-        let divider = sidebar_compact_divider(ui, false)
-            .id(SharedString::from(format!(
-                "remote-divider-{}",
-                item.host.id
-            )))
-            .mx(px(sidebar_row_margin_x(self.sidebar_width())))
-            .aria_label(name.clone())
-            .delayed_tooltip(crate::ui_primitives::text_tooltip(name));
-        div()
+        let name = SharedString::from(item.failure().unwrap_or_else(|| label.clone()));
+        let mark = compact_machine_mark(
+            SharedString::from(format!("remote-mark-{}", item.host.id)),
+            crate::app::remote_hosts::host_glyph(item.host.icon.as_deref()),
+            name,
+            ui,
+        );
+        let group = div().id(SharedString::from(format!("remote-host-{}", item.host.id)));
+        machine_menu(group, &item.host.id, cx)
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(SIDEBAR_ROW_SPACING))
-            .child(divider)
+            .child(mark)
             .children(item.rows().iter().flat_map(|row| {
                 let server = item.host.id.clone();
                 let workspace = row.workspace_id;
@@ -1073,6 +1414,7 @@ impl PaneFlowApp {
                 .into_any_element();
                 std::iter::once(tile).chain(detached.into_iter().map(IntoElement::into_any_element))
             }))
+            .into_any_element()
     }
 
     fn render_sidebar_empty_state(
@@ -1159,8 +1501,35 @@ impl PaneFlowApp {
         self.sidebar_order_cache.borrow().order.clone()
     }
 
+    fn machines_have_headers(&self) -> bool {
+        !self.activity_rows_shown() && self.remote_hosts.iter().next().is_some()
+    }
+
+    fn local_rows_are_folded(&self, query: &str) -> bool {
+        self.machines_have_headers()
+            && query.is_empty()
+            && !sidebar_is_compact(self.sidebar_width())
+            && crate::window_state::host_is_collapsed(
+                crate::app::layout_bridge::sync::THIS_COMPUTER,
+            )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sidebar_rows_for_test(&self, cx: &gpui::App) -> usize {
+        self.sidebar_rows("", cx).len()
+    }
+
+    pub(crate) fn sidebar_child_of_row(&self, index: usize) -> usize {
+        let headers = if self.machines_have_headers() {
+            self.remote_hosts.around_this_computer().0.len() + 1
+        } else {
+            0
+        };
+        headers + index * 2 + 2
+    }
+
     fn sidebar_rows(&self, query: &str, cx: &gpui::App) -> Vec<SidebarRow> {
-        if self.activity_rows_shown() {
+        if self.activity_rows_shown() || self.local_rows_are_folded(query) {
             return Vec::new();
         }
         let compact = sidebar_is_compact(self.sidebar_width());

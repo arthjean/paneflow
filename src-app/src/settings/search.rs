@@ -409,6 +409,14 @@ pub(crate) const PAIR_SERVER: SettingCopy = SettingCopy {
     title: "Pair with a server",
     description: "Paste a pairing link from a server you trust.",
 };
+pub(crate) const SSH_AGENT: SettingCopy = SettingCopy {
+    title: "SSH agent",
+    description: "Where ssh finds keys for ssh:// hosts: the system agent, or a custom agent's socket.",
+};
+pub(crate) const SSH_AGENT_SOCKET: SettingCopy = SettingCopy {
+    title: "SSH agent socket",
+    description: "The path of a custom agent's socket or named pipe. Used when SSH agent is Custom, from the next connection.",
+};
 const USAGE_HEADERS: &[&str] = &["Plan limits", "Sidebar"];
 const WORKSPACES_HEADERS: &[&str] = &["Workspace templates"];
 const SPACES_HEADERS: &[&str] = &["Spaces"];
@@ -425,7 +433,13 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
         SettingsSection::Worktrees => WORKTREES_COPIES,
         SettingsSection::Editor => EDITOR_COPIES,
         SettingsSection::Agents => AGENTS_COPIES,
-        SettingsSection::Devices => &[&RELAY, &PAIR_DEVICE, &PAIR_SERVER],
+        SettingsSection::Devices => &[
+            &RELAY,
+            &PAIR_DEVICE,
+            &PAIR_SERVER,
+            &SSH_AGENT,
+            &SSH_AGENT_SOCKET,
+        ],
         SettingsSection::Usage => USAGE_COPIES,
         SettingsSection::Workspaces | SettingsSection::Spaces | SettingsSection::Shortcuts => &[],
     }
@@ -440,7 +454,7 @@ fn section_headers(section: SettingsSection) -> &'static [&'static str] {
         SettingsSection::Terminal => TERMINAL_HEADERS,
         SettingsSection::Shells => &["Startup Command", "Shells"],
         SettingsSection::Agents => AGENTS_HEADERS,
-        SettingsSection::Devices => &["Relay", "Pairing", "Paired devices"],
+        SettingsSection::Devices => &["Relay", "Pairing", "Paired devices", "SSH"],
         SettingsSection::Usage => USAGE_HEADERS,
         SettingsSection::Workspaces => WORKSPACES_HEADERS,
         SettingsSection::Spaces => SPACES_HEADERS,

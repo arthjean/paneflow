@@ -1349,7 +1349,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
     let live = |app: &PaneFlowApp, name: &str| {
         app.remote_hosts.iter().any(|item| {
             item.host.id == name
-                && item.action() == "Disconnect"
+                && (item.is_live() || item.reconnecting())
                 && !item.reconnecting()
                 && !item.rows().is_empty()
         })

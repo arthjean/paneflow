@@ -19,7 +19,7 @@ use super::pty_session::SpawnParams;
 use paneflow_wire::link::Link;
 
 pub(crate) const CLIENT_NAME: &str = "paneflow-desktop";
-pub(crate) const ACCESS_REMOVED: &str = "This server removed your access. Pair with it again in Settings > Devices, then select Retry in the sidebar.";
+pub(crate) const ACCESS_REMOVED: &str = "This server removed your access. Pair with it again in Settings > Devices, then select the warning icon in the sidebar.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostEndpoint {

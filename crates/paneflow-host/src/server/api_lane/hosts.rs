@@ -6,9 +6,9 @@ use paneflow_api::history::MACHINES_REVISION;
 use paneflow_api::methods::config::{ConfigProblem, Severity};
 use paneflow_api::methods::events::{HOSTS_CHANGED, HostsChanged};
 use paneflow_api::methods::hosts::{
-    ADDED_FROM_MAX_CHARS, Host, HostInput, HostList, ICON_MAX_CHARS, PAIRED_PREFIX, PatchParams,
-    PutParams, RemoveParams, display_text_fault, folded_label, label_fault, labels_match,
-    paired_endpoint, remote_address, without_controls,
+    ADDED_FROM_MAX_CHARS, ADDRESS_MAX_BYTES, Host, HostInput, HostList, ICON_MAX_CHARS,
+    PAIRED_PREFIX, PatchParams, PutParams, RemoveParams, display_text_fault, folded_label,
+    label_fault, labels_match, paired_endpoint, remote_address, without_controls,
 };
 use paneflow_wire::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -459,15 +459,17 @@ fn endpoints_of(
         }
         let entry = crate::pairing::Entry::load(home, pin)
             .map_err(|_| invalid("host.id", "unknown pairing"))?;
-        if entry.addresses() != asked.endpoints
-            || !asked
-                .endpoints
-                .iter()
-                .all(|address| paired_endpoint(address))
-        {
+        let relay = entry.relay_address();
+        let reaches_it = |address: &String| {
+            Some(address) == relay.as_ref()
+                || address.starts_with("wss://")
+                    && address.len() <= ADDRESS_MAX_BYTES
+                    && paired_endpoint(address)
+        };
+        if asked.endpoints.is_empty() || !asked.endpoints.iter().all(reaches_it) {
             return Err(invalid(
                 "host.endpoints",
-                "expected the confirmed TLS addresses",
+                "expected wss:// addresses, or the relay this server was paired through",
             ));
         }
         return Ok(asked.endpoints.clone());

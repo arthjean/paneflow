@@ -93,6 +93,8 @@ fn main() {
     std::fs::write(beside("pid"), std::process::id().to_string()).unwrap();
     let host = args[args.len() - 2].as_str();
     std::fs::write(beside("host"), host).unwrap();
+    let agent = std::env::var("SSH_AUTH_SOCK").unwrap_or_default();
+    std::fs::write(beside("agent"), agent).unwrap();
     match host {
         "missing" => exit(127),
         "probe@lab" => assert_eq!(&args[1..4], ["-p", "2222", "--"]),
