@@ -281,6 +281,7 @@ mod tests {
             ],
         );
         crate::window_chrome::title_band::set(Some(crate::window_chrome::title_band::TitleBand {
+            holds_headers: true,
             height: Some(40.),
             leading_inset: 0.,
             trailing_inset: 108.,

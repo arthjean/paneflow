@@ -37,6 +37,7 @@ fn test_serialization_roundtrip() {
         adaptive_color_palette: Some(false),
         reduce_motion: None,
         interface_style: None,
+        tab_placement: None,
         sidebar_tab_style: None,
         activity_tab_style: None,
         sidebar_loader: None,

@@ -449,6 +449,12 @@
       "enum": ["classic", "rounded", null],
       "default": null
     },
+    "tab_placement": {
+      "type": ["string", "null"],
+      "description": "Where tabs are shown: in a bar above or below the panes, or in the sidebar on the left or right. Hot-reloads.",
+      "enum": ["above", "left", "right", "below", null],
+      "default": "left"
+    },
     "sidebar_loader": {
       "type": ["string", "null"],
       "description": "Animation shown in the sidebar while a tab or an agent is working. Reduce motion holds it still. Hot-reloads.",

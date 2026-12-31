@@ -262,7 +262,11 @@ impl PaneFlowApp {
         rows.get(index).copied()
     }
 
-    fn return_focus_to_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn return_focus_to_active_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ws) = self.active_workspace() {
             ws.focus_first(window, cx);
         }

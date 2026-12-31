@@ -393,6 +393,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.tab_strip.close_sidebar();
         let shown = self.shown_workspace_idx() == Some(ws_idx);
         let pending = self.pending_pane_focus.clone();
         self.select_tab_through_model(ws_idx, tab_idx, cx);

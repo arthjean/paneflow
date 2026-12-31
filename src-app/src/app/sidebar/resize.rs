@@ -229,14 +229,36 @@ impl SidebarResize {
 
 impl PaneFlowApp {
     pub(crate) fn sidebar_width(&self) -> f32 {
-        self.sidebar_resize.width()
+        let width = self.sidebar_resize.width();
+        if self.tab_strip_shown() && super::sidebar_is_compact(width) {
+            super::SIDEBAR_WIDTH
+        } else {
+            width
+        }
     }
 
     pub(crate) fn primary_sidebar_visible(&self) -> bool {
-        !self.sidebar_resize.collapsed()
+        if self.tab_strip_shown() {
+            self.tab_strip.sidebar_open()
+        } else {
+            !self.sidebar_resize.collapsed()
+        }
+    }
+
+    fn sidebar_pointer(&self, x: f32) -> f32 {
+        if self.tab_placement() == paneflow_config::schema::TabPlacement::Right {
+            -x
+        } else {
+            x
+        }
     }
 
     fn resize_primary_sidebar(&mut self, input: SidebarResizeInput, cx: &mut Context<Self>) {
+        let input = match input {
+            SidebarResizeInput::Press(x) => SidebarResizeInput::Press(self.sidebar_pointer(x)),
+            SidebarResizeInput::Drag(x) => SidebarResizeInput::Drag(self.sidebar_pointer(x)),
+            SidebarResizeInput::Release | SidebarResizeInput::Reset => input,
+        };
         let was_visible = self.primary_sidebar_visible();
         let persist = self.sidebar_resize.resize(
             input,
@@ -279,12 +301,17 @@ impl PaneFlowApp {
     pub(crate) fn render_primary_sidebar_resize_handle(
         &self,
         seam: f32,
+        room: f32,
         top: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let on_resize = Self::sidebar_resizer(cx);
         let collapsed = self.sidebar_resize.collapsed();
-        let (band_left, band_width) = if collapsed {
+        let on_the_right = self.tab_placement() == paneflow_config::schema::TabPlacement::Right;
+        let (band_left, band_width) = if collapsed && on_the_right {
+            let width = SIDEBAR_RESIZE_COLLAPSED_REACH + (room - seam).min(SIDEBAR_RESIZE_REACH);
+            (seam - SIDEBAR_RESIZE_COLLAPSED_REACH, width)
+        } else if collapsed {
             (
                 (seam - SIDEBAR_RESIZE_REACH).max(0.),
                 SIDEBAR_RESIZE_COLLAPSED_REACH + seam.min(SIDEBAR_RESIZE_REACH),

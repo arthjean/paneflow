@@ -169,6 +169,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> bool {
         self.dismiss_transient_surfaces();
+        self.tab_strip.close_sidebar();
 
         match focus_target {
             WorkspaceFocusTarget::FirstPane => {

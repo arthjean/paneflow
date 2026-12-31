@@ -456,8 +456,7 @@ pub(super) fn sidebar_row_hover_fill(
         .child(if shape.joined() {
             shape.contour(|| squircle_corners_fill(shape.corners(), color))
         } else {
-            let radius = sidebar_tab_radius();
-            with_tab_contour(|| crate::ui_primitives::squircle::squircle_fill(radius, color))
+            sidebar_tab_fill(color)
         })
         .into_any_element()
 }

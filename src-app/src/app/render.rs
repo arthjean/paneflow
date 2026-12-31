@@ -1,6 +1,12 @@
+use crate::app::sidebar::tab_strip::{RightSidebarHeader, TAB_STRIP_EDGE, TAB_STRIP_HEIGHT};
 use crate::app::sidebar::view::SidebarView;
+use crate::ui_primitives::interface_style::{self, Shape};
+use crate::window_chrome::title_bar::BrandHome;
 use crate::*;
+use paneflow_config::schema::TabPlacement;
 
+const RIGHT_SIDEBAR_BRAND_ROOM: f32 = 64.;
+const RIGHT_CONTROLS_SLACK: f32 = 24.;
 pub(crate) const PRIMARY_SIDEBAR_MIN_ANIMATION_DELTA: f32 = 0.5;
 
 #[derive(Clone, Copy)]
@@ -90,6 +96,44 @@ impl PaneFlowApp {
         }
     }
 
+    fn sync_right_sidebar_header(
+        &mut self,
+        sidebar_width: f32,
+        content_left: f32,
+        content_width: f32,
+        cx: &gpui::App,
+    ) -> Option<RightSidebarHeader> {
+        let title_bar = self.title_bar.read(cx);
+        let trailing_origin = title_bar.trailing_origin.get() - content_left;
+        let trailing = if trailing_origin > 0. {
+            (content_width - trailing_origin).max(0.)
+        } else {
+            0.
+        };
+        let sidebar_left = content_width - sidebar_width;
+        let covered_before = self
+            .tab_strip
+            .right_header
+            .is_some_and(|header| header.covers_controls);
+        let slack = if covered_before {
+            0.
+        } else {
+            RIGHT_CONTROLS_SLACK
+        };
+        let header =
+            (self.tab_placement() == TabPlacement::Right && sidebar_width > 0.).then(|| {
+                RightSidebarHeader {
+                    holds_brand: sidebar_width - trailing >= RIGHT_SIDEBAR_BRAND_ROOM,
+                    covers_controls: sidebar_width >= trailing + slack,
+                    brand_extent: (title_bar.brand_extent.get() - content_left - sidebar_left)
+                        .max(0.),
+                    trailing,
+                }
+            });
+        self.tab_strip.right_header = header;
+        header
+    }
+
     fn primary_sidebar_width_at(&self, now: std::time::Instant) -> f32 {
         if self.settings_section.is_some() {
             return crate::settings::chrome::SETTINGS_NAV_WIDTH;
@@ -107,6 +151,10 @@ impl PaneFlowApp {
         if self.settings_section.is_some() {
             self.primary_sidebar_animation = None;
             return crate::settings::chrome::SETTINGS_NAV_WIDTH;
+        }
+        if self.tab_placement().is_horizontal() {
+            self.primary_sidebar_animation = None;
+            return 0.;
         }
 
         let now = std::time::Instant::now();
@@ -126,6 +174,15 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn toggle_primary_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.cached_config.resolved_tab_placement().is_horizontal()
+            && !self.remote_hosts.active()
+        {
+            if self.settings_section.is_some() {
+                self.close_settings(cx);
+            }
+            self.toggle_strip_sidebar(cx);
+            return;
+        }
         if self.primary_sidebar_visible() {
             self.commit_rename(cx);
         }
@@ -242,8 +299,26 @@ impl Render for PaneFlowApp {
         }
         #[cfg(target_os = "macos")]
         self.macos_appearance.sync(window, backdrop);
-        let title_bar_h = crate::app::constants::title_bar_height(window.rem_size());
-        let content_top = crate::app::constants::title_bar_content_top(window.rem_size());
+        let placement = self.tab_placement();
+        let (tabs_above, tabs_below, sidebar_on_right) = (
+            placement == TabPlacement::Above,
+            placement == TabPlacement::Below,
+            placement == TabPlacement::Right,
+        );
+        let tab_strip_extent = px(TAB_STRIP_HEIGHT
+            + if self.flush_shell() {
+                crate::app::constants::PANEL_INSET
+            } else {
+                0.
+            });
+        let (title_bar_h, content_top) = if tabs_above {
+            (tab_strip_extent, tab_strip_extent)
+        } else {
+            (
+                crate::app::constants::title_bar_height(window.rem_size()),
+                crate::app::constants::title_bar_content_top(window.rem_size()),
+            )
+        };
         let content_frame = crate::window_chrome::csd::client_content_frame(
             crate::window_chrome::csd::decorations(window),
         );
@@ -253,6 +328,8 @@ impl Render for PaneFlowApp {
         let content_left = f32::from(content_frame.left);
         let content_width =
             f32::from(window.viewport_size().width - content_frame.left - content_frame.right);
+        let content_height =
+            f32::from(window.viewport_size().height - content_frame.top - content_frame.bottom);
         let settings_open = self.settings_section.is_some();
         let flush_shell = self.flush_shell();
         self.pane_grid_frame = if flush_shell {
@@ -301,15 +378,28 @@ impl Render for PaneFlowApp {
         };
         let primary_sidebar_width = self.rendered_primary_sidebar_width(window);
         let title_bar_rail_width = self.primary_sidebar_expanded_width();
+        let right_header =
+            self.sync_right_sidebar_header(primary_sidebar_width, content_left, content_width, cx);
+        let brand_in_sidebar = right_header.is_some_and(|header| header.holds_brand);
+        let controls_over_sidebar = right_header.is_some_and(|header| header.covers_controls);
+        let sidebar_docked = !placement.is_horizontal();
+        let (left_sidebar_width, right_sidebar_width) = if sidebar_on_right {
+            (0., primary_sidebar_width)
+        } else {
+            (primary_sidebar_width, 0.)
+        };
         let compact_rail_width = (!settings_open
+            && placement == TabPlacement::Left
             && self.primary_sidebar_visible()
             && crate::app::sidebar::sidebar_is_compact(self.sidebar_width()))
         .then(|| self.sidebar_width());
-        let primary_sidebar_mounted = self.settings_section.is_some()
-            || self.primary_sidebar_visible()
-            || self.primary_sidebar_animation.is_some();
-        let primary_sidebar_resizable =
-            self.settings_section.is_none() && self.primary_sidebar_animation.is_none();
+        let primary_sidebar_mounted = sidebar_docked
+            && (self.settings_section.is_some()
+                || self.primary_sidebar_visible()
+                || self.primary_sidebar_animation.is_some());
+        let primary_sidebar_resizable = sidebar_docked
+            && self.settings_section.is_none()
+            && self.primary_sidebar_animation.is_none();
         let primary_sidebar_resize_dragging =
             primary_sidebar_resizable && self.sidebar_resize.dragging();
         let primary_sidebar_opacity = if self.settings_section.is_some() {
@@ -317,26 +407,45 @@ impl Render for PaneFlowApp {
         } else {
             (primary_sidebar_width / self.primary_sidebar_expanded_width().max(1.)).clamp(0., 1.)
         };
-        let panel_edge_share = 1. - primary_sidebar_opacity;
+        let (left_opacity, right_opacity) = if sidebar_on_right {
+            (0., primary_sidebar_opacity)
+        } else {
+            (primary_sidebar_opacity, 0.)
+        };
+        let panel_edge_share = 1. - left_opacity;
+        let right_edge_share = 1. - right_opacity;
         let app_icon_share =
             if !settings_open && crate::app::sidebar::sidebar_is_compact(self.sidebar_width()) {
                 0.
             } else {
-                primary_sidebar_opacity
+                left_opacity
             };
-        let leading_controls_h =
-            title_bar_h - (title_bar_h - content_top) * primary_sidebar_opacity;
+        let leading_controls_h = title_bar_h - (title_bar_h - content_top) * left_opacity;
+        let sidebar_header_h = title_bar_h - (title_bar_h - content_top) * primary_sidebar_opacity;
         #[cfg(target_os = "macos")]
-        self.macos_traffic_lights.sync(window, leading_controls_h);
+        self.macos_traffic_lights.sync(
+            window,
+            if tabs_above {
+                px(TAB_STRIP_HEIGHT + TAB_STRIP_EDGE)
+            } else {
+                leading_controls_h
+            },
+        );
         let main_panel_left_inset = panel_inset * panel_edge_share;
+        let main_panel_right_inset = panel_inset * right_edge_share;
+        let welcome_right_gutter = crate::app::constants::PANE_OUTER_GUTTER * right_edge_share;
         let welcome_left_gutter = crate::app::constants::PANE_OUTER_GUTTER * panel_edge_share;
-        let panes_in_title_band = !settings_open && terminal_surface_mounted;
+        let panes_shown = !settings_open && terminal_surface_mounted;
+        let panes_in_title_band = panes_shown && !tabs_above;
+        let panel_under_strip = tabs_above && !flush_shell;
         let rounded_panes_up = panes_in_title_band && !flush_shell;
         let settings_panel_up = settings_open && !flush_shell;
         let panel_in_title_band = panes_in_title_band || settings_panel_up;
         let panel_up = rounded_panes_up || settings_panel_up;
         let panel_top = if panel_up {
             px(panel_inset)
+        } else if panel_under_strip {
+            content_top + px(panel_inset)
         } else {
             content_top
         };
@@ -345,7 +454,9 @@ impl Render for PaneFlowApp {
         } else {
             0.
         };
-        let window_controls_card = !flush_shell && self.title_bar.read(cx).has_trailing(window);
+        let has_trailing = self.title_bar.read(cx).has_trailing(window);
+        let bare_controls = !flush_shell && has_trailing && (tabs_above || controls_over_sidebar);
+        let window_controls_card = !flush_shell && has_trailing && !bare_controls;
         let rounded_window_corners = crate::window_chrome::csd::rounded_window_corners(
             crate::window_chrome::csd::decorations(window),
         );
@@ -353,8 +464,9 @@ impl Render for PaneFlowApp {
             rounded_window_corners,
             crate::window_chrome::title_band::OpenWindowEdges {
                 top: panel_in_title_band,
-                left: primary_sidebar_width <= 0.,
-                right: true,
+                left: left_sidebar_width <= 0.,
+                right: right_sidebar_width <= 0.,
+                bottom: !tabs_below,
             },
         );
         let flush_panel_radius = |at_window_corner: bool| {
@@ -367,7 +479,8 @@ impl Render for PaneFlowApp {
         };
         let main_panel_corner_mask_bg = panel_corner_mask_bg;
         let main_panel_width =
-            content_width - primary_sidebar_width - main_panel_left_inset - panel_inset;
+            content_width - primary_sidebar_width - main_panel_left_inset - main_panel_right_inset;
+        let panes_right = content_width - right_sidebar_width;
         #[cfg(target_os = "linux")]
         crate::window_chrome::linux_backdrop::sync_window_backdrop(
             window,
@@ -381,6 +494,8 @@ impl Render for PaneFlowApp {
             self.sync_native_menu(window, cx);
             let width = self.sidebar_width();
             self.title_bar.update(cx, |bar, _| {
+                bar.brand_home = BrandHome::TitleBar;
+                bar.menu_anchor_y = None;
                 bar.workspace_name = None;
                 bar.app_icon_share = app_icon_share;
                 bar.sidebar_hidden_share = 0.;
@@ -418,6 +533,7 @@ impl Render for PaneFlowApp {
             if self.primary_sidebar_visible() {
                 content = content.child(self.render_sidebar_title_actions(
                     ui,
+                    0.,
                     width,
                     leading_controls_h,
                     1.,
@@ -599,7 +715,7 @@ impl Render for PaneFlowApp {
                 .flex()
                 .size_full()
                 .pl(px(welcome_left_gutter))
-                .pr(px(crate::app::constants::PANE_OUTER_GUTTER))
+                .pr(px(welcome_right_gutter))
                 .pb(px(crate::app::constants::PANE_OUTER_GUTTER))
                 .child(self.render_welcome(cx))
                 .into_any_element()
@@ -608,7 +724,14 @@ impl Render for PaneFlowApp {
             let title_bar = self.title_bar.read(cx);
             (
                 compact_rail_width.map_or_else(
-                    || title_bar.brand_extent.get() - content_left,
+                    || {
+                        if tabs_below || brand_in_sidebar {
+                            crate::window_chrome::title_bar::traffic_lights_extent(window)
+                                .map_or(0., f32::from)
+                        } else {
+                            title_bar.brand_extent.get() - content_left
+                        }
+                    },
                     |rail| crate::window_chrome::title_bar::compact_menu_extent(rail, window),
                 ),
                 title_bar.trailing_origin.get() - content_left,
@@ -630,10 +753,7 @@ impl Render for PaneFlowApp {
                     crate::app::diff_dock::DOCK_ACTION_GAP,
                 )
             } else {
-                2. + crate::window_chrome::title_band::trailing_inset(
-                    trailing_origin,
-                    content_width,
-                )
+                2. + crate::window_chrome::title_band::trailing_inset(trailing_origin, panes_right)
             }
         } else {
             0.
@@ -669,26 +789,40 @@ impl Render for PaneFlowApp {
         let dock_zone_x = self
             .diff_dock
             .title_bar_zone_left
-            .map(|left| primary_sidebar_width + main_panel_left_inset + left);
+            .map(|left| left_sidebar_width + main_panel_left_inset + left);
+        let band_trailing = if flush_shell || window_controls_card {
+            crate::window_chrome::title_band::band_trailing_inset(
+                trailing_origin,
+                panes_right,
+                dock_zone_x,
+            )
+        } else {
+            0.
+        };
         let title_band = (flush_shell || rounded_panes_up).then(|| {
+            if tabs_above {
+                return crate::window_chrome::title_band::TitleBand {
+                    holds_headers: false,
+                    height: None,
+                    leading_inset: 0.,
+                    trailing_inset: 0.,
+                    trailing_controls_left: 0.,
+                    window_corners: flush_window_corners,
+                };
+            }
             crate::window_chrome::title_band::TitleBand {
+                holds_headers: true,
                 height: flush_shell.then_some(f32::from(title_bar_h)),
                 leading_inset: crate::window_chrome::title_band::leading_inset(
                     brand_extent,
-                    primary_sidebar_width
+                    left_sidebar_width
                         + main_panel_left_inset
                         + crate::pane_group::unified_tab_bar_inset(),
                 ),
-                trailing_inset: if flush_shell || window_controls_card {
-                    crate::window_chrome::title_band::band_trailing_inset(
-                        trailing_origin,
-                        content_width,
-                        dock_zone_x,
-                    )
-                } else {
-                    0.
-                },
-                trailing_controls_left: if flush_shell || window_controls_card {
+                trailing_inset: band_trailing,
+                trailing_controls_left: if (flush_shell || window_controls_card)
+                    && !controls_over_sidebar
+                {
                     trailing_controls_left
                 } else {
                     0.
@@ -709,7 +843,16 @@ impl Render for PaneFlowApp {
         let diff_dock_toggle = self
             .diff_dock_toggle_available()
             .then_some(self.diff_dock.open);
+        let brand_home = if placement.is_horizontal() {
+            BrandHome::TabStrip
+        } else if brand_in_sidebar {
+            BrandHome::RightSidebar
+        } else {
+            BrandHome::TitleBar
+        };
         self.title_bar.update(cx, |tb, _| {
+            tb.brand_home = brand_home;
+            tb.menu_anchor_y = tabs_below.then(|| px(content_height - TAB_STRIP_HEIGHT));
             tb.workspace_name = ws_name;
             tb.app_icon_share = app_icon_share;
             tb.sidebar_hidden_share = panel_edge_share;
@@ -878,13 +1021,15 @@ impl Render for PaneFlowApp {
                                     .into_any_element(),
                             );
                         }
-                        row.child(SidebarView::faded_column(
+                        let column = SidebarView::faded_column(
                             sidebar_view.clone().into(),
                             self.sidebar_width(),
                             primary_sidebar_width,
                             primary_sidebar_opacity,
                             content_top,
-                        ))
+                        );
+                        row.when(sidebar_on_right, |row| row.flex_row_reverse())
+                            .child(column)
                     })
                     .child(
                         div()
@@ -907,9 +1052,11 @@ impl Render for PaneFlowApp {
                                     .flex_col()
                                     .overflow_hidden()
                                     .bg(panel_bg)
-                                    .when(panel_up, |panel| panel.mt(px(panel_inset)))
+                                    .when(panel_up || panel_under_strip, |panel| {
+                                        panel.mt(px(panel_inset))
+                                    })
                                     .ml(px(main_panel_left_inset))
-                                    .mr(px(panel_inset))
+                                    .mr(px(main_panel_right_inset))
                                     .mb(px(panel_inset))
                                     .rounded_tl(flush_panel_radius(flush_window_corners.top_left))
                                     .rounded_tr(flush_panel_radius(flush_window_corners.top_right))
@@ -937,7 +1084,7 @@ impl Render for PaneFlowApp {
                                     .child(
                                         div()
                                             .absolute()
-                                            .right(px(panel_inset))
+                                            .right(px(main_panel_right_inset))
                                             .top(panel_top)
                                             .size(panel_radius)
                                             .child(panel_corner_mask(
@@ -959,7 +1106,7 @@ impl Render for PaneFlowApp {
                                     .child(
                                         div()
                                             .absolute()
-                                            .right(px(panel_inset))
+                                            .right(px(main_panel_right_inset))
                                             .bottom(px(panel_inset))
                                             .size(panel_radius)
                                             .child(panel_corner_mask(
@@ -971,23 +1118,58 @@ impl Render for PaneFlowApp {
                     )
                     .when(primary_sidebar_resizable, |row| {
                         row.child(self.render_primary_sidebar_resize_handle(
-                            primary_sidebar_width,
+                            if sidebar_on_right {
+                                content_width - primary_sidebar_width
+                            } else {
+                                primary_sidebar_width
+                            },
+                            content_width,
                             content_top,
                             cx,
                         ))
                     }),
-            );
+            )
+            .when(tabs_below, |column| {
+                column.child(div().flex_none().h(tab_strip_extent))
+            });
 
         if flush_shell {
             let zone_x = dock_zone_x;
-            if !panes_in_title_band {
-                let top_line_right = zone_x.unwrap_or(content_width);
+            let trailing_shape = if tabs_above {
+                Shape::Rounded
+            } else {
+                interface_style::shape()
+            };
+            if tabs_above {
                 app_content = app_content.child(
                     div()
                         .absolute()
                         .top(title_bar_h)
-                        .left(px(primary_sidebar_width))
-                        .w(px((top_line_right - primary_sidebar_width).max(0.)))
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(ui.divider_color),
+                );
+            }
+            if !tabs_above && !panes_in_title_band {
+                let top_line_right = zone_x.unwrap_or(panes_right);
+                app_content = app_content.child(
+                    div()
+                        .absolute()
+                        .top(title_bar_h)
+                        .left(px(left_sidebar_width))
+                        .w(px((top_line_right - left_sidebar_width).max(0.)))
+                        .h(px(1.))
+                        .bg(ui.divider_color),
+                );
+            }
+            if tabs_below {
+                app_content = app_content.child(
+                    div()
+                        .absolute()
+                        .bottom(tab_strip_extent)
+                        .left_0()
+                        .right_0()
                         .h(px(1.))
                         .bg(ui.divider_color),
                 );
@@ -998,7 +1180,11 @@ impl Render for PaneFlowApp {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .left(px(primary_sidebar_width))
+                        .left(px(if sidebar_on_right {
+                            panes_right
+                        } else {
+                            left_sidebar_width
+                        }))
                         .w(px(1.))
                         .bg(ui.divider_color)
                         .opacity(primary_sidebar_opacity),
@@ -1006,26 +1192,36 @@ impl Render for PaneFlowApp {
             }
             if let Some(zone_x) = zone_x {
                 let strip = self.render_diff_dock_title_strip(ui, cx);
-                let trailing = self
-                    .title_bar
-                    .update(cx, |title_bar, cx| title_bar.render_trailing(window, cx));
+                let trailing = (right_sidebar_width <= 0.).then(|| {
+                    self.title_bar.update(cx, |title_bar, cx| {
+                        title_bar.render_trailing_sized(title_bar_h, None, window, cx)
+                    })
+                });
+                let strip_end = if trailing.is_some() {
+                    0.
+                } else {
+                    crate::window_chrome::title_band::trailing_inset(trailing_origin, panes_right)
+                };
                 app_content = app_content.child(
                     div()
                         .absolute()
                         .top_0()
                         .left(px(zone_x))
-                        .right_0()
+                        .right(px(right_sidebar_width))
+                        .pr(px(strip_end))
                         .h(title_bar_h)
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_end()
                         .bg(self.diff_dock_card_background(ui))
-                        .rounded_tr(
-                            crate::window_chrome::title_band::trailing_strip_top_right_radius(
-                                rounded_window_corners,
-                            ),
-                        )
+                        .when(right_sidebar_width <= 0., |strip| {
+                            strip.rounded_tr(
+                                crate::window_chrome::title_band::trailing_strip_top_right_radius(
+                                    rounded_window_corners,
+                                ),
+                            )
+                        })
                         .child(
                             div()
                                 .absolute()
@@ -1046,12 +1242,15 @@ impl Render for PaneFlowApp {
                                 )))
                                 .children(strip),
                         )
-                        .child(trailing),
+                        .children(trailing),
                 );
-            } else {
-                let trailing = self
-                    .title_bar
-                    .update(cx, |title_bar, cx| title_bar.render_trailing(window, cx));
+            }
+            if zone_x.is_none() || right_sidebar_width > 0. {
+                let trailing = self.title_bar.update(cx, |title_bar, cx| {
+                    interface_style::scoped(trailing_shape, || {
+                        title_bar.render_trailing_sized(title_bar_h, None, window, cx)
+                    })
+                });
                 app_content = app_content.child(
                     div()
                         .absolute()
@@ -1071,8 +1270,50 @@ impl Render for PaneFlowApp {
                 window,
                 cx,
             ));
+        } else if bare_controls {
+            let controls_h = if tabs_above { panel_top } else { title_bar_h };
+            let trailing = self.title_bar.update(cx, |title_bar, cx| {
+                title_bar.render_trailing_sized(controls_h, None, window, cx)
+            });
+            app_content = app_content.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .h(controls_h)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .occlude()
+                    .child(trailing),
+            );
         }
-        {
+        if placement.is_horizontal() {
+            let reserved_end = if tabs_above && (flush_shell || has_trailing) {
+                crate::window_chrome::title_band::trailing_inset(trailing_origin, content_width)
+            } else {
+                0.
+            };
+            let strip = self.tab_strip_view(content_width, reserved_end, cx);
+            app_content = app_content.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .h(px(TAB_STRIP_HEIGHT))
+                    .map(|slot| {
+                        if tabs_above {
+                            slot.top_0()
+                        } else {
+                            slot.bottom_0()
+                        }
+                    })
+                    .child(crate::ui_primitives::view_cache::cached_view(
+                        strip,
+                        gpui::StyleRefinement::default().size_full(),
+                    )),
+            );
+        } else {
             let brand = self
                 .title_bar
                 .update(cx, |title_bar, cx| title_bar.render_brand(window, cx));
@@ -1080,8 +1321,15 @@ impl Render for PaneFlowApp {
                 div()
                     .absolute()
                     .top_0()
-                    .left_0()
-                    .h(leading_controls_h)
+                    .left(px(if brand_in_sidebar { panes_right } else { 0. }))
+                    .h(if brand_in_sidebar {
+                        sidebar_header_h
+                    } else {
+                        leading_controls_h
+                    })
+                    .when(brand_in_sidebar, |brand| {
+                        brand.opacity(primary_sidebar_opacity)
+                    })
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1092,8 +1340,9 @@ impl Render for PaneFlowApp {
         if primary_sidebar_mounted && !settings_open {
             app_content = app_content.child(self.render_sidebar_title_actions(
                 ui,
-                primary_sidebar_width,
-                leading_controls_h,
+                if sidebar_on_right { panes_right } else { 0. },
+                (primary_sidebar_width - right_header.map_or(0., |header| header.trailing)).max(0.),
+                sidebar_header_h,
                 primary_sidebar_opacity,
                 cx,
             ));
@@ -1102,14 +1351,29 @@ impl Render for PaneFlowApp {
         if primary_sidebar_resize_dragging {
             app_content = app_content.child(self.render_primary_sidebar_resize_veil(cx));
         }
+        if placement.is_horizontal() && self.tab_strip.sidebar_open() {
+            let clear = TAB_STRIP_HEIGHT + TAB_STRIP_EDGE;
+            let inset = gpui::Edges {
+                top: if tabs_above { clear } else { TAB_STRIP_EDGE },
+                bottom: if tabs_below { clear } else { TAB_STRIP_EDGE },
+                left: TAB_STRIP_EDGE,
+                right: 0.,
+            };
+            app_content =
+                app_content.child(self.render_strip_sidebar(sidebar_view.into(), inset, cx));
+        }
 
         if self.clone_job.is_some() {
             app_content = app_content.child(self.render_clone_bubble(window, cx));
         }
         app_content = app_content.children(self.render_key_mode_badge(ui));
-        if let Some(toast) =
-            self.shown_toast(self.primary_sidebar_visible() && self.settings_section.is_none())
-        {
+        let sidebar_on_screen = self.settings_section.is_none()
+            && if placement.is_horizontal() {
+                self.tab_strip.sidebar_open()
+            } else {
+                self.primary_sidebar_visible()
+            };
+        if let Some(toast) = self.shown_toast(sidebar_on_screen) {
             app_content = app_content.child(self.render_toast(&toast, ui, window, cx));
         }
 

@@ -161,6 +161,7 @@ impl PaneFlowApp {
                     }],
                     alert,
                     pane_fan::FanStyle {
+                        layout: pane_fan::FanLayout::Column,
                         light,
                         needs_input: crate::app::constants::status_blocked_color(),
                         errored: ui.danger_color,

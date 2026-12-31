@@ -17,6 +17,7 @@ pub(crate) mod space_switcher;
 mod style;
 mod tab_drag;
 mod tab_row;
+pub(crate) mod tab_strip;
 pub(crate) mod view;
 mod workspace_row;
 
@@ -145,11 +146,16 @@ pub(crate) enum SidebarHeaderAction {
     NewTab,
 }
 
-pub(crate) fn sidebar_title_action_slots(sidebar_width: f32, brand_extent: f32) -> usize {
+pub(crate) fn sidebar_title_action_slots(
+    sidebar_width: f32,
+    brand_extent: f32,
+    trailing: f32,
+) -> usize {
     if sidebar_is_compact(sidebar_width) {
         return 0;
     }
     let room = sidebar_width
+        - trailing
         - brand_extent.max(crate::app::constants::SIDEBAR_TITLE_LEADING_EXTENT)
         - crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET;
     (room / SIDEBAR_HEADER_BUTTON_WIDTH).floor().max(0.) as usize
@@ -436,10 +442,12 @@ impl PaneFlowApp {
                 |key| format!("Command palette  {key}"),
             );
         let open = self.command_palette_open;
-        sidebar_header_button(
+        sidebar_palette_button(
             "sidebar-command-palette",
             "sidebar-command-palette-group",
+            COMMAND_PALETTE_ICON,
             open,
+            ui,
         )
         .role(Role::Button)
         .aria_label("Command palette")
@@ -449,16 +457,6 @@ impl PaneFlowApp {
         .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_command_palette(window, cx);
         }))
-        .child(sidebar_header_glyph(
-            COMMAND_PALETTE_ICON,
-            "sidebar-command-palette-group",
-            if open {
-                ui.text_color
-            } else {
-                sidebar_header_soft_ink(ui)
-            },
-            ui.text_color,
-        ))
         .into_any_element()
     }
 
@@ -486,10 +484,19 @@ impl PaneFlowApp {
     }
 
     fn sidebar_header_slots(&self, cx: &gpui::App) -> usize {
-        sidebar_title_action_slots(
-            self.sidebar_width(),
-            self.title_bar.read(cx).brand_extent.get(),
-        )
+        match self.tab_strip.right_header {
+            Some(header) if !header.holds_brand => 0,
+            Some(header) => sidebar_title_action_slots(
+                self.sidebar_width(),
+                header.brand_extent,
+                header.trailing,
+            ),
+            None => sidebar_title_action_slots(
+                self.sidebar_width(),
+                self.title_bar.read(cx).brand_extent.get(),
+                0.,
+            ),
+        }
     }
 
     pub(crate) fn sidebar_header_actions_out_of_view(
@@ -498,6 +505,20 @@ impl PaneFlowApp {
     ) -> Vec<SidebarHeaderAction> {
         if self.settings_section.is_some() {
             return Vec::new();
+        }
+        if self.tab_strip_shown() {
+            return self
+                .sidebar_header_actions(0)
+                .into_iter()
+                .filter(|action| {
+                    !matches!(
+                        action,
+                        SidebarHeaderAction::Activity
+                            | SidebarHeaderAction::CommandPalette
+                            | SidebarHeaderAction::NewTab
+                    )
+                })
+                .collect();
         }
         let shown = if self.primary_sidebar_visible() {
             self.sidebar_header_slots(cx)
@@ -513,6 +534,7 @@ impl PaneFlowApp {
     pub(crate) fn render_sidebar_title_actions(
         &self,
         ui: crate::theme::ColorPalette,
+        left: f32,
         width: f32,
         height: gpui::Pixels,
         opacity: f32,
@@ -589,7 +611,7 @@ impl PaneFlowApp {
         div()
             .absolute()
             .top_0()
-            .left_0()
+            .left(px(left))
             .w(px(width))
             .h(height)
             .pr(px(crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET))

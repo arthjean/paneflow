@@ -65,9 +65,13 @@ pub(crate) const INTERFACE_STYLE: SettingCopy = SettingCopy {
     title: "Interface style",
     description: "Classic uses an edge-to-edge shell. Rounded uses an inset shell and continuous corners.",
 };
+pub(crate) const TAB_PLACEMENT: SettingCopy = SettingCopy {
+    title: "Tab placement",
+    description: "Show tabs in a bar above or below the panes, or in the sidebar on the left or right.",
+};
 pub(crate) const SIDEBAR_TABS: SettingCopy = SettingCopy {
     title: "Sidebar tabs",
-    description: "Use Classic or Rounded tabs in Projects and Agents, or follow the interface style.",
+    description: "Use Classic or Rounded tabs in Projects, Agents, and the tab bar, or follow the interface style.",
 };
 pub(crate) const ACTIVITY_TABS: SettingCopy = SettingCopy {
     title: "Activity tabs",
@@ -331,6 +335,7 @@ const GENERAL_COPIES: &[&SettingCopy] = &[
 const APPEARANCE_COPIES: &[&SettingCopy] = &[&THEME_APPEARANCE, &ADAPTIVE_COLOR_PALETTE];
 const INTERFACE_COPIES: &[&SettingCopy] = &[
     &INTERFACE_STYLE,
+    &TAB_PLACEMENT,
     &SIDEBAR_TABS,
     &ACTIVITY_TABS,
     &SIDEBAR_LOADER,
@@ -717,6 +722,7 @@ mod tests {
     #[test]
     fn interface_and_theme_controls_are_searchable_on_their_own_pages() {
         for copy in [
+            TAB_PLACEMENT,
             SIDEBAR_LOADER,
             SIDEBAR_LOADER_TINT,
             GLASS_PANES,

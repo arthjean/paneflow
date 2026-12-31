@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TitleBand {
+    pub(crate) holds_headers: bool,
     pub(crate) height: Option<f32>,
     pub(crate) leading_inset: f32,
     pub(crate) trailing_inset: f32,
@@ -14,6 +15,7 @@ pub(crate) struct OpenWindowEdges {
     pub(crate) top: bool,
     pub(crate) left: bool,
     pub(crate) right: bool,
+    pub(crate) bottom: bool,
 }
 
 pub(crate) fn window_corners_under_the_panel(
@@ -23,8 +25,8 @@ pub(crate) fn window_corners_under_the_panel(
     gpui::Corners {
         top_left: rounded.top_left && open.top && open.left,
         top_right: rounded.top_right && open.top && open.right,
-        bottom_right: rounded.bottom_right && open.right,
-        bottom_left: rounded.bottom_left && open.left,
+        bottom_right: rounded.bottom_right && open.bottom && open.right,
+        bottom_left: rounded.bottom_left && open.bottom && open.left,
     }
 }
 
@@ -64,7 +66,7 @@ impl TitleBand {
             } else {
                 0.
             },
-            in_band: outer.top,
+            in_band: self.holds_headers && outer.top,
         }
     }
 
@@ -77,7 +79,7 @@ impl TitleBand {
         let height = self
             .height
             .unwrap_or_else(crate::app::constants::pane_header_height);
-        if !outer.top || frame.top() >= gpui::px(height) {
+        if !self.holds_headers || !outer.top || frame.top() >= gpui::px(height) {
             return None;
         }
         let covered = |inset: f32, room: gpui::Pixels| (inset - f32::from(room)).max(0.);
@@ -175,6 +177,7 @@ mod tests {
     #[test]
     fn only_a_header_in_the_top_row_makes_room_for_the_window_controls() {
         let band = TitleBand {
+            holds_headers: true,
             height: Some(40.),
             leading_inset: 128.,
             trailing_inset: 157.,
@@ -218,6 +221,7 @@ mod tests {
     #[test]
     fn a_floating_header_clears_only_the_window_controls_it_slides_under() {
         let band = TitleBand {
+            holds_headers: true,
             height: Some(40.),
             leading_inset: 128.,
             trailing_inset: 157.,
@@ -279,6 +283,7 @@ mod tests {
                 top: true,
                 left: false,
                 right: true,
+                bottom: true,
             },
         );
         assert!(corners.top_right && corners.bottom_right);
@@ -293,6 +298,7 @@ mod tests {
                 top: false,
                 left: true,
                 right: false,
+                bottom: true,
             },
         );
         assert!(!corners.top_left && !corners.top_right && !corners.bottom_right);
@@ -312,6 +318,7 @@ mod tests {
                 top: true,
                 left: true,
                 right: true,
+                bottom: true,
             },
         );
         assert!(corners.top_left && corners.bottom_left);

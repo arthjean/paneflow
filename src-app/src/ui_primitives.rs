@@ -623,6 +623,17 @@ pub(crate) fn icon_button_frame(
     size: gpui::Size<Pixels>,
     lit: bool,
 ) -> Stateful<Div> {
+    still_icon_button_frame(element, size)
+        .when(lit, |button| {
+            button.bg(crate::app::constants::icon_button_background())
+        })
+        .child(button_hover())
+}
+
+pub(crate) fn still_icon_button_frame(
+    element: Stateful<Div>,
+    size: gpui::Size<Pixels>,
+) -> Stateful<Div> {
     element
         .flex_none()
         .w(size.width)
@@ -631,10 +642,6 @@ pub(crate) fn icon_button_frame(
         .items_center()
         .justify_center()
         .rounded(icon_button_radius(size.width.min(size.height)))
-        .when(lit, |button| {
-            button.bg(crate::app::constants::icon_button_background())
-        })
-        .child(button_hover())
 }
 
 pub(crate) fn squircle_skin(

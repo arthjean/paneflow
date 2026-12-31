@@ -242,7 +242,12 @@ impl PaneFlowApp {
             ui,
         );
         let margin = crate::app::sidebar::SIDEBAR_ROW_MARGIN_X;
-        let bubble_left = (self.sidebar_width() - margin - BUBBLE_WIDTH).max(margin);
+        let bubble_right_aligned = self.sidebar_width() - margin - BUBBLE_WIDTH;
+        let bubble_left = if self.tab_placement() == paneflow_config::schema::TabPlacement::Right {
+            bubble_right_aligned
+        } else {
+            bubble_right_aligned.max(margin)
+        };
         let bubble_bottom = if crate::app::sidebar::sidebar_is_compact(self.sidebar_width()) {
             BUBBLE_BOTTOM + SIDEBAR_FOOTER_HEIGHT
         } else {

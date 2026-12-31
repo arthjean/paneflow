@@ -72,6 +72,7 @@ mod tests {
             adaptive_color_palette: Some(true),
             reduce_motion: Some(false),
             interface_style: Some(InterfaceStyle::Classic),
+            tab_placement: Some(TabPlacement::Above),
             sidebar_tab_style: Some(InterfaceStyle::Rounded),
             activity_tab_style: Some(InterfaceStyle::Classic),
             sidebar_loader: Some(SidebarLoader::Helix),

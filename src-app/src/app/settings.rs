@@ -40,6 +40,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         self.workspace_menu_open = None;
+        self.tab_strip.close_sidebar();
         self.settings_section = Some(section);
         self.reset_settings_scroll();
         self.terminal_dropdown = None;

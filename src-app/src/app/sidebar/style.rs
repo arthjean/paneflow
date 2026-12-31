@@ -146,6 +146,12 @@ pub(in crate::app) fn sidebar_tab_surface(
     sidebar_focus_surface(ui, sidebar_tab_radius(), sidebar_selected_fill(ui), glass)
 }
 
+pub(super) fn sidebar_tab_fill(fill: gpui::Hsla) -> AnyElement {
+    let radius = sidebar_tab_radius();
+    with_tab_contour(|| crate::ui_primitives::squircle::squircle_fill(radius, fill))
+        .into_any_element()
+}
+
 pub(super) fn sidebar_focus_surface(
     ui: crate::theme::ColorPalette,
     radius: gpui::Pixels,
@@ -622,6 +628,32 @@ pub(super) fn sidebar_header_button(
     )
 }
 
+pub(super) fn sidebar_palette_button(
+    id: &'static str,
+    group: &'static str,
+    glyph: &'static str,
+    palette_open: bool,
+    ui: crate::theme::ColorPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let ink = sidebar_header_soft_ink(ui);
+    if palette_open {
+        return crate::ui_primitives::still_icon_button_frame(
+            div().id(id).debug_selector(move || id.into()),
+            gpui::size(
+                px(SIDEBAR_HEADER_BUTTON_WIDTH),
+                px(SIDEBAR_HEADER_BUTTON_HEIGHT),
+            ),
+        )
+        .child(sidebar_header_glyph(glyph, group, ink, ink));
+    }
+    sidebar_header_button(id, group, false).child(sidebar_header_glyph(
+        glyph,
+        group,
+        ink,
+        ui.text_color,
+    ))
+}
+
 pub(super) fn sidebar_header_soft_ink(ui: crate::theme::ColorPalette) -> gpui::Hsla {
     ui.text_muted_color
         .opacity(crate::app::constants::SIDEBAR_HEADER_ICON_OPACITY)
@@ -667,9 +699,7 @@ pub(super) fn sidebar_hover_revealed_glyph_button(
     ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
-    let group = SharedString::from(format!("{id}-hover"));
     let full_width = SIDEBAR_LANE_GLYPH_SIZE + trailing_space;
-    let selector = id.to_string();
     div()
         .flex_none()
         .w(px(full_width * reveal))
@@ -683,33 +713,45 @@ pub(super) fn sidebar_hover_revealed_glyph_button(
                 .h(px(SIDEBAR_ROW_LINE_HEIGHT))
                 .opacity(reveal)
                 .child(
-                    div()
-                        .id(id)
-                        .debug_selector(|| selector)
-                        .group(group.clone())
+                    sidebar_glyph_button(id, icon, label, ui, on_press)
                         .absolute()
                         .left(px(-SIDEBAR_GLYPH_HOVER_SIDE_INSET))
-                        .top(px((SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_GLYPH_HOVER_SIZE) / 2.))
-                        .size(px(SIDEBAR_GLYPH_HOVER_SIZE))
-                        .flex()
-                        .items_start()
-                        .justify_center()
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
-                        .on_activate(on_press)
-                        .child(crate::ui_primitives::button_hover())
-                        .child(
-                            svg()
-                                .size(px(SIDEBAR_LANE_GLYPH_SIZE))
-                                .mt(px(sidebar_lane_glyph_top()
-                                    - (SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_GLYPH_HOVER_SIZE) / 2.))
-                                .flex_none()
-                                .path(icon)
-                                .text_color(ui.text_muted_color)
-                                .group_hover(group, move |style| style.text_color(ui.text_color)),
-                        ),
+                        .top(px((SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_GLYPH_HOVER_SIZE) / 2.)),
                 ),
+        )
+}
+
+pub(super) fn sidebar_glyph_button(
+    id: SharedString,
+    icon: &'static str,
+    label: SharedString,
+    ui: crate::theme::ColorPalette,
+    on_press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let group = SharedString::from(format!("{id}-hover"));
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(|| selector)
+        .group(group.clone())
+        .size(px(SIDEBAR_GLYPH_HOVER_SIZE))
+        .flex()
+        .items_start()
+        .justify_center()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+        .on_activate(on_press)
+        .child(crate::ui_primitives::button_hover())
+        .child(
+            svg()
+                .size(px(SIDEBAR_LANE_GLYPH_SIZE))
+                .mt(px(sidebar_lane_glyph_top()
+                    - (SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_GLYPH_HOVER_SIZE) / 2.))
+                .flex_none()
+                .path(icon)
+                .text_color(ui.text_muted_color)
+                .group_hover(group, move |style| style.text_color(ui.text_color)),
         )
 }
 
@@ -1210,10 +1252,10 @@ mod tests {
     #[test]
     fn the_header_fits_whole_slots_after_the_brand_and_a_narrow_sidebar_shows_none() {
         use crate::app::sidebar::sidebar_title_action_slots as slots;
-        assert_eq!(slots(240., 0.), 6);
-        assert_eq!(slots(240., 100.), 5);
-        assert_eq!(slots(120., 0.), 1);
-        assert_eq!(slots(119.9, 0.), 0);
+        assert_eq!(slots(240., 0., 0.), 6);
+        assert_eq!(slots(240., 100., 0.), 5);
+        assert_eq!(slots(120., 0., 0.), 1);
+        assert_eq!(slots(119.9, 0., 0.), 0);
         assert!(sidebar_is_compact(119.9) && !sidebar_is_compact(120.));
     }
 

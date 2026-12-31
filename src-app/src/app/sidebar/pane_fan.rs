@@ -18,6 +18,7 @@ pub(super) const FAN_TILE_WIDTH: f32 = 24.;
 pub(super) const FAN_TILE_HEIGHT: f32 = SIDEBAR_ROW_LINE_HEIGHT;
 const FAN_BACK_SHRINK: f32 = 0.15;
 const FAN_STEP: f32 = 4.;
+const FAN_ROW_STEP: f32 = 0.4;
 
 const BOUNCE_PERIOD: Duration = Duration::from_millis(3_000);
 const BOUNCE_WAKE_MARGIN: Duration = Duration::from_millis(1);
@@ -225,6 +226,50 @@ pub(super) struct FanSlot {
     pub(super) top: f32,
     pub(super) width: f32,
     pub(super) height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FanLayout {
+    Column,
+    Row { width: f32, height: f32 },
+}
+
+impl FanLayout {
+    fn slots(self, count: usize) -> Vec<FanSlot> {
+        match self {
+            Self::Column => fan_slots(count),
+            Self::Row { width, height } => fan_row_slots(count, width, height),
+        }
+    }
+
+    fn extent(self, slots: &[FanSlot]) -> gpui::Size<f32> {
+        match self {
+            Self::Column => gpui::size(FAN_TILE_WIDTH, FAN_TILE_HEIGHT),
+            Self::Row { width, height } => gpui::size(
+                slots
+                    .last()
+                    .map_or(width, |last| (last.left + last.width).max(width)),
+                height,
+            ),
+        }
+    }
+}
+
+pub(super) fn fan_row_slots(count: usize, width: f32, height: f32) -> Vec<FanSlot> {
+    let last = count.saturating_sub(1).max(1) as f32;
+    (0..count)
+        .map(|depth| {
+            let depth = depth as f32;
+            let scale = 1. - FAN_BACK_SHRINK * depth / last;
+            let (tile_width, tile_height) = (width * scale, height * scale);
+            FanSlot {
+                left: depth * FAN_ROW_STEP * height + (width - tile_width) / 2.,
+                top: (height - tile_height) / 2.,
+                width: tile_width,
+                height: tile_height,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn fan_slots(count: usize) -> Vec<FanSlot> {
@@ -487,6 +532,7 @@ impl FanShuffles {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FanStyle {
+    pub(super) layout: FanLayout,
     pub(super) light: bool,
     pub(super) needs_input: Hsla,
     pub(super) errored: Hsla,
@@ -525,7 +571,8 @@ pub(super) fn render_pane_fan(
 ) -> AnyElement {
     let alert = alert.filter(|_| style.flagged);
     let ordered = &panes[..panes.len().min(FAN_MAX_TILES)];
-    let slots = fan_slots(ordered.len());
+    let slots = style.layout.slots(ordered.len());
+    let extent = style.layout.extent(&slots);
     let reduce_motion = crate::ui_primitives::reduce_motion();
     let target = ordered
         .iter()
@@ -555,8 +602,8 @@ pub(super) fn render_pane_fan(
         div()
             .relative()
             .flex_none()
-            .w(px(FAN_TILE_WIDTH))
-            .h(px(FAN_TILE_HEIGHT))
+            .w(px(extent.width))
+            .h(px(extent.height))
             .debug_selector(|| "sidebar-pane-fan".into())
             .children(
                 ordered
@@ -667,6 +714,20 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_cards_ends_at_the_edge_of_its_last_card() {
+        let layout = FanLayout::Row {
+            width: 23.,
+            height: 18.,
+        };
+        let width = |count| layout.extent(&layout.slots(count)).width;
+        assert_eq!(width(1), 23.);
+        assert!((width(2) - (23. + 7.2 - 1.725)).abs() < 0.001);
+        assert!((width(3) - (23. + 14.4 - 1.725)).abs() < 0.001);
+        let slots = layout.slots(3);
+        assert!(slots[0].left < slots[1].left && slots[1].left < slots[2].left);
+    }
+
+    #[test]
     fn a_working_tab_wears_the_working_dot_until_an_alert_takes_its_place() {
         let working = FanStyle {
             working: Some(gpui::yellow()),
@@ -692,6 +753,7 @@ mod tests {
 
     fn test_style(on_screen: bool) -> FanStyle {
         FanStyle {
+            layout: FanLayout::Column,
             light: false,
             needs_input: gpui::yellow(),
             errored: gpui::red(),

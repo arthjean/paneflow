@@ -131,6 +131,19 @@ impl SidebarTabDrag {
         }
     }
 
+    pub(super) fn tab_under(
+        &self,
+        tabs: impl IntoIterator<Item = u64>,
+        at: f32,
+        edge: f32,
+    ) -> Option<u64> {
+        tabs.into_iter().find(|id| {
+            self.rects
+                .get(id)
+                .is_some_and(|rect| at >= rect.top + edge && at < rect.top + rect.height - edge)
+        })
+    }
+
     fn slide_offset(&self, tab_id: u64, now: Instant) -> f32 {
         self.slides
             .get(&tab_id)

@@ -177,7 +177,8 @@ Section 4.9 lists what Classic changes.
 | --- | --- | --- | --- |
 | Window | Client-side decorations on every platform | Default 1200 by 800, minimum 800 by 500, corner radius 10, border 1, resize border 10, shadow black 0.4 blurred 5 when floating | `src-app/src/window_state.rs`, `src-app/src/app/constants.rs`, `src-app/src/window_chrome/csd.rs` |
 | Title bar | Drag region, the app icon (`icons/paneflow-app-icon.svg`, the Paneflow mark on every platform: two panes joined by one flowing stroke, warm orange at the top right cooling through pink and lavender to sky blue at the bottom left, a 96 px raster of the portable master, a 16 px glyph centered in a 20 px control) before the main menu while the sidebar shows, the main menu, the sidebar's actions (over a compact sidebar, the main menu alone, centered over the tiles, or after the traffic lights on macOS), workspace name, diff dock toggle, caption controls | Height max(1.75 rem, 32 px); control size 20; edge inset 8; control spacing 12; macOS brand padding 80 for the traffic lights | `src-app/src/window_chrome/title_bar.rs` |
-| Primary sidebar | Workspaces rail in Agents, navigation in Settings | The Workspaces rail is 240 wide by default and resizes by its right edge from 44 up to what leaves the main panel 200 px, collapsing below 22, with a detent on the default; the Settings navigation is a fixed 300; slides in 150 ms | `src-app/src/app/sidebar/mod.rs`, `src-app/src/app/sidebar/resize.rs`, `src-app/src/app/render.rs` |
+| Primary sidebar | Workspaces rail in Agents, navigation in Settings | The Workspaces rail sits on the left, or on the right when `tab_placement` is `right`, is 240 wide by default and resizes by the edge facing the panes from 44 up to what leaves the main panel 200 px, collapsing below 22, with a detent on the default; the Settings navigation is a fixed 300; slides in 150 ms | `src-app/src/app/sidebar/mod.rs`, `src-app/src/app/sidebar/resize.rs`, `src-app/src/app/render.rs` |
+| Tab bar | The tabs of the shown workspace when `tab_placement` is `above` or `below`: the title bar's leading controls, Show Activity, Command Palette, the workspace button, the tabs, then New tab | Full width, 38 high with 6 px kept on the window side, so tabs are 32 high; tabs are 240 wide and shrink to 80 before the bar scrolls, 4 px apart. The bar looks the same in Rounded and Classic, except its tabs, which follow **Sidebar tabs**. New tab is a 26 by 24 px header button with the hover of the others. Above, it takes the place of the title row: the panes start 4 px under it, and the window controls are 42 high so they end on the panes' top edge (a 1 px divider there in Classic). Below, the panes rise to the window top. The sidebar then opens over the panes on demand | `src-app/src/app/sidebar/tab_strip.rs` |
 | Main panel | The inset card that holds the pane grid or a Settings page | Inset 4 on right and bottom, and on the left only when the sidebar is hidden; radius 10; four corner masks painted in the shell color, transparent while a chrome material is active, so no surface inside the panel paints its own square background | `src-app/src/app/render.rs`, `src-app/src/window_chrome/mod.rs` |
 | Pane grid | Split tree of panes, one per workspace tab | Each pane is at least 80 px wide and tall. See 5.3 for spacing. | `src-app/src/layout/tree.rs`, `src-app/src/layout/render.rs` |
 | File tree | The full width of the dock's Files tab; inside a file tab, below its shared toolbar, to the right of the editor | Beside a file: width 256 by default, resized from 160 to 560 by its left edge (7 px hit area, 1 px visible rule, arrow keys step 16, Home and End jump to the bounds), never leaving less than 256 for the editor and staying at 160 when the dock cannot hold both; remembered in `window-state.json` as `files_tree_width` | `src-app/src/app/files_sidebar/mod.rs`, `src-app/src/app/files_sidebar/integration.rs` |
@@ -382,6 +383,7 @@ reporting no limits draws the bare track and never tints the capsule.
 | Usage bubble | 14 | circular, the surface contract of 4.9 | 1 px `text_color` at 0.12 and the surface shadow |
 | Primary sidebar workspace rows | 9 in Rounded, 8 in Classic | the fill and keyboard focus ring follow the Settings navigation corners | adjacent selections share a straight edge |
 | Primary sidebar tabs | Classic uses the 14 px design radius of **Star on GitHub** | Rounded uses capsules in Projects and Agents and 16 px corners in Activity | Hover, selection, and Glass follow the same contour |
+| Tab bar tabs | As the primary sidebar tabs | **Sidebar tabs** picks Classic, Rounded, or the interface style | The fill, hover, Glass, and 20 px close button are drawn by the sidebar's own builders (`sidebar_tab_surface`, `sidebar_tab_fill`, `sidebar_glyph_button`); the close button sits 6 px from the top, right, and bottom |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
 | Button hover, except window controls | 8, capped at half the shorter side | continuous corners in Classic and Rounded | New session centers a 28 px fill inside a 36 px target. The inset shrinks from 4 px to zero as the shorter side shrinks from 36 to 28 px. Smaller buttons use the full target. |
 | Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears at the right edge on heading hover. When the workspace has tabs, the fold chevron appears to its left in either fold state. Their slots keep the title in place. |
@@ -637,7 +639,7 @@ stays neutral when the runtime declares none or when several runtimes work in
 the row.
 
 In Settings, Interface, **Sidebar tabs** controls the tabs in Projects and
-Agents. **Activity tabs** controls the rows in **Show activity**. Both default
+Agents, and those of the tab bar above or below the panes. **Activity tabs** controls the rows in **Show activity**. Both default
 to **Follow interface**. Choosing Classic or Rounded overrides the shape for
 that view alone. Classic tabs use the continuous curve of **Star on GitHub**
 with its 14 px design radius, limited by the row height. Rounded gives
@@ -888,8 +890,8 @@ row, right-aligned 8 px inside the sidebar's edge
 (`SIDEBAR_TITLE_ACTIONS_INSET`), and fade and slide with the sidebar. From
 left to right: the activity button behind the Lucide `eye` glyph, the
 command palette button behind the Lucide `command`
-glyph (tooltip `Command palette` with its shortcut, lit while the palette is
-open), the hidden-space attention button when another space
+glyph (tooltip `Command palette` with its shortcut; it and the tab bar's
+workspace button stay at rest, without hover, while the palette is open), the hidden-space attention button when another space
 needs you, the space picker once a space is declared, the Customize sidebar menu
 behind a filter glyph, Open folder, and the New tab plus button. Every header
 button is 26 by 24 px at radius 5, the buttons touch, and each centers its

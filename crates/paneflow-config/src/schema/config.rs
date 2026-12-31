@@ -56,6 +56,8 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub interface_style: Option<InterfaceStyle>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub tab_placement: Option<TabPlacement>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub sidebar_tab_style: Option<InterfaceStyle>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub activity_tab_style: Option<InterfaceStyle>,
@@ -552,6 +554,10 @@ impl PaneFlowConfig {
         self.interface_style.unwrap_or_default()
     }
 
+    pub fn resolved_tab_placement(&self) -> TabPlacement {
+        self.tab_placement.unwrap_or_default()
+    }
+
     pub fn resolved_app_icon(&self) -> AppIcon {
         self.app_icon.unwrap_or_default()
     }
@@ -768,6 +774,42 @@ impl InterfaceStyle {
             Self::Classic => "classic",
             Self::Rounded => "rounded",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TabPlacement {
+    Above,
+    #[default]
+    Left,
+    Right,
+    Below,
+}
+
+impl TabPlacement {
+    pub const ALL: &'static [Self] = &[Self::Above, Self::Left, Self::Right, Self::Below];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Above => "Above",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Below => "Below",
+        }
+    }
+
+    pub fn wire_str(self) -> &'static str {
+        match self {
+            Self::Above => "above",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Below => "below",
+        }
+    }
+
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Above | Self::Below)
     }
 }
 
@@ -1077,6 +1119,28 @@ mod tests {
         assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
         let config: PaneFlowConfig = serde_json::from_str(r#"{"interface_style": 2}"#).unwrap();
         assert_eq!(config.resolved_interface_style(), InterfaceStyle::Classic);
+    }
+
+    #[test]
+    fn tabs_sit_in_the_left_sidebar_until_a_known_placement_says_otherwise() {
+        for json in [
+            r#"{}"#,
+            r#"{"tab_placement": "diagonal"}"#,
+            r#"{"tab_placement": 2}"#,
+        ] {
+            let config: PaneFlowConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(config.resolved_tab_placement(), TabPlacement::Left);
+        }
+    }
+
+    #[test]
+    fn every_tab_placement_round_trips_through_its_wire_name() {
+        for &placement in TabPlacement::ALL {
+            let json = serde_json::json!({ "tab_placement": placement.wire_str() });
+            let config: PaneFlowConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(config.tab_placement, Some(placement));
+            assert_eq!(serde_json::json!(placement), placement.wire_str());
+        }
     }
 
     #[test]

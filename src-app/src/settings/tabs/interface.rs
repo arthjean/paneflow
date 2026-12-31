@@ -1,7 +1,7 @@
 use gpui::{
     Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
 };
-use paneflow_config::schema::{BackgroundStyle, InterfaceStyle, SidebarLoader};
+use paneflow_config::schema::{BackgroundStyle, InterfaceStyle, SidebarLoader, TabPlacement};
 
 use crate::app::sidebar::loader::{LoaderLook, LoaderPreview};
 use crate::settings::components::{
@@ -52,6 +52,12 @@ impl PaneFlowApp {
             );
         }
         let (style_matched, style_rows) = card.into_rows();
+        let (tabs_matched, tabs_rows) = SearchCard::in_section("Tabs")
+            .row(
+                &search::TAB_PLACEMENT,
+                self.render_tab_placement_select(ink, ui, cx),
+            )
+            .into_rows();
         let loader = LoaderLook::of(&self.cached_config);
         let (loader_matched, loader_rows) = SearchCard::in_section("Sidebar loader")
             .row(
@@ -115,6 +121,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .child(section("Style", style_matched, style_rows))
+            .child(section("Tabs", tabs_matched, tabs_rows))
             .child(section("Sidebar loader", loader_matched, loader_rows))
             .child(section("Background", background_matched, background_rows))
             .child(section(
@@ -196,6 +203,77 @@ impl PaneFlowApp {
             ink,
             None,
             Text::new(copy.title),
+            Some(trigger.into_any_element()),
+        )
+        .into_any_element()
+    }
+
+    fn render_tab_placement_select(
+        &self,
+        ink: Ink,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        const DROPDOWN: GeneralDropdown = GeneralDropdown::TabPlacement;
+        let current = self.cached_config.resolved_tab_placement();
+        let is_open = self.general_dropdown == Some(DROPDOWN);
+        let title = search::TAB_PLACEMENT.title;
+        let mut trigger = select_trigger("tab-placement", title, is_open, ui)
+            .on_press(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.general_dropdown = (!is_open).then_some(DROPDOWN);
+                this.settings_focus.focus(window, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(crate::ui_primitives::BODY)
+                    .text_color(ui.text_color)
+                    .truncate()
+                    .child(current.label()),
+            )
+            .child(select_chevron(ui));
+        if is_open {
+            let mut menu = select_menu("tab-placement-list", ui).on_mouse_down_out(cx.listener(
+                |this, _, _w, cx| {
+                    if this.general_dropdown == Some(DROPDOWN) {
+                        this.general_dropdown = None;
+                        cx.notify();
+                    }
+                },
+            ));
+            for (idx, &placement) in TabPlacement::ALL.iter().enumerate() {
+                let label = placement.label();
+                menu = menu.option(
+                    select_option(("tab-placement", idx), label, current == placement, ui)
+                        .cursor(CursorStyle::Arrow)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(ui.text_color)
+                                .child(label),
+                        ),
+                    cx.listener(move |this, _: &(), _window, cx| {
+                        this.general_dropdown = None;
+                        this.persist_setting_or_revert(
+                            false,
+                            "tab_placement",
+                            serde_json::json!(placement),
+                            cx,
+                        );
+                    }),
+                );
+            }
+            trigger = trigger.child(deferred_select_menu(menu));
+        }
+        kit::row(
+            ink,
+            None,
+            Text::new(title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()

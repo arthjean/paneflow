@@ -14,8 +14,18 @@ use crate::{
     ui_primitives::{ROW_RADIUS, comet_spinner, squircle_skin},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BrandHome {
+    #[default]
+    TitleBar,
+    RightSidebar,
+    TabStrip,
+}
+
 pub struct TitleBar {
     should_move: bool,
+    pub(crate) brand_home: BrandHome,
+    pub(crate) menu_anchor_y: Option<gpui::Pixels>,
     pub workspace_name: Option<String>,
     pub app_icon_share: f32,
     pub sidebar_hidden_share: f32,
@@ -210,6 +220,8 @@ impl TitleBar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             should_move: false,
+            brand_home: BrandHome::default(),
+            menu_anchor_y: None,
             workspace_name: None,
             app_icon_share: 1.,
             sidebar_hidden_share: 0.,
@@ -240,7 +252,8 @@ impl TitleBar {
             MAIN_MENU_LABEL,
             was_open,
             self.main_menu_trigger_center.clone(),
-            crate::app::constants::title_bar_height(window.rem_size()),
+            self.menu_anchor_y
+                .unwrap_or_else(|| crate::app::constants::title_bar_height(window.rem_size())),
             move |anchor, cx| {
                 if let Some(entity) = toggle_main_menu_handle.upgrade() {
                     entity.update(cx, |_this, cx| {
@@ -259,12 +272,27 @@ impl TitleBar {
                 .child(self.render_main_menu_trigger(window, cx))
                 .into_any_element();
         }
-        let app_icon_share = self.app_icon_share.clamp(0., 1.);
-        let hidden_share = self.sidebar_hidden_share.clamp(0., 1.);
-        let brand_pl = traffic_lights_extent(window).unwrap_or_else(|| {
-            (TITLE_BAR_EDGE_INSET + (LONE_MENU_EDGE_INSET - TITLE_BAR_EDGE_INSET) * hidden_share)
-                .round()
-        });
+        let (app_icon_share, hidden_share) = match self.brand_home {
+            BrandHome::TitleBar => (
+                self.app_icon_share.clamp(0., 1.),
+                self.sidebar_hidden_share.clamp(0., 1.),
+            ),
+            BrandHome::RightSidebar => (1., 0.),
+            BrandHome::TabStrip => (1., 1.),
+        };
+        let ruled = self.panes_beside_menu || self.brand_home == BrandHome::TabStrip;
+        let brand_pl = match self.brand_home {
+            BrandHome::TitleBar => traffic_lights_extent(window).unwrap_or_else(|| {
+                (TITLE_BAR_EDGE_INSET
+                    + (LONE_MENU_EDGE_INSET - TITLE_BAR_EDGE_INSET) * hidden_share)
+                    .round()
+            }),
+            BrandHome::RightSidebar => TITLE_BAR_EDGE_INSET,
+            BrandHome::TabStrip if self.menu_anchor_y.is_none() => {
+                traffic_lights_extent(window).unwrap_or(TITLE_BAR_EDGE_INSET)
+            }
+            BrandHome::TabStrip => TITLE_BAR_EDGE_INSET,
+        };
         let tab_gap = (MENU_TAB_GAP + (RULED_MENU_TAB_GAP - MENU_TAB_GAP) * hidden_share).round();
         let brand = div()
             .map(|brand| {
@@ -295,7 +323,7 @@ impl TitleBar {
                     .flex_none()
                     .w(tab_gap)
                     .h(MENU_RULE_HEIGHT)
-                    .when(self.panes_beside_menu && hidden_share > 0., |gap| {
+                    .when(ruled && hidden_share > 0., |gap| {
                         gap.child(
                             div()
                                 .debug_selector(|| "title-bar-menu-rule".into())
@@ -693,7 +721,7 @@ const MENU_RULE_HEIGHT: gpui::Pixels = px(16.);
 
 const TRAFFIC_LIGHTS_EXTENT: gpui::Pixels = px(80.);
 
-fn traffic_lights_extent(window: &Window) -> Option<gpui::Pixels> {
+pub(crate) fn traffic_lights_extent(window: &Window) -> Option<gpui::Pixels> {
     (cfg!(target_os = "macos") && !window.is_fullscreen()).then_some(TRAFFIC_LIGHTS_EXTENT)
 }
 

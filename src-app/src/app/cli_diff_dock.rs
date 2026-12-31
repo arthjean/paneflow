@@ -739,7 +739,7 @@ impl PaneFlowApp {
         } else {
             self.rendered_dock_reveal(window)
         };
-        if flush_shell {
+        if flush_shell && self.tab_placement() != paneflow_config::schema::TabPlacement::Above {
             self.diff_dock.title_bar_zone_left =
                 Some(title_bar_zone_left(grid, available_width, width, reveal));
         }

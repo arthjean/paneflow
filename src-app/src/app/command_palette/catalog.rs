@@ -1,5 +1,5 @@
 use gpui::{Context, Window};
-use paneflow_config::schema::BackgroundStyle;
+use paneflow_config::schema::{BackgroundStyle, TabPlacement};
 use serde_json::{Value, json};
 
 use paneflow_config::schema::SpaceId;
@@ -33,6 +33,7 @@ pub(crate) enum Scope {
     ThemeMode,
     InterfaceStyle,
     BackgroundStyle,
+    TabPlacement,
     Workspace,
     Space,
     MoveToSpace,
@@ -198,6 +199,7 @@ impl Scope {
             Scope::ThemeMode => "Theme mode",
             Scope::InterfaceStyle => "Interface style",
             Scope::BackgroundStyle => "Background style",
+            Scope::TabPlacement => "Tab placement",
             Scope::Workspace => "Workspace",
             Scope::Space => "Space",
             Scope::MoveToSpace => "Destination space",
@@ -255,6 +257,7 @@ impl Scope {
             Scope::ThemeMode => mode_values(app),
             Scope::InterfaceStyle => interface_style_values(app),
             Scope::BackgroundStyle => background_style_values(app),
+            Scope::TabPlacement => tab_placement_values(app),
             Scope::Workspace => workspace_values(app),
             Scope::Space => space_values(app),
             Scope::MoveToSpace => move_to_space_values(app),
@@ -343,6 +346,22 @@ fn background_style_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
             label: style.label().to_string(),
             current: current == style,
             apply: Apply::BackgroundStyle(style),
+        })
+        .collect()
+}
+
+fn tab_placement_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
+    let current = app.cached_config.resolved_tab_placement();
+    TabPlacement::ALL
+        .iter()
+        .map(|&placement| ScopeValue {
+            label: placement.label().to_string(),
+            current: current == placement,
+            apply: Apply::Setting {
+                key: "tab_placement",
+                nested: false,
+                value: json!(placement.wire_str()),
+            },
         })
         .collect()
 }
@@ -1325,6 +1344,14 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Scope(Scope::BackgroundStyle),
     },
     Command {
+        label: "Tab placement",
+        icon: Some("icons/palette/layers-01.svg"),
+        keywords: "appearance tabs bar sidebar above below left right top bottom horizontal vertical",
+        needs: Needs::Always,
+        section: Section::Appearance,
+        kind: Kind::Scope(Scope::TabPlacement),
+    },
+    Command {
         label: "Terminal font",
         icon: Some("icons/palette/text-square.svg"),
         keywords: "typeface family appearance",
@@ -1855,6 +1882,7 @@ mod tests {
             Scope::ThemeMode,
             Scope::InterfaceStyle,
             Scope::BackgroundStyle,
+            Scope::TabPlacement,
             Scope::Workspace,
             Scope::Space,
             Scope::MoveToSpace,

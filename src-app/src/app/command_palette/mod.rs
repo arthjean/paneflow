@@ -693,6 +693,14 @@ impl PaneFlowApp {
         self.enter_palette_scope(Scope::MoveToSpace, cx);
     }
 
+    pub(crate) fn open_workspace_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_command_palette(window, cx);
+        if self.command_palette_open {
+            self.command_palette_section = None;
+            self.enter_palette_scope(Scope::Workspace, cx);
+        }
+    }
+
     fn enter_palette_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.command_palette_section = Some(section);
         self.command_palette_scope = None;

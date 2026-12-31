@@ -42,12 +42,18 @@ fn anchored_menu<A: Clone + 'static>(
     cx: &mut gpui::App,
 ) -> AnyElement {
     let ui = crate::theme::active_palette();
-    let width = menu.size(window).width;
+    let gpui::Size { width, height } = menu.size(window);
     let win_size = window.window_bounds().get_bounds().size;
     let desired_left = anchor.x - px(12.);
     let max_left = (win_size.width - width - px(4.)).max(px(4.));
     let left = desired_left.clamp(px(4.), max_left);
-    let top = anchor.y + px(4.);
+    let below = anchor.y + px(4.);
+    let above = anchor.y - px(4.) - height;
+    let top = if below + height > win_size.height && above >= px(4.) {
+        above
+    } else {
+        below
+    };
     let panel = menu
         .render(id, handlers, ui, window, cx)
         .occlude()
