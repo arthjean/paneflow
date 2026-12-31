@@ -24,6 +24,7 @@ mod drags;
 mod files;
 mod forwards;
 mod grid;
+mod links;
 mod tabs;
 
 const PATIENCE: Duration = Duration::from_secs(60);

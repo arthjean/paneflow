@@ -64,6 +64,7 @@ pub(crate) const EDITOR_MENU_ENTRIES: &[EditorMenuEntry] = &[
     },
 ];
 
+pub(super) const COPY_WORKSPACE_LINK: &str = "Copy Workspace Link";
 pub(super) const CLOSE_OTHER_WORKSPACES: &str = "Close Other Workspaces";
 const SPACE_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -82,6 +83,7 @@ pub(crate) enum WorkspaceMenuAction {
     },
     Reveal,
     CopyPath,
+    CopyLink,
     CustomButtons,
     MoveToSpace(Option<paneflow_config::schema::SpaceId>),
     MoveToNewSpace,
@@ -322,6 +324,7 @@ impl PaneFlowApp {
                 None => MenuItem::disabled(label),
             };
             menu.item(item.icon(icon::FOLDER_OPEN).mnemonic('f'))
+                .separator()
         } else {
             menu.item(
                 MenuItem::new("New Tab at Workspace Root", WorkspaceMenuAction::NewRootTab)
@@ -342,39 +345,45 @@ impl PaneFlowApp {
                     .mnemonic('p'),
             )
         };
-        menu.separator()
-            .item(
-                MenuItem::new("Manage Custom Buttons…", WorkspaceMenuAction::CustomButtons)
-                    .icon(icon::PREFERENCES)
-                    .mnemonic('b'),
-            )
-            .items((!self.cached_config.spaces.is_empty()).then(|| {
-                MenuItem::submenu("Move to Space", self.space_menu(idx))
-                    .icon(icon::MOVE_TO_SPACE)
-                    .mnemonic('s')
-            }))
-            .separator()
-            .items(unread.then(|| {
-                MenuItem::new("Mark as Read", WorkspaceMenuAction::MarkRead)
-                    .icon(icon::MARK_READ)
-                    .mnemonic('a')
-            }))
-            .item(mute.mnemonic('m'))
-            .separator()
-            .items(self.detached_submenu(idx, cx).map(|terminals| {
-                MenuItem::submenu("Detached Terminals", terminals)
-                    .icon(icon::TERMINAL)
-                    .mnemonic('d')
-            }))
-            .item(MenuItem::new("Close Workspace", WorkspaceMenuAction::Close).icon(icon::CLOSE))
-            .item(
-                if self.workspaces_beside(workspace.id).is_empty() {
-                    MenuItem::disabled(CLOSE_OTHER_WORKSPACES)
-                } else {
-                    MenuItem::new(CLOSE_OTHER_WORKSPACES, WorkspaceMenuAction::CloseOthers)
-                }
-                .id("workspace-menu-close-others"),
-            )
+        menu.item(
+            MenuItem::new(COPY_WORKSPACE_LINK, WorkspaceMenuAction::CopyLink)
+                .id("workspace-menu-copy-link")
+                .icon(icon::COPY)
+                .mnemonic('l'),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Manage Custom Buttons…", WorkspaceMenuAction::CustomButtons)
+                .icon(icon::PREFERENCES)
+                .mnemonic('b'),
+        )
+        .items((!self.cached_config.spaces.is_empty()).then(|| {
+            MenuItem::submenu("Move to Space", self.space_menu(idx))
+                .icon(icon::MOVE_TO_SPACE)
+                .mnemonic('s')
+        }))
+        .separator()
+        .items(unread.then(|| {
+            MenuItem::new("Mark as Read", WorkspaceMenuAction::MarkRead)
+                .icon(icon::MARK_READ)
+                .mnemonic('a')
+        }))
+        .item(mute.mnemonic('m'))
+        .separator()
+        .items(self.detached_submenu(idx, cx).map(|terminals| {
+            MenuItem::submenu("Detached Terminals", terminals)
+                .icon(icon::TERMINAL)
+                .mnemonic('d')
+        }))
+        .item(MenuItem::new("Close Workspace", WorkspaceMenuAction::Close).icon(icon::CLOSE))
+        .item(
+            if self.workspaces_beside(workspace.id).is_empty() {
+                MenuItem::disabled(CLOSE_OTHER_WORKSPACES)
+            } else {
+                MenuItem::new(CLOSE_OTHER_WORKSPACES, WorkspaceMenuAction::CloseOthers)
+            }
+            .id("workspace-menu-close-others"),
+        )
     }
 
     fn space_menu(&self, idx: usize) -> ActionMenu<WorkspaceMenuAction> {
@@ -557,6 +566,11 @@ impl PaneFlowApp {
             }
             WorkspaceMenuAction::Reveal => self.reveal_workspace_in_file_manager(idx, cx),
             WorkspaceMenuAction::CopyPath => self.copy_workspace_path(idx, cx),
+            WorkspaceMenuAction::CopyLink => {
+                if let Some(workspace) = self.workspaces.get(idx).map(|ws| ws.id) {
+                    self.copy_workspace_link(workspace, cx);
+                }
+            }
             WorkspaceMenuAction::CustomButtons => self.open_custom_buttons_modal(idx, window, cx),
             WorkspaceMenuAction::MoveToSpace(space) => {
                 self.move_workspace_to_space(idx, space.clone(), window, cx);

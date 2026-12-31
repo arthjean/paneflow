@@ -699,6 +699,7 @@ impl RemoteHosts {
                             if matches!(
                                 event,
                                 TerminalEvent::SelectionCopied
+                                    | TerminalEvent::OpenWorkspaceLink(_)
                                     | TerminalEvent::Notice(_)
                                     | TerminalEvent::NoticeOver(_)
                             ) {

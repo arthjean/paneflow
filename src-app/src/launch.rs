@@ -221,8 +221,16 @@ pub(crate) fn run() {
     if external_open::is_open_url_helper_invocation(&args) {
         std::process::exit(external_open::run_open_url_helper_from_args(&args));
     }
-    let invocation = Invocation::of(&args);
-    let is_update_and_exit = matches!(invocation, None | Some(Invocation::Unknown))
+    let link = crate::app::workspace_links::asked_at_launch(&args);
+    if let Some(link) = link {
+        if crate::app::workspace_links::was_taken_by_the_open_window(link) {
+            std::process::exit(0);
+        }
+        crate::app::workspace_links::open_once_shown(link);
+    }
+    let invocation = Invocation::of(&args).filter(|_| link.is_none());
+    let is_update_and_exit = link.is_none()
+        && matches!(invocation, None | Some(Invocation::Unknown))
         && args.iter().any(|a| a == "--update-and-exit");
 
     #[cfg(windows)]
@@ -312,9 +320,14 @@ pub(crate) fn run() {
 
     let _timer_resolution = app::win_timer::high_resolution_timer();
 
-    application()
-        .with_assets(assets::Assets)
-        .run(move |cx: &mut App| {
+    let application = application().with_assets(assets::Assets);
+    #[cfg(target_os = "macos")]
+    application.on_open_urls(|links| {
+        links
+            .iter()
+            .for_each(|link| crate::app::workspace_links::open_once_shown(link));
+    });
+    application.run(move |cx: &mut App| {
             startup_trace::mark("gpui_app_ready");
             let config = paneflow_config::loader::load_config();
             startup_trace::mark("config_loaded");

@@ -382,6 +382,32 @@ fn a_local_page_of_a_remote_pane_is_asked_for_through_a_forward(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_workspace_link_opens_in_the_window(cx: &mut gpui::TestAppContext) {
+    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&asked);
+    cx.update(|_, cx| {
+        cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| {
+            if let TerminalEvent::OpenWorkspaceLink(link) = event {
+                seen.borrow_mut().push(link.clone());
+            }
+        })
+        .detach();
+    });
+    terminal.update(cx, |view, _| {
+        view.open_url = |url| panic!("{url} left the window");
+    });
+    let link = "paneflow://workspace/4?host=ab";
+    paint(&terminal, cx, &format!("\x1b[2J\x1b[3;1H{link}\x1b[5;1H1"));
+    let position = at(&terminal, cx, 2, 1.5);
+    cx.simulate_mouse_move(position, None, link_modifiers());
+    cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
+    cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
+    settle_until(cx, "the asked workspace", |_| !asked.borrow().is_empty());
+    assert_eq!(*asked.borrow(), [link]);
+}
+
+#[gpui::test]
 fn a_file_link_of_a_remote_pane_is_asked_for_on_its_host(cx: &mut gpui::TestAppContext) {
     let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));

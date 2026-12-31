@@ -21,7 +21,7 @@ impl Lab<'_> {
         self.cx.run_until_parked();
     }
 
-    fn choose(&mut self, row: &str, entry: &str) {
+    pub(super) fn choose(&mut self, row: &str, entry: &str) {
         self.right_click(row);
         self.click(entry);
     }
@@ -70,7 +70,7 @@ impl Lab<'_> {
             .update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
     }
 
-    fn heading(&self) -> String {
+    pub(super) fn heading(&self) -> String {
         format!("remote-{LAB}-{}", self.workspace)
     }
 

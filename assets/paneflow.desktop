@@ -1,10 +1,11 @@
 [Desktop Entry]
 Name=PaneFlow
 Comment=Native terminal multiplexer for coding agents
-Exec=paneflow
+Exec=paneflow %u
 Icon=paneflow
 Terminal=false
 Type=Application
 Categories=System;TerminalEmulator;
 Keywords=terminal;coding-agents;ai-agents;claude-code;codex;opencode;rust;gpui;
+MimeType=x-scheme-handler/paneflow;
 StartupWMClass=paneflow

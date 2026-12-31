@@ -9,7 +9,7 @@ impl PaneFlowApp {
         let Some(home) = paneflow_home::paneflow_home() else {
             return;
         };
-        let (sender, commands) = smol::channel::unbounded();
+        let (sender, commands) = window_link::requests();
         if let Some(asked) = crate::tray::command_asked_at_launch() {
             let _ = sender.try_send(asked);
         }
@@ -42,6 +42,10 @@ impl PaneFlowApp {
             WindowCommand::Show => true,
             WindowCommand::CheckForUpdates => {
                 self.request_update_check(cx);
+                true
+            }
+            WindowCommand::OpenLink(link) => {
+                self.open_workspace_link(&link, cx);
                 true
             }
             WindowCommand::Settings => {

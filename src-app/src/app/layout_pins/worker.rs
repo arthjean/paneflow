@@ -1127,6 +1127,7 @@ fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offer
         app.handle_layout_incoming(
             crate::app::layout_bridge::client::Incoming::Connected(Box::new(
                 crate::app::layout_bridge::client::Connected {
+                    machine: None,
                     server: None,
                     rows: rows.workspaces,
                     views: vec![
@@ -3240,6 +3241,7 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
                 })
                 .collect();
             Incoming::Connected(Box::new(Connected {
+                machine: None,
                 server: None,
                 rows: listed.workspaces,
                 views,

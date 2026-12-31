@@ -1,7 +1,7 @@
 use gpui::{Pixels, Point, Stateful};
 use paneflow_layout::{Slot, TabId, Workspace as RemoteLayout};
 
-use super::context_menu::CLOSE_OTHER_WORKSPACES;
+use super::context_menu::{CLOSE_OTHER_WORKSPACES, COPY_WORKSPACE_LINK};
 use super::detached::REMOTE_NOT_CONNECTED;
 use super::drag_row::DragSpot;
 use super::drop::GroupKey;
@@ -62,6 +62,7 @@ enum RemoteRowAction {
     MarkRead,
     CloseSession,
     CloseOtherSessions,
+    CopyLink,
 }
 
 fn named_pane(tab: &paneflow_layout::Tab) -> Option<Slot<'_>> {
@@ -1026,6 +1027,12 @@ impl PaneFlowApp {
                 }))
                 .separator()
                 .item(
+                    MenuItem::new(COPY_WORKSPACE_LINK, RemoteRowAction::CopyLink)
+                        .id("remote-menu-copy-link")
+                        .icon(icon::COPY)
+                        .mnemonic('l'),
+                )
+                .item(
                     MenuItem::new("Close Workspace", RemoteRowAction::CloseSession)
                         .id("remote-menu-close")
                         .icon(icon::CLOSE),
@@ -1083,6 +1090,7 @@ impl PaneFlowApp {
                 let records = self.remote_hosts.records_in(&row.at, row.tab);
                 self.mark_records(&records, unread, cx);
             }
+            RemoteRowAction::CopyLink => self.copy_remote_workspace_link(&row.at, cx),
             RemoteRowAction::CloseSession => self.close_remote_workspace(row.at.clone(), cx),
             RemoteRowAction::CloseOtherSessions => {
                 self.ask_to_close_the_remote_others(row.at.clone(), cx);

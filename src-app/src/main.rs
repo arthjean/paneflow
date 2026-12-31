@@ -406,6 +406,7 @@ struct PaneFlowApp {
     branch_prompt_focus: FocusHandle,
     recent_workspaces: Vec<app::recents::RecentWorkspace>,
     star_prompt: app::star_prompt::StarPrompt,
+    followed_link: Option<gpui::Task<()>>,
     onboarding: app::onboarding::OnboardingView,
     welcome_focus: FocusHandle,
     clone_repo: Option<app::clone_repo::CloneRepoState>,

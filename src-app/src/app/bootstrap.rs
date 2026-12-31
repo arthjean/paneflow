@@ -521,6 +521,7 @@ impl PaneFlowApp {
             branch_prompt_focus: cx.focus_handle(),
             recent_workspaces,
             star_prompt: crate::app::star_prompt::load(),
+            followed_link: None,
             onboarding,
             welcome_focus: cx.focus_handle(),
             clone_repo: None,

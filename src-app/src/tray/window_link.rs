@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::Listener as _;
@@ -7,11 +9,12 @@ use interprocess::local_socket::{Listener, Stream};
 
 const PATIENCE: Duration = Duration::from_secs(3);
 const ACCEPT_RETRY: Duration = Duration::from_millis(200);
-const MAX_REQUEST: u64 = 64;
+const MAX_REQUEST: u64 = 4 * 1024;
 const PING: &str = "ping";
+const OPEN_LINK: &str = "open-link ";
 const TAKEN: &[u8] = b"ok\n";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WindowCommand {
     Show,
     CheckForUpdates,
@@ -19,6 +22,18 @@ pub(crate) enum WindowCommand {
     Quit,
     QuitBesideTheServer,
     ConfirmQuit,
+    OpenLink(String),
+}
+
+type Requests = (
+    smol::channel::Sender<WindowCommand>,
+    smol::channel::Receiver<WindowCommand>,
+);
+
+static REQUESTS: LazyLock<Requests> = LazyLock::new(smol::channel::unbounded);
+
+pub(crate) fn requests() -> Requests {
+    REQUESTS.clone()
 }
 
 impl WindowCommand {
@@ -31,18 +46,22 @@ impl WindowCommand {
         Self::ConfirmQuit,
     ];
 
-    pub(super) const fn name(self) -> &'static str {
-        match self {
+    pub(super) fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Show => "show",
             Self::CheckForUpdates => "check-for-updates",
             Self::Settings => "settings",
             Self::Quit => "quit",
             Self::QuitBesideTheServer => "quit-beside-the-server",
             Self::ConfirmQuit => "confirm-quit",
-        }
+            Self::OpenLink(link) => return Cow::Owned(format!("{OPEN_LINK}{link}")),
+        })
     }
 
     pub(super) fn named(name: &str) -> Option<Self> {
+        if let Some(link) = name.strip_prefix(OPEN_LINK) {
+            return Some(Self::OpenLink(link.to_owned()));
+        }
         Self::ALL.into_iter().find(|command| command.name() == name)
     }
 }
@@ -98,8 +117,8 @@ pub(super) fn window_is_open(home: &Path) -> bool {
     ask_for(home, PING).is_ok()
 }
 
-pub(super) fn ask(home: &Path, command: WindowCommand) -> io::Result<()> {
-    ask_for(home, command.name())
+pub(crate) fn ask(home: &Path, command: &WindowCommand) -> io::Result<()> {
+    ask_for(home, &command.name())
 }
 
 fn ask_for(home: &Path, name: &str) -> io::Result<()> {
@@ -135,13 +154,14 @@ mod tests {
     fn a_window_takes_the_commands_it_knows_and_a_ping_reaches_no_one() {
         let home = tempfile::tempdir().unwrap();
         assert!(!window_is_open(home.path()));
-        assert!(ask(home.path(), WindowCommand::Show).is_err());
+        assert!(ask(home.path(), &WindowCommand::Show).is_err());
         let (sender, commands) = smol::channel::unbounded();
         serve(home.path(), sender).unwrap();
         assert!(window_is_open(home.path()));
         assert!(commands.is_empty());
-        for command in WindowCommand::ALL {
-            ask(home.path(), command).unwrap();
+        let link = WindowCommand::OpenLink("paneflow://workspace/1?host=ab".into());
+        for command in WindowCommand::ALL.into_iter().chain([link]) {
+            ask(home.path(), &command).unwrap();
             assert_eq!(commands.try_recv(), Ok(command));
         }
         assert!(ask_for(home.path(), "format-disk").is_err());

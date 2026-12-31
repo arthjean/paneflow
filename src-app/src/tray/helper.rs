@@ -268,10 +268,11 @@ impl Helper {
     }
 
     fn on_the_window(&self, command: WindowCommand) -> io::Result<()> {
-        if window_link::ask(&self.home, command).is_ok() {
+        if window_link::ask(&self.home, &command).is_ok() {
             return Ok(());
         }
-        let arguments = [OsStr::new(ACTION_FLAG), OsStr::new(command.name())];
+        let command = command.name();
+        let arguments = [OsStr::new(ACTION_FLAG), OsStr::new(&*command)];
         spawn_apart(&self.owner.program, &arguments, &self.home, Stdio::null())
     }
 
@@ -281,7 +282,7 @@ impl Helper {
         } else {
             (WindowCommand::Quit, quit_without_a_window(&self.home))
         };
-        if window_link::ask(&self.home, command).is_ok() {
+        if window_link::ask(&self.home, &command).is_ok() {
             return Ok(());
         }
         match without_a_window {

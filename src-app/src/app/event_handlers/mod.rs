@@ -470,6 +470,9 @@ impl PaneFlowApp {
             }
             terminal::TerminalEvent::OpenForwardedPage(_)
             | terminal::TerminalEvent::OpenRemoteFile(_) => {}
+            terminal::TerminalEvent::OpenWorkspaceLink(link) => {
+                self.open_workspace_link(link, cx);
+            }
             terminal::TerminalEvent::RemoteSessionMissing => cx.notify(),
             terminal::TerminalEvent::HostLinkResolved => {
                 self.refresh_owned_sessions(cx);

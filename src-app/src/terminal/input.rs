@@ -1225,6 +1225,12 @@ impl TerminalView {
                     if asked.unwrap_or(true) || !link.is_openable {
                         return;
                     }
+                    if crate::app::workspace_links::names_a_workspace(&link.uri) {
+                        let _ = this.update(cx, |_, cx| {
+                            cx.emit(TerminalEvent::OpenWorkspaceLink(link.uri));
+                        });
+                        return;
+                    }
                     let forwarded = remote
                         .then(|| crate::port_forward::Address::of_a_local_page(&link.uri))
                         .flatten();

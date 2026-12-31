@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
-const WEB_LINK: &str = r#"(mailto:|gemini://|gopher://|https://|http://|news:|git://|ssh:|ftp://|ipfs:|ipns:|magnet:)[^\x00-\x1f\x7f-\x9f<>"\s{}\^⟨⟩`']+"#;
+const WEB_LINK: &str = r#"(mailto:|gemini://|gopher://|https://|http://|news:|git://|ssh:|ftp://|ipfs:|ipns:|magnet:|paneflow://workspace/)[^\x00-\x1f\x7f-\x9f<>"\s{}\^⟨⟩`']+"#;
 
-const OPENABLE_SCHEMES: [&str; 12] = [
+const OPENABLE_SCHEMES: [&str; 13] = [
     "http://",
     "https://",
     "mailto:",
@@ -15,6 +15,7 @@ const OPENABLE_SCHEMES: [&str; 12] = [
     "ipfs:",
     "ipns:",
     "magnet:",
+    "paneflow://workspace/",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

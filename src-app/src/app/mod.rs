@@ -79,6 +79,7 @@ pub(crate) mod wake;
 pub mod welcome;
 pub mod win_timer;
 pub mod window;
+pub mod workspace_links;
 pub mod workspace_ops;
 pub mod worktree_remove;
 

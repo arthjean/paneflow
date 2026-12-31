@@ -105,6 +105,7 @@ impl Request {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Connected {
     pub(crate) server: Option<HostInstanceToken>,
+    pub(crate) machine: Option<String>,
     pub(crate) rows: Vec<WorkspaceRow>,
     pub(crate) views: Vec<WorkspaceView>,
     pub(crate) limits: paneflow_layout::Limits,
@@ -423,6 +424,7 @@ impl LayoutLink {
                     .inspect(|_| attach_the_shown_workspace(&link, shown))
                     .map(|connected| Connected {
                         server: crate::terminal::host_link::server_at(&link),
+                        machine: machine_of(&link),
                         ..connected
                     })
                     .and_then(|connected| Ok((connected, read_keymap(&link)?)));
@@ -479,6 +481,11 @@ impl Drop for LayoutLink {
         }
         self.shared.ready.notify_all();
     }
+}
+
+fn machine_of(link: &Link) -> Option<String> {
+    let status = call(link, "server.status", json!({})).ok()?;
+    status["host_id"].as_str().map(str::to_owned)
 }
 
 fn call(link: &Link, method: &str, params: Value) -> Result<Value, LinkError> {
@@ -559,6 +566,7 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
     }
     let rows = bootstrap.workspaces;
     Ok(Connected {
+        machine: None,
         server: None,
         rows,
         views,

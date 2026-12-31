@@ -80,6 +80,7 @@ pub(crate) struct RemoteHost {
     connection: Arc<Mutex<()>>,
     generation: u64,
     server: Option<HostInstanceToken>,
+    machine: Option<String>,
     control: Option<Link>,
     shortcuts: ShortcutTable,
     forwards: forwards::Forwards,
@@ -124,6 +125,7 @@ impl RemoteHost {
             connection: Arc::default(),
             generation: 0,
             server: None,
+            machine: None,
             control: None,
             shortcuts: ShortcutTable::default(),
             forwards: Default::default(),
@@ -141,6 +143,10 @@ impl RemoteHost {
             error: None,
             unsaid: Vec::new(),
         }
+    }
+
+    pub(crate) fn machine(&self) -> Option<&str> {
+        self.machine.as_deref().or(self.host.host_id.as_deref())
     }
 
     pub(crate) fn is_dialed(&self) -> bool {
@@ -340,6 +346,7 @@ impl RemoteHost {
     fn receive(&mut self, incoming: Incoming) -> Received {
         if let Incoming::Connected(connected) = &incoming {
             self.follow_the_new_link(connected.server.clone());
+            self.machine.clone_from(&connected.machine);
         }
         let sync = &mut self.sync;
         match incoming {

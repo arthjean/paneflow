@@ -1685,6 +1685,7 @@ pub enum TerminalEvent {
     OpenMarkdownPath(std::path::PathBuf),
     OpenForwardedPage(crate::port_forward::Address),
     OpenRemoteFile(String),
+    OpenWorkspaceLink(String),
     OpenCodePath {
         path: std::path::PathBuf,
         line: Option<u32>,
