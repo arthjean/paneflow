@@ -60,16 +60,7 @@ impl PaneFlowApp {
             })
             .group(group_name.clone())
             .when(!compact, |shell| {
-                shell
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
-                            this.sidebar_tab_drag.drops.press(ws_id, e.position);
-                        }),
-                    )
-                    .on_drag(WorkspaceDrag { id: ws_id }, |_, _, _, cx| {
-                        cx.new(|_| gpui::EmptyView)
-                    })
+                drag_row::drags_a_workspace(shell, ws_id, cx)
             })
             .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.sidebar_selection_click(SidebarRow::Folder(idx), e.modifiers(), window, cx)

@@ -344,19 +344,13 @@ impl PaneFlowApp {
                 self.with_tab_card(shell, tab_hover_card::CardKey::Row(tab_key))
             })
             .group(tab_group.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, _window, _cx| {
-                    this.sidebar_tab_drag.press(tab_id, e.position);
-                }),
-            )
-            .on_drag(
-                TabDrag {
+            .map(|shell| {
+                let drag = TabDrag {
                     workspace_id: ws_id,
                     tab_id,
-                },
-                |_drag, _offset, _window, cx| cx.new(|_| gpui::EmptyView),
-            )
+                };
+                drag_row::drags_a_tab(shell, drag, |at| at, cx)
+            })
             .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if this.sidebar_selection_click(

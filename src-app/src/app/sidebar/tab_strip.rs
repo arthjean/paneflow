@@ -798,21 +798,11 @@ impl PaneFlowApp {
             }
         };
         let dress = |shell: Stateful<gpui::Div>| {
-            card(shell)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.sidebar_tab_drag.press(tab_id, transposed(e.position));
-                    }),
-                )
-                .on_drag(
-                    TabDrag {
-                        workspace_id: ws_id,
-                        tab_id,
-                    },
-                    |_, _, _, cx| cx.new(|_| gpui::EmptyView),
-                )
+            let drag = TabDrag {
+                workspace_id: ws_id,
+                tab_id,
+            };
+            drag_row::drags_a_tab(kept_from_the_bar(card(shell)), drag, transposed, cx)
                 .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     let Some((ws_idx, tab_idx)) = this.sidebar_tab_position(tab_id) else {
@@ -848,7 +838,6 @@ impl PaneFlowApp {
         };
         let body = self.render_strip_tab_face(face, ui, dress, close);
 
-        let app = cx.weak_entity();
         let measured = !self.tab_strip.sidebar_open;
         strip_slot(&tab_id.to_string(), tab_id, neighbors, ui, cx)
             .child(body)
@@ -861,29 +850,7 @@ impl PaneFlowApp {
                 }
             })
             .when(measured, |slot| {
-                slot.child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            let _ = app.update(cx, |this, _| {
-                                if tab_idx == 0 {
-                                    this.sidebar_tab_drag.drops.clear_groups();
-                                }
-                                this.sidebar_tab_drag.record_rect(
-                                    tab_id,
-                                    RowRect {
-                                        top: f32::from(bounds.origin.x),
-                                        height: f32::from(bounds.size.width),
-                                    },
-                                );
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
+                slot.child(measured_strip_tab(tab_id, tab_idx == 0, cx))
             })
             .into_any_element()
     }
@@ -1101,9 +1068,18 @@ impl PaneFlowApp {
         let key = RemoteTabKey::of(at, tab_id);
         let name = format!("{}-{}", at.host, tab_id.get());
         let renaming = self.remote_rows.renames_tab(at, tab_id) && !self.tab_strip.sidebar_open;
+        let id = key.id(0);
+        let measured = !self.tab_strip.sidebar_open;
+        let (offset, lifted) = if measured {
+            self.sidebar_tab_drag
+                .row_offset(id, cx.has_active_drag(), Instant::now())
+        } else {
+            (0., false)
+        };
+        let can_move = item.is_live();
         let face = StripTab {
             name: name.clone(),
-            id: key.id(0),
+            id,
             text: remote_rows::remote_tab_text(
                 item,
                 tab,
@@ -1113,8 +1089,8 @@ impl PaneFlowApp {
             selected: neighbors.index == layout.active_tab,
             renaming,
             muted: tab.extras.muted,
-            offset: 0.,
-            lifted: false,
+            offset,
+            lifted,
             sprung: false,
             window_active,
         };
@@ -1130,12 +1106,25 @@ impl PaneFlowApp {
             } else {
                 self.with_tab_card(shell, tab_hover_card::CardKey::RemoteStrip(key))
             };
+            let shell = kept_from_the_bar(shell);
+            let shell = if can_move {
+                let drag = TabDrag {
+                    workspace_id: at.id(),
+                    tab_id: id,
+                };
+                drag_row::drags_a_tab(shell, drag, transposed, cx)
+            } else {
+                shell
+            };
             remote_rows::remote_tab_gestures(shell, at, tab_id, cx)
         };
         let body = self.render_strip_tab_face(face, ui, dress, close);
         Some(
-            strip_slot(&name, key.id(0), neighbors, ui, cx)
+            strip_slot(&name, id, neighbors, ui, cx)
                 .child(body)
+                .when(measured, |slot| {
+                    slot.child(measured_strip_tab(id, neighbors.index == 0, cx))
+                })
                 .into_any_element(),
         )
     }
@@ -1250,6 +1239,39 @@ impl PaneFlowApp {
             });
         })
     }
+}
+
+fn kept_from_the_bar(tab: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
+    tab.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+fn measured_strip_tab(
+    tab: u64,
+    first: bool,
+    cx: &Context<PaneFlowApp>,
+) -> impl IntoElement + use<> {
+    let app = cx.weak_entity();
+    canvas(
+        move |bounds, _, cx| {
+            let _ = app.update(cx, |this, _| {
+                if first {
+                    this.sidebar_tab_drag.drops.clear_groups();
+                }
+                this.sidebar_tab_drag.record_rect(
+                    tab,
+                    RowRect {
+                        top: f32::from(bounds.origin.x),
+                        height: f32::from(bounds.size.width),
+                    },
+                );
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 fn strip_slot(

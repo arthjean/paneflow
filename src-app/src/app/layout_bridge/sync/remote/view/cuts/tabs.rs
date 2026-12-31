@@ -54,7 +54,7 @@ impl Lab<'_> {
         self.cx.run_until_parked();
     }
 
-    fn session(&mut self, what: &str, done: impl Fn(&Workspace) -> bool) -> Workspace {
+    pub(super) fn session(&mut self, what: &str, done: impl Fn(&Workspace) -> bool) -> Workspace {
         let id = self.workspace;
         self.pump(what, |app, _| {
             let host = &app.remote_hosts.hosts[0];
@@ -74,7 +74,7 @@ impl Lab<'_> {
         format!("remote-{LAB}-{}", self.workspace)
     }
 
-    fn open_a_second_tab(&mut self) -> [String; 2] {
+    pub(super) fn open_a_second_tab(&mut self) -> [String; 2] {
         self.click(&format!("remote-new-tab-{}", self.heading()));
         let layout = self.session("the new tab", |ws| ws.tabs.len() == 2 && ws.active_tab == 1);
         self.wait_for_panes(1);
@@ -82,7 +82,7 @@ impl Lab<'_> {
     }
 }
 
-fn order(layout: &Workspace) -> Vec<u64> {
+pub(super) fn order(layout: &Workspace) -> Vec<u64> {
     layout.tabs.iter().map(|tab| tab.id.0).collect()
 }
 

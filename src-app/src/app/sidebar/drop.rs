@@ -1,5 +1,6 @@
-use super::tab_drag::{Glide, clamp_card_top, crossed_drag_threshold};
+use super::tab_drag::{Glide, Home, clamp_card_top, crossed_drag_threshold};
 use super::*;
+use crate::app::layout_bridge::sync::RemoteChange;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -38,11 +39,25 @@ pub(super) struct SidebarDrops {
     slides: HashMap<u64, WorkspaceSlide>,
     settling: Option<u64>,
     first_change: Option<(u64, u64, Instant)>,
+    landing: Option<Landing>,
     gap: Option<TabGap>,
+}
+
+#[derive(Clone, Copy)]
+struct Landing {
+    id: u64,
+    place: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct GroupKey {
+    pub(super) machine: u64,
+    pub(super) workspace: u64,
 }
 
 struct Group {
     id: u64,
+    machine: u64,
     heading_height: f32,
     bounds: gpui::Bounds<gpui::Pixels>,
     tabs: Vec<(u64, gpui::Pixels)>,
@@ -58,6 +73,33 @@ struct TabGap {
 impl SidebarDrops {
     pub(super) fn clear_groups(&mut self) {
         self.groups.clear();
+    }
+
+    pub(super) fn clear_machine(&mut self, machine: u64) {
+        self.groups.retain(|group| group.machine != machine);
+    }
+
+    fn machine_of(&self, id: u64) -> Option<u64> {
+        self.groups
+            .iter()
+            .find(|group| group.id == id)
+            .map(|group| group.machine)
+    }
+
+    fn beside(&self, id: u64) -> Vec<(u64, gpui::Bounds<gpui::Pixels>)> {
+        let machine = self.machine_of(id);
+        self.groups
+            .iter()
+            .filter(|group| Some(group.machine) == machine)
+            .map(|group| (group.id, group.bounds))
+            .collect()
+    }
+
+    pub(super) fn gap_before(&self, workspace: u64, tab: Option<u64>) -> Option<f32> {
+        self.gap
+            .as_ref()
+            .filter(|gap| gap.workspace == workspace && gap.before == tab)
+            .map(|gap| gap.height)
     }
 
     pub(super) fn animating(&self, now: Instant) -> bool {
@@ -117,7 +159,7 @@ impl SidebarDrops {
 
     pub(super) fn record(
         &mut self,
-        workspace: u64,
+        GroupKey { machine, workspace }: GroupKey,
         tab: Option<u64>,
         bounds: gpui::Bounds<gpui::Pixels>,
         last: bool,
@@ -130,6 +172,7 @@ impl SidebarDrops {
         } else {
             self.groups.push(Group {
                 id: workspace,
+                machine,
                 heading_height: f32::from(bounds.size.height),
                 bounds,
                 tabs: Vec::new(),
@@ -151,16 +194,26 @@ impl SidebarDrops {
 
     pub(super) fn reset(&mut self) {
         self.press = None;
+        self.landing = None;
         self.finish_workspace(false);
         self.gap = None;
     }
 
-    fn finish_workspace(&mut self, commit: bool) -> Option<(u64, u64)> {
-        let grip = self.moving.take()?;
+    fn finish_workspace(&mut self, commit: bool) {
+        let Some(grip) = self.moving.take() else {
+            return;
+        };
         let now = Instant::now();
         let mut travel = 0.;
         let extra = SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_FIRST_HEIGHT;
-        let first = self.groups.first().map(|g| g.id);
+        let groups = self.beside(grip.id);
+        let first = groups.first().map(|(id, _)| *id);
+        let bounds_of = |id| {
+            groups
+                .iter()
+                .find(|(group, _)| *group == id)
+                .map(|(_, bounds)| *bounds)
+        };
         self.first_change = None;
         for slide in self.slides.values_mut() {
             if commit {
@@ -175,21 +228,21 @@ impl SidebarDrops {
         }
         if commit
             && grip.target != grip.id
-            && let Some(source) = self.groups.iter().find(|g| g.id == grip.id)
-            && let Some(target) = self.groups.iter().find(|g| g.id == grip.target)
+            && let Some(source) = bounds_of(grip.id)
+            && let Some(target) = bounds_of(grip.target)
         {
             if first == Some(grip.id)
-                && let Some(next) = self.groups.get(1)
+                && let Some((next, _)) = groups.get(1)
             {
-                self.first_change = Some((grip.id, next.id, now));
+                self.first_change = Some((grip.id, *next, now));
             } else if first == Some(grip.target) {
                 self.first_change = Some((grip.target, grip.id, now));
                 travel -= extra;
             }
-            travel += f32::from(if source.bounds.top() < target.bounds.top() {
-                target.bounds.bottom() - source.bounds.bottom()
+            travel += f32::from(if source.top() < target.top() {
+                target.bottom() - source.bottom()
             } else {
-                target.bounds.top() - source.bounds.top()
+                target.top() - source.top()
             });
         }
         self.settling = Some(grip.id);
@@ -203,7 +256,6 @@ impl SidebarDrops {
                 },
             },
         );
-        (commit && grip.id != grip.target).then_some((grip.id, grip.target))
     }
 
     pub(super) fn move_workspace(&mut self, id: u64, p: gpui::Point<gpui::Pixels>) {
@@ -213,7 +265,8 @@ impl SidebarDrops {
         if pressed != id || (self.moving.is_none() && !crossed_drag_threshold(start, p)) {
             return;
         }
-        let Some(from) = self.groups.iter().position(|g| g.id == id) else {
+        let groups = self.beside(id);
+        let Some(from) = groups.iter().position(|(group, _)| *group == id) else {
             return;
         };
         let now = Instant::now();
@@ -221,11 +274,11 @@ impl SidebarDrops {
             self.slides.retain(|_, s| !s.glide.is_done(now));
             self.settling = None;
         }
-        let source = self.groups[from].bounds;
+        let source = groups[from].1;
         let height = f32::from(source.size.height);
         let limits = (
-            f32::from(self.groups[0].bounds.top()),
-            f32::from(self.groups[self.groups.len() - 1].bounds.bottom()),
+            f32::from(groups[0].1.top()),
+            f32::from(groups[groups.len() - 1].1.bottom()),
         );
         let top = clamp_card_top(
             f32::from(p.y),
@@ -235,12 +288,11 @@ impl SidebarDrops {
         );
         let offset = top - f32::from(source.top());
         let mut target = from;
-        for i in 0..self.groups.len() {
+        for (i, &(other, bounds)) in groups.iter().enumerate() {
             if i == from {
                 continue;
             }
-            let group = &self.groups[i];
-            let center = f32::from(group.bounds.center().y);
+            let center = f32::from(bounds.center().y);
             let shift = if i < from && top < center {
                 target = target.min(i);
                 height
@@ -255,14 +307,13 @@ impl SidebarDrops {
             } else {
                 0.
             };
-            let other = group.id;
             if self.slides.get(&other).map_or(0., |s| s.target) != shift {
                 self.slide_to(other, shift, now);
             }
         }
         self.moving = Some(WorkspaceGrip {
             id,
-            target: self.groups[target].id,
+            target: groups[target].0,
             offset,
         });
     }
@@ -273,11 +324,13 @@ impl SidebarDrops {
         p: gpui::Point<gpui::Pixels>,
         height: f32,
     ) -> bool {
+        let machine = self.machine_of(source);
         self.gap = self
             .groups
             .iter()
             .find(|g| {
                 g.id != source
+                    && Some(g.machine) == machine
                     && p.x >= g.bounds.left()
                     && p.x < g.bounds.right()
                     && p.y >= g.bounds.top()
@@ -337,26 +390,53 @@ impl PaneFlowApp {
     pub(super) fn release_workspace_drag(&mut self, cx: &mut Context<Self>) {
         let drops = &mut self.sidebar_tab_drag.drops;
         drops.press = None;
-        if drops.moving.is_none() {
+        if drops.landing.is_some() {
             return;
         }
+        let Some((id, target)) = drops.moving.as_ref().map(|grip| (grip.id, grip.target)) else {
+            return;
+        };
         cx.notify();
-        if let Some((id, target)) = drops.finish_workspace(true)
-            && let Some(at) = self.workspaces.iter().position(|w| w.id == target)
-        {
-            self.reorder_workspace(id, at, cx);
+        let place = (id != target)
+            .then(|| self.home_of(target))
+            .flatten()
+            .and_then(|home| self.place_of(&home));
+        let Some((home, place)) = self.home_of(id).zip(place) else {
+            self.sidebar_tab_drag.drops.finish_workspace(id == target);
+            return;
+        };
+        match home {
+            Home::Here(_) => self.reorder_workspace(id, place, cx),
+            Home::There(at) => {
+                self.change_remote(&at, RemoteChange::MoveSession { to: place }, cx);
+            }
+        }
+        self.sidebar_tab_drag.drops.landing = Some(Landing { id, place });
+        self.sync_workspace_drop();
+    }
+
+    pub(super) fn sync_workspace_drop(&mut self) {
+        let Some(Landing { id, place }) = self.sidebar_tab_drag.drops.landing else {
+            return;
+        };
+        let home = self.home_of(id);
+        let landed = home.as_ref().and_then(|home| self.place_of(home)) == Some(place);
+        if landed || home.is_none_or(|home| !self.awaits_changes(&home)) {
+            let drops = &mut self.sidebar_tab_drag.drops;
+            drops.landing = None;
+            drops.finish_workspace(landed);
         }
     }
 
-    pub(super) fn gap_position(&self) -> Option<(usize, usize)> {
+    pub(super) fn gap_position(&self) -> Option<(u64, Home, usize)> {
         let gap = self.sidebar_tab_drag.drops.gap.as_ref()?;
-        let i = self.workspaces.iter().position(|w| w.id == gap.workspace)?;
-        let tabs = self.workspaces[i].tabs();
+        let home = self.home_of(gap.workspace)?;
+        let tabs = self.tab_ids_in(&home);
         let at = match gap.before {
-            Some(id) => tabs.iter().position(|t| t.id == id)?,
+            Some(id) => tabs.iter().position(|tab| *tab == id)?,
             None => tabs.len(),
         };
-        Some((i, at))
+        Some((gap.workspace, home, at))
     }
 }
 
@@ -475,9 +555,11 @@ mod tests {
         let at = |x, y| point(px(x), px(y));
         let row = |top| Bounds::new(at(10., top), size(px(80.), px(20.)));
         let mut drops = SidebarDrops::default();
-        drops.record(1, None, row(0.), true);
-        drops.record(2, None, row(20.), false);
-        drops.record(2, Some(3), row(40.), true);
+        let of = |machine, workspace| GroupKey { machine, workspace };
+        drops.record(of(0, 1), None, row(0.), true);
+        drops.record(of(0, 2), None, row(20.), false);
+        drops.record(of(0, 2), Some(3), row(40.), true);
+        drops.record(of(7, 8), None, row(60.), true);
         drops.press(1, at(20., 10.));
         drops.move_workspace(1, at(20., 21.));
         assert!(drops.moving.is_none());
@@ -497,6 +579,33 @@ mod tests {
         assert_eq!(drops.gap.as_ref().unwrap().before, None);
         assert!(!drops.target_tab(1, at(90., 51.), 20.));
         assert!(!drops.target_tab(1, at(10., 60.), 20.));
+        assert!(!drops.target_tab(8, at(10., 30.), 20.));
+    }
+
+    #[test]
+    fn a_workspace_moves_among_those_of_its_own_machine() {
+        use gpui::{Bounds, point, size};
+        let at = |x, y| point(px(x), px(y));
+        let row = |top| Bounds::new(at(10., top), size(px(80.), px(20.)));
+        let mut drops = SidebarDrops::default();
+        for (machine, workspace, top) in [(0, 1, 0.), (0, 2, 20.), (7, 8, 40.)] {
+            drops.record(GroupKey { machine, workspace }, None, row(top), true);
+        }
+        drops.press(1, at(20., 10.));
+        drops.move_workspace(1, at(20., 200.));
+        let grip = drops.moving.as_ref().unwrap();
+        assert_eq!((grip.target, grip.offset), (2, 20.));
+        assert_eq!(drops.workspace_offset(8, Instant::now()), (0., false));
+
+        drops.reset();
+        drops.press(8, at(20., 50.));
+        drops.move_workspace(8, at(20., 0.));
+        let grip = drops.moving.as_ref().unwrap();
+        assert_eq!((grip.target, grip.offset), (8, 0.));
+
+        drops.clear_machine(0);
+        assert_eq!(drops.beside(1), []);
+        assert_eq!(drops.beside(8).len(), 1);
     }
 
     #[test]

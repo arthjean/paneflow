@@ -36,6 +36,16 @@ impl RemoteTabKey {
     }
 }
 
+impl RemoteWorkspace {
+    pub(crate) fn machine_id(&self) -> u64 {
+        hash_of(self.host.as_str())
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        hash_of(&(self.host.as_str(), self.workspace))
+    }
+}
+
 fn hash_of(value: &(impl Hash + ?Sized)) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
@@ -47,18 +57,14 @@ pub(crate) enum RemoteChange {
     NewTab,
     RenameSession(String),
     MuteSession,
-    MoveSession { up: bool },
+    MoveSession { to: usize },
     RenameTab(TabId, Option<String>),
     MuteTab(TabId),
-    MoveTab { tab: TabId, up: bool },
+    MoveTab { tab: TabId, to: usize },
+    SendTab { tab: TabId, to: u64, at: usize },
     CloseTab(TabId),
     CloseOtherTabs(TabId),
     ShowPane(SlotId, SurfaceId),
-}
-
-fn neighbor(at: usize, up: bool, count: usize) -> Option<usize> {
-    let to = if up { at.checked_sub(1)? } else { at + 1 };
-    (to < count).then_some(to)
 }
 
 fn updated(layout: &Workspace, extras: WorkspaceExtras, tabs: Vec<(TabId, TabExtras)>) -> Op {
@@ -147,20 +153,11 @@ impl RemoteHost {
                 };
                 vec![updated(layout, extras, Vec::new())]
             }
-            RemoteChange::MoveSession { up } => {
-                let rows = self.rows();
-                let to = rows
-                    .iter()
-                    .position(|row| row.workspace_id == workspace)
-                    .and_then(|at| neighbor(at, up, rows.len()));
-                to.map(|to| Op::ReorderWorkspace {
-                    workspace: WorkspaceId(workspace),
-                    to: Some(to),
-                    before: None,
-                })
-                .into_iter()
-                .collect()
-            }
+            RemoteChange::MoveSession { to } => vec![Op::ReorderWorkspace {
+                workspace: layout.id,
+                to: Some(to),
+                before: None,
+            }],
             RemoteChange::RenameTab(tab, name) => vec![Op::RenameTab { tab, name }],
             RemoteChange::MuteTab(tab) => layout
                 .tabs
@@ -175,12 +172,14 @@ impl RemoteHost {
                 })
                 .into_iter()
                 .collect(),
-            RemoteChange::MoveTab { tab, up } => layout
-                .tab_index(tab)
-                .and_then(|at| neighbor(at, up, layout.tabs.len()))
-                .map(|to| Op::ReorderTab { tab, to })
-                .into_iter()
-                .collect(),
+            RemoteChange::MoveTab { tab, to } => vec![Op::ReorderTab { tab, to }],
+            RemoteChange::SendTab { tab, to, at } => vec![Op::MoveTab {
+                tab,
+                workspace: WorkspaceId(to),
+                index: Some(at),
+                before: None,
+                focus: true,
+            }],
             RemoteChange::CloseTab(tab) => vec![close(tab)],
             RemoteChange::CloseOtherTabs(kept) => layout
                 .tabs
@@ -219,6 +218,50 @@ impl RemoteHosts {
         Some((at, key.tab))
     }
 
+    pub(crate) fn workspace_with(&self, id: u64) -> Option<RemoteWorkspace> {
+        self.iter().find_map(|item| {
+            item.rows()
+                .iter()
+                .map(|row| RemoteWorkspace {
+                    host: item.host.id.clone(),
+                    workspace: row.workspace_id,
+                })
+                .find(|at| at.id() == id)
+        })
+    }
+
+    pub(crate) fn place_of(&self, at: &RemoteWorkspace) -> Option<usize> {
+        self.host_of(at)?
+            .rows()
+            .iter()
+            .position(|row| row.workspace_id == at.workspace)
+    }
+
+    pub(crate) fn tabs_of(&self, at: &RemoteWorkspace) -> Vec<TabId> {
+        self.layout_at(at)
+            .map(|(_, layout)| layout.tabs.iter().map(|tab| tab.id).collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn tab_with(&self, id: u64) -> Option<(RemoteWorkspace, TabId)> {
+        self.iter().find_map(|item| {
+            item.layouts().find_map(|layout| {
+                let at = RemoteWorkspace {
+                    host: item.host.id.clone(),
+                    workspace: layout.id.0,
+                };
+                let mut tabs = layout.tabs.iter().map(|tab| tab.id);
+                let tab = tabs.find(|tab| RemoteTabKey::of(&at, *tab).id(0) == id)?;
+                Some((at, tab))
+            })
+        })
+    }
+
+    pub(crate) fn awaits_changes(&self, at: &RemoteWorkspace) -> bool {
+        self.host_of(at)
+            .is_some_and(|item| item.is_live() && !item.sync.holds_every_view())
+    }
+
     pub(crate) fn shows_tab(&self, at: &RemoteWorkspace, tab: TabId) -> bool {
         self.selected(&at.host, at.workspace)
             && self
@@ -247,6 +290,12 @@ impl RemoteHosts {
         }
         if matches!(change, RemoteChange::NewTab | RemoteChange::ShowPane(..)) {
             self.show(at);
+        }
+        if let RemoteChange::SendTab { to, .. } = change {
+            self.show(&RemoteWorkspace {
+                host: at.host.clone(),
+                workspace: to,
+            });
         }
         let ops = self
             .host_of(at)

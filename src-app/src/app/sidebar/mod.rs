@@ -4,6 +4,7 @@ mod agents_section;
 pub(crate) mod context_menu;
 pub(crate) mod customize_menu;
 pub(crate) mod detached;
+mod drag_row;
 mod drop;
 pub(crate) mod keyboard;
 mod lane;
@@ -1558,7 +1559,6 @@ impl PaneFlowApp {
             .collect();
         self.join_sidebar_selection(&seams);
         let now = std::time::Instant::now();
-        let dragging = cx.has_active_drag();
         for (k, (row, amount)) in animated_rows.iter().enumerate() {
             let spacing = match row {
                 SidebarRow::Folder(_) if !compact || k == 0 => 0.,
@@ -1628,69 +1628,37 @@ impl PaneFlowApp {
                     .map(|tab| tab.id),
                 SidebarRow::Folder(_) => None,
             };
-            let (offset, lifted) = tab_id.map_or((0., false), |id| {
-                self.sidebar_tab_drag.row_offset(id, dragging, now)
-            });
+            let spot = drag_row::DragSpot {
+                key: drop::GroupKey {
+                    machine: 0,
+                    workspace: self.workspaces[ws_idx].id,
+                },
+                tab: tab_id,
+                first: k == 0,
+                last: ends_its_workspace,
+                takes_drops: workspace.is_some(),
+            };
             let (shift, moving) = self
                 .sidebar_tab_drag
                 .drops
                 .workspace_offset(self.workspaces[ws_idx].id, now);
-            let heading = if tab_id.is_none() {
-                self.sidebar_tab_drag
-                    .drops
-                    .heading_correction(self.workspaces[ws_idx].id, now)
-            } else {
-                0.
-            };
-            let offset = offset + shift + heading;
-            let content = if lifted || moving {
-                gpui::deferred(content)
-                    .with_priority(tab_drag::LIFTED_ROW_LAYER)
-                    .into_any_element()
-            } else {
-                content
-            };
-            let natural = div()
-                .relative()
-                .top(px(offset))
-                .flex_none()
-                .w_full()
-                .child(content)
-                .child(
-                    gpui::canvas(
-                        move |bounds, _, cx| {
-                            let _ = app.update(cx, |this, _| {
-                                this.sidebar_row_motion
-                                    .borrow_mut()
-                                    .heights
-                                    .insert(key, f32::from(bounds.size.height));
-                                let drops = &mut this.sidebar_tab_drag.drops;
-                                if k == 0 {
-                                    drops.clear_groups();
-                                }
-                                if let Some(workspace) = workspace {
-                                    let mut resting = bounds;
-                                    resting.origin.y -= px(offset);
-                                    drops.record(workspace, tab_id, resting, ends_its_workspace);
-                                }
-                                if let Some(id) = tab_id {
-                                    this.sidebar_tab_drag.record_rect(
-                                        id,
-                                        RowRect {
-                                            top: f32::from(bounds.origin.y) - offset,
-                                            height: f32::from(bounds.size.height),
-                                        },
-                                    );
-                                }
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                );
+            let natural = self.draggable_row(content, spot, cx).child(
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        let _ = app.update(cx, |this, _| {
+                            this.sidebar_row_motion
+                                .borrow_mut()
+                                .heights
+                                .insert(key, f32::from(bounds.size.height));
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
             let height = self
                 .sidebar_row_motion
                 .borrow()
@@ -1707,21 +1675,7 @@ impl PaneFlowApp {
             list = if detached.is_empty() {
                 list.child(row_slot)
             } else {
-                let app = cx.weak_entity();
-                let measure = gpui::canvas(
-                    move |bounds, _, cx| {
-                        if let Some(id) = workspace {
-                            let _ = app.update(cx, |this, _| {
-                                this.sidebar_tab_drag.drops.extend_group(id, bounds)
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full();
+                let measure = drag_row::extends_its_group(workspace, cx);
                 list.child(
                     div()
                         .relative()

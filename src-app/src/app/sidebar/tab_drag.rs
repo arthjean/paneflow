@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::layout_bridge::sync::{RemoteChange, RemoteTabKey, RemoteWorkspace};
 use gpui::{Pixels, Point};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -41,6 +42,12 @@ struct Grip {
     grab: f32,
     last_y: f32,
     card_top: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Home {
+    Here(usize),
+    There(RemoteWorkspace),
 }
 
 struct PendingDrop {
@@ -245,11 +252,83 @@ impl SidebarTabDrag {
 }
 
 impl PaneFlowApp {
-    fn sidebar_tab_ids(&self, ws_idx: usize) -> Vec<u64> {
-        self.workspaces
-            .get(ws_idx)
-            .map(|ws| ws.tabs().iter().map(|tab| tab.id).collect())
-            .unwrap_or_default()
+    pub(super) fn home_of(&self, workspace: u64) -> Option<Home> {
+        let here = self.workspaces.iter().position(|ws| ws.id == workspace);
+        here.map(Home::Here)
+            .or_else(|| self.remote_hosts.workspace_with(workspace).map(Home::There))
+    }
+
+    pub(super) fn place_of(&self, home: &Home) -> Option<usize> {
+        match home {
+            Home::Here(at) => Some(*at),
+            Home::There(at) => self.remote_hosts.place_of(at),
+        }
+    }
+
+    pub(super) fn tab_ids_in(&self, home: &Home) -> Vec<u64> {
+        match home {
+            Home::Here(at) => self
+                .workspaces
+                .get(*at)
+                .map(|ws| ws.tabs().iter().map(|tab| tab.id).collect())
+                .unwrap_or_default(),
+            Home::There(at) => self
+                .remote_hosts
+                .tabs_of(at)
+                .into_iter()
+                .map(|tab| RemoteTabKey::of(at, tab).id(0))
+                .collect(),
+        }
+    }
+
+    pub(super) fn awaits_changes(&self, home: &Home) -> bool {
+        match home {
+            Home::Here(_) => self.layout.sync.is_live() && !self.layout.sync.holds_every_view(),
+            Home::There(at) => self.remote_hosts.awaits_changes(at),
+        }
+    }
+
+    fn put_tab(
+        &mut self,
+        drag: &TabDrag,
+        to: Option<&Home>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.home_of(drag.workspace_id) else {
+            return;
+        };
+        let Some(place) = self
+            .tab_ids_in(&from)
+            .iter()
+            .position(|tab| *tab == drag.tab_id)
+        else {
+            return;
+        };
+        match (from, to) {
+            (_, None) if place == at => {}
+            (Home::Here(ws), None) => self.reorder_workspace_tab(drag, ws, at, cx),
+            (Home::Here(_), Some(Home::Here(ws))) => {
+                self.move_tab_to_workspace(drag, *ws, at, window, cx);
+            }
+            (Home::There(from), to) => {
+                let Some(&tab) = self.remote_hosts.tabs_of(&from).get(place) else {
+                    return;
+                };
+                let change = match to {
+                    None => RemoteChange::MoveTab { tab, to: at },
+                    Some(Home::There(to)) if to.host == from.host => {
+                        self.unfold_remote_session(to, cx);
+                        let to = to.workspace;
+                        RemoteChange::SendTab { tab, to, at }
+                    }
+                    Some(_) => return,
+                };
+                self.change_remote(&from, change, cx);
+            }
+            (Home::Here(_), Some(Home::There(_))) => {}
+        }
     }
 
     pub(super) fn sidebar_tab_position(&self, tab_id: u64) -> Option<(usize, usize)> {
@@ -270,10 +349,13 @@ impl PaneFlowApp {
             if pressed != drag.tab_id {
                 return false;
             }
-            let Some((ws_idx, index)) = self.sidebar_tab_position(drag.tab_id) else {
+            let Some(home) = self.home_of(drag.workspace_id) else {
                 return false;
             };
-            let ids = self.sidebar_tab_ids(ws_idx);
+            let ids = self.tab_ids_in(&home);
+            let Some(index) = ids.iter().position(|id| *id == drag.tab_id) else {
+                return false;
+            };
             let state = &mut self.sidebar_tab_drag;
             let Some(rect) = state.rects.get(&drag.tab_id).copied() else {
                 return false;
@@ -363,16 +445,14 @@ impl PaneFlowApp {
     }
 
     pub(super) fn sync_sidebar_drop(&mut self) {
+        self.sync_workspace_drop();
         let Some(drop) = &self.sidebar_tab_drag.pending else {
             return;
         };
-        let confirmed = self
-            .workspaces
-            .iter()
-            .find(|ws| ws.id == drop.workspace)
-            .and_then(|ws| ws.tabs().get(drop.index))
-            .is_some_and(|tab| tab.id == drop.tab);
-        if confirmed || !self.layout.sync.is_live() || self.layout.sync.holds_every_view() {
+        let settled = self.home_of(drop.workspace).is_none_or(|home| {
+            self.tab_ids_in(&home).get(drop.index) == Some(&drop.tab) || !self.awaits_changes(&home)
+        });
+        if settled {
             self.sidebar_tab_drag.pending = None;
             self.sidebar_tab_drag.drops.clear_gap();
         }
@@ -397,7 +477,7 @@ impl PaneFlowApp {
                 workspace_id: grip.workspace_id,
                 tab_id: grip.tab_id,
             };
-            let (workspace, index, top) = if let Some((ws, index)) = destination {
+            let (workspace, index, top) = if let Some((workspace, _, index)) = &destination {
                 let top = state
                     .drops
                     .landing_top(&state.rects)
@@ -408,19 +488,14 @@ impl PaneFlowApp {
                 state
                     .rects
                     .extend(state.origin.iter().map(|(&id, &rect)| (id, rect)));
-                (self.workspaces[ws].id, index, top)
+                (*workspace, *index, top)
             } else {
                 state.drops.clear_gap();
                 (grip.workspace_id, grip.index, state.rects[&grip.tab_id].top)
             };
             let shift = top - state.origin[&grip.tab_id].top - state.drops.source_shift();
-            if let Some((ws, at)) = destination {
-                self.move_tab_to_workspace(&drag, ws, at, window, cx);
-            } else if let Some((ws, from)) = self.sidebar_tab_position(grip.tab_id)
-                && from != grip.index
-            {
-                self.reorder_workspace_tab(&drag, ws, grip.index, cx);
-            }
+            let to = destination.as_ref().map(|(_, home, _)| home);
+            self.put_tab(&drag, to, index, window, cx);
             let state = &mut self.sidebar_tab_drag;
             state.settle = Some((
                 grip.tab_id,
@@ -448,6 +523,8 @@ impl PaneFlowApp {
         if let Some((ws_idx, tab_idx)) = self.sidebar_tab_position(tab_id) {
             self.select_workspace_tab(ws_idx, tab_idx, window, cx);
             cx.notify();
+        } else if let Some((at, tab)) = self.remote_hosts.tab_with(tab_id) {
+            self.show_remote_tab(&at, tab, cx);
         }
     }
 
