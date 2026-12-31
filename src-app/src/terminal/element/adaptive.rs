@@ -88,6 +88,10 @@ fn adjust(source: Hsla, background: f32, ratio: f32) -> Hsla {
     candidate(target, 0., hue, rgb.a).into()
 }
 
+pub(crate) fn legible_on(color: Hsla, background: Hsla) -> Hsla {
+    adjust(color, luminance(background.into()), 4.5)
+}
+
 pub(crate) fn adapt_colors(theme: &mut ColorPalette) {
     let background = luminance(theme.background.into());
     theme.foreground = adjust(theme.foreground, background, 4.5);

@@ -325,18 +325,6 @@ impl PaneFlowApp {
             })
             .children(diffstat.map(|chip| div().flex_none().ml_auto().child(chip)));
 
-        let prettified = tab_text.raw != tab_text.shown && !stands_for_workspace;
-        let title_tooltip = (!is_renaming
-            && (compact
-                || prettified
-                || row_name.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS))
-            .then(|| {
-                SharedString::from(if prettified {
-                    tab_text.raw.clone()
-                } else {
-                    row_name.clone()
-                })
-            });
         let row_shell = sidebar_row_shell()
             .when(compact, |shell| shell.px_0())
             .ml(px(row_inset))
@@ -352,8 +340,8 @@ impl PaneFlowApp {
             .aria_selected(is_active_tab && is_active_workspace)
             .aria_description(SIDEBAR_ROW_MENU_HINT)
             .aria_keyshortcuts(SIDEBAR_ROW_MENU_SHORTCUT)
-            .when_some(title_tooltip, |shell, title| {
-                shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
+            .when(!is_renaming, |shell| {
+                self.with_tab_card(shell, tab_hover_card::CardKey::Row(tab_key))
             })
             .group(tab_group.clone())
             .on_mouse_down(
@@ -556,6 +544,22 @@ impl PaneFlowApp {
             return None;
         }
         Some(render_diffstat_counts(&stats, crate::theme::active_palette()).into_any_element())
+    }
+
+    pub(super) fn tab_checkout_details(&self, ws: &Workspace, tab: &Tab) -> Vec<SharedString> {
+        if !tab_has_own_checkout(tab.worktree.as_deref(), &ws.worktree_root)
+            || !self.cached_config.sidebar_show.branch_enabled()
+        {
+            return Vec::new();
+        }
+        let branch = self
+            .tab_row_checkout(ws, tab)
+            .map(|(label, _)| SharedString::from(label))
+            .filter(|label| !label.is_empty());
+        let pull_request = self
+            .tab_pull_request(ws, tab)
+            .map(lane::pull_request_tooltip);
+        branch.into_iter().chain(pull_request).collect()
     }
 
     fn render_tab_branch_label(

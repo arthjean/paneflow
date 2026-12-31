@@ -16,6 +16,7 @@ mod selection;
 pub(crate) mod space_switcher;
 mod style;
 mod tab_drag;
+pub(crate) mod tab_hover_card;
 mod tab_row;
 pub(crate) mod tab_strip;
 pub(crate) mod view;

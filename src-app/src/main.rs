@@ -220,6 +220,7 @@ struct PaneFlowApp {
     renaming_tab: Option<TabKey>,
     sidebar_tab_drag: app::sidebar::SidebarTabDrag,
     tab_strip: app::sidebar::tab_strip::TabStrip,
+    tab_hover_card: app::sidebar::tab_hover_card::TabHoverCard,
     sidebar_focus: FocusHandle,
     sidebar_cursor: Option<app::sidebar::keyboard::SidebarCursor>,
     sidebar_cursor_bounds: app::sidebar::keyboard::SidebarCursorBounds,

@@ -978,12 +978,11 @@ impl Render for PaneFlowApp {
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
                 this.handle_client_key_up(event, cx);
             }))
-            .capture_any_mouse_down(
-                cx.listener(|this, _e: &gpui::MouseDownEvent, _window, _cx| {
-                    this.window_touched = true;
-                    this.sidebar_tab_drag.forget_press();
-                }),
-            )
+            .capture_any_mouse_down(cx.listener(|this, _e: &gpui::MouseDownEvent, _window, cx| {
+                this.window_touched = true;
+                this.tab_hover_card.press(cx);
+                this.sidebar_tab_drag.forget_press();
+            }))
             .capture_any_mouse_up(cx.listener(|this, _e: &gpui::MouseUpEvent, window, cx| {
                 this.release_sidebar_tab(window, cx);
             }))
@@ -1362,6 +1361,8 @@ impl Render for PaneFlowApp {
             app_content =
                 app_content.child(self.render_strip_sidebar(sidebar_view.into(), inset, cx));
         }
+
+        app_content = app_content.child(self.tab_hover_card.view());
 
         if self.clone_job.is_some() {
             app_content = app_content.child(self.render_clone_bubble(window, cx));

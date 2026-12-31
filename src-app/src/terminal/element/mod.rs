@@ -26,7 +26,7 @@ mod geometry;
 mod hyperlink;
 mod motion;
 mod oklab;
-pub(crate) use adaptive::adapt_colors;
+pub(crate) use adaptive::{adapt_colors, legible_on};
 mod paint;
 #[cfg(test)]
 pub(crate) use paint::cursor::{take_painted_cursor, take_painted_cursor_body};

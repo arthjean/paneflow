@@ -244,6 +244,7 @@ impl PaneFlowApp {
             .line_height(px(ACTIVITY_DETAIL_LINE_HEIGHT))
             .id(SharedString::from(format!("activity-row-{surface_id}")))
             .debug_selector(move || format!("activity-row-{surface_id}"));
+        let shell = self.with_tab_card(shell, tab_hover_card::CardKey::Activity(surface_id));
         with_tab_style(self.cached_config.activity_tab_style, || {
             let radius = activity_tab_radius();
             with_tab_contour(|| {

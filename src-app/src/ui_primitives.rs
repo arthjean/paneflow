@@ -762,7 +762,9 @@ impl<E: StatefulInteractiveElement + ParentElement> TooltipDelayExt for E {
             LAST_PRESS.set(Some(event.position));
         })
         .tooltip(move |window, cx| {
-            if pointer_still_since_press(LAST_PRESS.get(), window.mouse_position()) {
+            if TOOLTIPS_HELD.get()
+                || pointer_still_since_press(LAST_PRESS.get(), window.mouse_position())
+            {
                 cx.new(|_| SuppressedTooltip).into()
             } else {
                 build_tooltip(trigger.get(), window, cx)
@@ -775,6 +777,11 @@ impl<E: StatefulInteractiveElement + ParentElement> TooltipDelayExt for E {
 thread_local! {
     static LAST_PRESS: std::cell::Cell<Option<gpui::Point<Pixels>>> =
         const { std::cell::Cell::new(None) };
+    static TOOLTIPS_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn hold_tooltips(held: bool) {
+    TOOLTIPS_HELD.set(held);
 }
 
 const PRESS_STILLNESS: Pixels = px(3.);

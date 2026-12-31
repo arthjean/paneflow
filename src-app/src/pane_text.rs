@@ -201,6 +201,13 @@ pub(crate) fn program_of_terminal(terminal: &TerminalState) -> Option<TerminalAg
     .or(terminal.detected_agent)
 }
 
+pub(crate) fn directory_of_terminal(terminal: &TerminalState) -> Option<String> {
+    let foreground = terminal.pane_facts.foreground.as_ref();
+    meaningful(terminal.reported_cwd.as_deref())
+        .or_else(|| foreground.and_then(|foreground| meaningful(foreground.cwd.as_deref())))
+        .map(|directory| tilde_directory(directory, home_text().unwrap_or_default()))
+}
+
 pub(crate) fn program_with_directory(
     program: &str,
     directory: Option<&str>,

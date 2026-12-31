@@ -719,9 +719,6 @@ impl PaneFlowApp {
             .as_ref()
             .is_some_and(|(spring, _)| spring.tab_id == tab_id && spring.lit(now));
         let raw = SharedString::from(text.raw.clone());
-        let shows_tooltip = !renaming
-            && (text.raw != text.shown
-                || text.shown.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS);
 
         let shell = div()
             .id(SharedString::from(format!("strip-tab-{tab_id}")))
@@ -734,11 +731,11 @@ impl PaneFlowApp {
             .flex_row()
             .items_center()
             .role(Role::Tab)
-            .aria_label(raw.clone())
+            .aria_label(raw)
             .aria_selected(selected)
             .aria_description(SIDEBAR_ROW_MENU_HINT)
-            .when(shows_tooltip, |shell| {
-                shell.delayed_tooltip(crate::ui_primitives::text_tooltip(raw))
+            .when(!renaming, |shell| {
+                self.with_tab_card(shell, tab_hover_card::CardKey::Strip(key))
             })
             .on_mouse_down(
                 MouseButton::Left,

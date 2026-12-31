@@ -22,6 +22,7 @@ mod server_wait;
 mod settings_writes;
 mod sidebar;
 mod surfaces;
+mod tab_hover_card;
 mod tab_placement;
 mod team_tokens;
 mod update_failures;

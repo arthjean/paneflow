@@ -331,6 +331,7 @@ impl PaneFlowApp {
             renaming_tab: None,
             sidebar_tab_drag: Default::default(),
             tab_strip: Default::default(),
+            tab_hover_card: crate::app::sidebar::tab_hover_card::TabHoverCard::new(cx),
             sidebar_focus: cx.focus_handle(),
             sidebar_cursor: None,
             sidebar_cursor_bounds: Default::default(),
