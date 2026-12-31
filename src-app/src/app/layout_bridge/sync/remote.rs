@@ -30,6 +30,7 @@ pub(crate) struct RemoteHosts {
     close_asked: Option<RemoteWorkspace>,
     reopening: Option<Reopening>,
     forward_news: Vec<ForwardNews>,
+    pub(crate) arriving: Vec<crate::app::remote_files::RemoteFile>,
 }
 
 struct Reopening {

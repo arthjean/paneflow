@@ -445,6 +445,7 @@ pub enum HyperlinkSource {
     Regex,
     FilePath,
     CodePath,
+    RemotePath,
 }
 
 #[derive(Clone, Debug)]

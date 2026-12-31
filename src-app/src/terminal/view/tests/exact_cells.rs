@@ -382,6 +382,49 @@ fn a_local_page_of_a_remote_pane_is_asked_for_through_a_forward(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_file_link_of_a_remote_pane_is_asked_for_on_its_host(cx: &mut gpui::TestAppContext) {
+    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&asked);
+    cx.update(|_, cx| {
+        cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| match event {
+            TerminalEvent::OpenRemoteFile(path) => seen.borrow_mut().push(path.clone()),
+            TerminalEvent::OpenForwardedPage(address) => {
+                seen.borrow_mut().push(address.page_at(9));
+            }
+            _ => {}
+        })
+        .detach();
+    });
+    terminal.update(cx, |view, _| {
+        view.terminal.remote = true;
+        view.open_url = |url| panic!("{url} opened on this computer");
+    });
+    let printed = [
+        "\x1b]8;;file://devbox/srv/my%20plot.png\x1b\\open\x1b]8;;\x1b\\",
+        "out/plot.png:3",
+        "http://localhost:3000/app",
+    ];
+    paint(
+        &terminal,
+        cx,
+        &format!("\x1b[2J\x1b[H{}", printed.join("\r\n")),
+    );
+    for (row, expected) in ["/srv/my plot.png", "out/plot.png", "http://localhost:9/app"]
+        .into_iter()
+        .enumerate()
+    {
+        let position = at(&terminal, cx, row, 1.5);
+        cx.simulate_mouse_move(position, None, link_modifiers());
+        assert!(hovered_uri(&terminal, cx).is_some(), "{expected}");
+        cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
+        cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
+        settle_until(cx, expected, |_| !asked.borrow().is_empty());
+        assert_eq!(std::mem::take(&mut *asked.borrow_mut()), [expected]);
+    }
+}
+
+#[gpui::test]
 fn a_program_reads_the_cell_under_the_pointer_at_every_size(cx: &mut gpui::TestAppContext) {
     use paneflow_api::methods::surface::{MouseAction, SurfaceEvent};
     use paneflow_terminal_ghostty as ghostty;

@@ -203,6 +203,7 @@ fn redraw_group_on_change(
         | TerminalEvent::NoticeOver(_)
         | TerminalEvent::OpenMarkdownPath(_)
         | TerminalEvent::OpenForwardedPage(_)
+        | TerminalEvent::OpenRemoteFile(_)
         | TerminalEvent::OpenCodePath { .. }
         | TerminalEvent::PickCodePath { .. }
         | TerminalEvent::TreeFileDropped { .. }

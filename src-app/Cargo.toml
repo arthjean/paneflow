@@ -154,6 +154,9 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 ] }
 paneflow-dock-tile = { path = "../crates/paneflow-dock-tile" }
 
+[target.'cfg(unix)'.dependencies]
+xattr = "1.6"
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.59", features = [

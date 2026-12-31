@@ -22,6 +22,15 @@ pub(crate) fn working_directory_from_ghostty(raw: &str) -> Option<String> {
     Some(decoded)
 }
 
+pub fn path_of_a_file_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_at_checked("file://".len())?;
+    if !scheme.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let path = &rest[rest.find('/')?..];
+    percent_decode_uri_path(path.split('#').next().unwrap_or(path))
+}
+
 fn is_local_host(host: &str, local: Option<&str>) -> bool {
     host.is_empty()
         || host.eq_ignore_ascii_case("localhost")
@@ -114,6 +123,20 @@ fn hex_value(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_url_gives_the_path_on_whichever_host_it_names() {
+        for (url, path) in [
+            ("file:///srv/a.txt", Some("/srv/a.txt")),
+            ("FILE://devbox/srv/a%20b%23.txt", Some("/srv/a b#.txt")),
+            ("file://devbox/C:/x.txt#L12", Some("/C:/x.txt")),
+            ("file://devbox", None),
+            ("https://example.com/a.txt", None),
+            ("fil\u{e9}", None),
+        ] {
+            assert_eq!(path_of_a_file_url(url).as_deref(), path, "{url}");
+        }
+    }
 
     #[test]
     fn a_report_from_another_host_is_not_a_local_working_directory() {

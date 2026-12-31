@@ -1523,8 +1523,43 @@ impl TerminalView {
         Some((line.line, line.text, line.char_to_column))
     }
 
+    pub(super) fn path_on_its_host(&self, link: &HyperlinkZone) -> Option<String> {
+        use crate::terminal::types::HyperlinkSource;
+        if !self.terminal.remote || self.terminal.on_another_host {
+            return None;
+        }
+        let path = match link.source {
+            HyperlinkSource::RemotePath => link.uri.clone(),
+            HyperlinkSource::Osc8 | HyperlinkSource::Regex => {
+                paneflow_terminal_ghostty::osc7::path_of_a_file_url(&link.uri)?
+            }
+            HyperlinkSource::FilePath | HyperlinkSource::CodePath => return None,
+        };
+        let names_a_file = !path.ends_with(['/', '\\']) && !path.contains(char::is_control);
+        names_a_file.then_some(path)
+    }
+
+    pub(crate) fn wanted_file(
+        &self,
+        file: &crate::app::remote_files::RemoteFile,
+        label: String,
+    ) -> Option<crate::remote_file::Wanted> {
+        if self.terminal.exited.is_some() {
+            return None;
+        }
+        Some(crate::remote_file::Wanted {
+            link: self.remote_link.clone()?,
+            session: self.terminal.session_id.to_string(),
+            surface: self.server_address().1,
+            host: file.host.clone(),
+            label,
+            cwd: self.terminal.current_cwd.clone().unwrap_or_default(),
+            path: file.path.clone(),
+        })
+    }
+
     pub(super) fn resolve_links_at_hover(&mut self, hover_point: Point, cx: &mut Context<Self>) {
-        if self.terminal.names_files_elsewhere() {
+        if self.terminal.on_another_host {
             return;
         }
         let Some((line, mut line_text, mut char_to_col)) = self.hovered_line_text() else {
@@ -1535,6 +1570,13 @@ impl TerminalView {
         let trimmed_len = line_text.trim_end().len();
         line_text.truncate(trimmed_len);
         char_to_col.truncate(line_text.chars().count());
+        if self.terminal.remote {
+            let pages = super::element::detect_urls_on_line_mapped(&line_text, line, &char_to_col);
+            let paths = super::element::detect_remote_paths(&line_text, line, &char_to_col);
+            self.ctrl_hovered_link =
+                link_under(&pages, hover_point).or_else(|| link_under(&paths, hover_point));
+            return;
+        }
         let cwd = self.terminal.current_cwd.clone();
         if let Some(cache) = &self.hover_link_cache
             && cache.line == line
@@ -1642,6 +1684,7 @@ pub enum TerminalEvent {
     NoticeOver(&'static str),
     OpenMarkdownPath(std::path::PathBuf),
     OpenForwardedPage(crate::port_forward::Address),
+    OpenRemoteFile(String),
     OpenCodePath {
         path: std::path::PathBuf,
         line: Option<u32>,

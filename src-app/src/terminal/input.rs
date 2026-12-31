@@ -1204,7 +1204,7 @@ impl TerminalView {
                     window: window.window_handle(),
                 });
             }
-            HyperlinkSource::Osc8 | HyperlinkSource::Regex => {
+            HyperlinkSource::Osc8 | HyperlinkSource::Regex | HyperlinkSource::RemotePath => {
                 let link = link.clone();
                 let open_url = self.open_url;
                 let remote = self.terminal.remote;
@@ -1215,7 +1215,14 @@ impl TerminalView {
                             .unwrap_or(link)
                     })
                     .await;
-                    if !link.is_openable {
+                    let asked = this.update(cx, |view, cx| {
+                        let Some(path) = view.path_on_its_host(&link) else {
+                            return false;
+                        };
+                        cx.emit(TerminalEvent::OpenRemoteFile(path));
+                        true
+                    });
+                    if asked.unwrap_or(true) || !link.is_openable {
                         return;
                     }
                     let forwarded = remote
@@ -1344,7 +1351,7 @@ impl TerminalView {
         self.release_selection_at(event.position);
 
         if let Some(link) = down_link
-            && link.is_openable
+            && (link.is_openable || self.path_on_its_host(&link).is_some())
         {
             backend.clear_selection();
             let alternate = event.modifiers.shift && !mode.intersects(Modes::MOUSE_MODE);

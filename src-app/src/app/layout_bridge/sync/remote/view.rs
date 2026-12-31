@@ -707,6 +707,14 @@ impl RemoteHosts {
                             if let TerminalEvent::OpenForwardedPage(address) = event {
                                 app.forward_port_of(&id, address.clone(), true, cx);
                             }
+                            if let TerminalEvent::OpenRemoteFile(path) = event {
+                                let file = crate::app::remote_files::RemoteFile {
+                                    host: id.clone(),
+                                    terminal: source.downgrade(),
+                                    path: path.clone(),
+                                };
+                                app.open_remote_file(file, cx);
+                            }
                             if matches!(event, TerminalEvent::RemoteSessionMissing)
                                 && let Some(host) = app.remote_hosts.live(&id)
                                 && host

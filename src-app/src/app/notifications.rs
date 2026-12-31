@@ -82,6 +82,8 @@ pub(crate) enum ToastAction {
     ReopenTab(u64),
     CopyCommand(String),
     ShowSpace(Option<paneflow_config::schema::SpaceId>),
+    ShowInFolder(std::path::PathBuf),
+    OpenAnyway(crate::app::remote_files::Unopened),
     OpenConfig {
         path: std::path::PathBuf,
         root: std::path::PathBuf,
@@ -99,10 +101,14 @@ impl ToastAction {
     fn reports_failure(&self) -> bool {
         match self {
             Self::OpenConfig { failed, .. } => *failed,
-            Self::ReopenTab(_) | Self::OpenReleaseNotes(_) | Self::ShowSpace(_) => false,
+            Self::ReopenTab(_)
+            | Self::OpenReleaseNotes(_)
+            | Self::ShowSpace(_)
+            | Self::ShowInFolder(_) => false,
             Self::RetryUpdate
             | Self::OpenReleasesPage(_)
             | Self::CopyCommand(_)
+            | Self::OpenAnyway(_)
             | Self::CheckoutInWorktree { .. } => true,
         }
     }
@@ -115,6 +121,8 @@ impl ToastAction {
             Self::ReopenTab(_) => "Undo",
             Self::CopyCommand(_) => "Copy command",
             Self::ShowSpace(_) => "Show",
+            Self::ShowInFolder(_) => "Show in folder",
+            Self::OpenAnyway(_) => "Open anyway",
             Self::OpenConfig { .. } => "Open",
             Self::CheckoutInWorktree { .. } => "Create worktree",
         }
@@ -128,6 +136,8 @@ impl ToastAction {
             Self::ReopenTab(_) => "undo",
             Self::CopyCommand(_) => "copy-command",
             Self::ShowSpace(_) => "show-space",
+            Self::ShowInFolder(_) => "show-in-folder",
+            Self::OpenAnyway(_) => "open-anyway",
             Self::OpenConfig { .. } => "open-config",
             Self::CheckoutInWorktree { .. } => "checkout-in-worktree",
         };
@@ -430,6 +440,14 @@ impl PaneFlowApp {
                 self.activate_space(space.clone(), Some(window), cx);
                 self.dismiss_toast(cx);
             }
+            ToastAction::ShowInFolder(path) => {
+                self.show_in_folder(path.clone(), cx);
+                self.dismiss_toast(cx);
+            }
+            ToastAction::OpenAnyway(unopened) => {
+                self.dismiss_toast(cx);
+                self.open_anyway(unopened.clone(), cx);
+            }
             ToastAction::OpenConfig {
                 path, root, line, ..
             } => {
@@ -635,8 +653,16 @@ fn toast_frame(stage: usize, delta: f32) -> (f32, f32) {
     }
 }
 
+fn without_quoted_names(message: &str) -> String {
+    let mut parts = message.split('“');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |kept, part| {
+        kept + part.split_once('”').map_or(part, |(_, rest)| rest)
+    })
+}
+
 fn toast_message_reads_like_error(message: &str) -> bool {
-    let message = message.to_lowercase();
+    let message = without_quoted_names(message).to_lowercase();
     [
         "could not",
         "couldn't",
@@ -676,6 +702,8 @@ mod tests {
             ToastAction::ReopenTab(1),
             ToastAction::CopyCommand(String::new()),
             ToastAction::ShowSpace(None),
+            ToastAction::ShowInFolder("a.txt".into()),
+            ToastAction::OpenAnyway(crate::app::remote_files::Unopened::Here("a.html".into())),
         ];
         let ids: std::collections::BTreeSet<String> =
             actions.iter().map(|action| action.button_id(0)).collect();
@@ -697,6 +725,14 @@ mod tests {
         assert!(open(true).reports_failure());
         assert!(!open(false).reports_failure());
         assert_eq!(open(true).label(), "Open");
+    }
+
+    #[test]
+    fn the_name_of_a_file_never_makes_a_toast_read_as_a_failure() {
+        let reads = super::toast_message_reads_like_error;
+        assert!(!reads("Opened a copy of “error.log”"));
+        assert!(reads("Could not open “notes.txt”"));
+        assert!(reads("“a.html” failed"));
     }
 
     #[test]

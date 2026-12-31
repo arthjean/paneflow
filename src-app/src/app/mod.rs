@@ -49,6 +49,7 @@ pub(crate) mod prompts;
 pub mod pull_request;
 pub mod quit_dialog;
 pub mod recents;
+pub(crate) mod remote_files;
 pub(crate) mod remote_hosts;
 pub mod render;
 pub mod self_update_flow;

@@ -28,6 +28,107 @@ pub fn detect_urls_on_line_mapped(
         .collect()
 }
 
+const OPENING_MARKS: &[char] = &['"', '\'', '(', '<', '['];
+const WIDE_MARKS: &str = "：，、；。！？（）［］【】「」『』《》〈〉";
+
+fn without_the_marks_around(token: &str) -> (usize, &str) {
+    let kept = token.trim_start_matches(OPENING_MARKS);
+    let start = token.len() - kept.len();
+    let mut kept = kept;
+    while let Some(last) = kept.chars().next_back() {
+        let closes_nothing = |open: char| kept.matches(last).count() > kept.matches(open).count();
+        let is_around = match last {
+            '!' | '"' | '\'' | ',' | ':' | ';' | '>' | '?' | '.' | '`' => true,
+            ')' => closes_nothing('('),
+            ']' => closes_nothing('['),
+            '}' => closes_nothing('{'),
+            _ => false,
+        };
+        if !is_around {
+            break;
+        }
+        kept = &kept[..kept.len() - last.len_utf8()];
+    }
+    (start, kept)
+}
+
+fn without_the_place_in_the_file(path: &str) -> &str {
+    let is_a_number =
+        |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if let Some((file, place)) = path.rsplit_once("#L") {
+        let first = place.split('-').next().unwrap_or(place);
+        return if is_a_number(first) { file } else { path };
+    }
+    let mut file = path;
+    for _ in 0..2 {
+        match file.rsplit_once(':') {
+            Some((before, number)) if before.len() > 1 && is_a_number(number) => file = before,
+            _ => break,
+        }
+    }
+    file
+}
+
+fn reads_as_a_path(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    path.contains(['/', '\\'])
+        && !path.contains("://")
+        && !path.contains('$')
+        && !path.starts_with("//")
+        && !path.starts_with("\\\\")
+        && !extension.is_empty()
+        && extension.chars().all(char::is_alphanumeric)
+}
+
+fn remote_path_in(token: &str) -> Option<(usize, usize, &str)> {
+    let (start, kept) = without_the_marks_around(token);
+    let path = without_the_place_in_the_file(kept);
+    reads_as_a_path(path).then_some((start, start + kept.len(), path))
+}
+
+pub fn detect_remote_paths(
+    line_text: &str,
+    line: crate::terminal::types::Line,
+    char_to_col: &[usize],
+) -> Vec<HyperlinkZone> {
+    let mut zones = Vec::new();
+    let offset_of = |part: &str| part.as_ptr().addr() - line_text.as_ptr().addr();
+    for token in line_text.split_whitespace() {
+        let pieces: Vec<_> = token
+            .split(|letter| WIDE_MARKS.contains(letter))
+            .filter_map(|piece| Some((offset_of(piece), remote_path_in(piece)?)))
+            .collect();
+        let found = if pieces.is_empty() {
+            remote_path_in(token)
+                .map(|found| (offset_of(token), found))
+                .into_iter()
+                .collect()
+        } else {
+            pieces
+        };
+        zones.extend(
+            found
+                .into_iter()
+                .filter_map(|(offset, (start, end, path))| {
+                    zone_for_candidate(
+                        line_text,
+                        line,
+                        char_to_col,
+                        PathBuf::from(path),
+                        CandidateZoneSpec {
+                            byte_start: offset + start,
+                            byte_end: offset + end,
+                            source: HyperlinkSource::RemotePath,
+                            line_no: None,
+                            col_no: None,
+                        },
+                    )
+                }),
+        );
+    }
+    zones
+}
+
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown"];
 
 fn markdown_extension_regex() -> &'static regex::Regex {
@@ -596,6 +697,37 @@ mod tests {
 
     fn line0() -> crate::terminal::types::Line {
         crate::terminal::types::Line(0)
+    }
+
+    #[test]
+    fn a_path_of_another_machine_is_read_from_its_form_alone() {
+        let found = |text: &str| -> Vec<(String, usize, usize)> {
+            let columns: Vec<usize> = (0..text.chars().count()).collect();
+            detect_remote_paths(text, line0(), &columns)
+                .into_iter()
+                .map(|zone| (zone.uri, zone.start.column.0, zone.end.column.0))
+                .collect()
+        };
+        let one = |path: &str, first, last| vec![(path.to_owned(), first, last)];
+        assert_eq!(found("saved out/plot.png."), one("out/plot.png", 6, 17));
+        assert_eq!(found("at src/main.rs:12:5"), one("src/main.rs", 3, 18));
+        assert_eq!(found("see (~/a/b.md#L3-L9)"), one("~/a/b.md", 5, 18));
+        assert_eq!(found("C:\\out\\a.txt:3"), one("C:\\out\\a.txt", 0, 13));
+        assert_eq!(found("见：/srv/é.txt。"), one("/srv/é.txt", 2, 11));
+        assert_eq!(found("/a（1）.txt"), one("/a（1）.txt", 0, 8));
+        assert_eq!(found("a/b(1).txt)"), one("a/b(1).txt", 0, 9));
+        for text in [
+            "main.rs",
+            "src/bin",
+            "https://example.com/a.png",
+            "//cdn/a.js",
+            "\\\\server\\a.txt",
+            "$HOME/a.txt",
+            "/srv/",
+            "",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
     }
 
     #[cfg(windows)]
