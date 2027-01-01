@@ -5,6 +5,10 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ## [Unreleased]
 
+### Fixed
+
+- **Paneflow starts after an update from 0.20.0 or earlier.** A background worker that the earlier version left running kept the state folder, so 0.21.0 opened an empty window with "cannot start the Paneflow server", and **Retry** failed the same way. The server now asks that worker to stop, waits for it to end, and starts. The worker runs no terminal, so nothing else ends. If it refuses, the message names its process and says what to do.
+
 ## [0.21.0] - 2027-01-01
 
 ### Upgrade notes

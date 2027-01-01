@@ -69,4 +69,5 @@ mod restore_burst;
 #[cfg(windows)]
 mod server_rights;
 mod server_surfaces;
+mod worker_of_0_20;
 mod workspace_view;

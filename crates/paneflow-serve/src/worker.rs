@@ -156,10 +156,13 @@ pub(crate) fn assemble(
     std::fs::create_dir_all(&folder).map_err(|error| {
         WorkerError::Storage(format!("cannot create {}: {error}", folder.display()))
     })?;
-    let owner = OwnerLock::acquire_at(
-        &paneflow_home::serve_owner_lock_path_in(home),
-        owner_lock_wait,
-    )
+    let lock = paneflow_home::serve_owner_lock_path_in(home);
+    let owner = match OwnerLock::acquire_at(&lock, owner_lock_wait) {
+        Err(OwnerLockError::Held(_)) if crate::standalone_worker::agreed_to_stop(home) => {
+            OwnerLock::acquire_at(&lock, crate::standalone_worker::END_WAIT)
+        }
+        acquired => acquired,
+    }
     .map_err(|error| match error {
         OwnerLockError::Held(path) => WorkerError::AlreadyRunning(path.display().to_string()),
         OwnerLockError::Io(io) => WorkerError::Storage(io.to_string()),

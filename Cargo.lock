@@ -6453,6 +6453,7 @@ version = "0.21.0"
 dependencies = [
  "clap",
  "env_logger",
+ "interprocess",
  "libc",
  "log",
  "paneflow-agent-config",

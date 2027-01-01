@@ -43,12 +43,13 @@ pub fn open_worker(
         WorkerError::AlreadyRunning(lock) => {
             match paneflow_serve::bootstrap::read_instance_record(home) {
                 Some(identity) => format!(
-                    "a standalone Paneflow worker (pid {}) already serves {}; exit the standalone worker before starting the server",
+                    "the background worker of Paneflow {} (pid {}) still holds {} and did not stop when asked; end that process, then open Paneflow again",
+                    identity.version,
                     identity.pid,
                     home.display()
                 ),
                 None => format!(
-                    "a standalone Paneflow worker already serves {} (owner lock {lock}); exit the standalone worker before starting the server",
+                    "the background worker of an earlier Paneflow version still holds {} (owner lock {lock}); end that process, then open Paneflow again",
                     home.display()
                 ),
             }
