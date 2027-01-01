@@ -433,8 +433,9 @@ impl Far {
         }
         let _opening = Opening::on(machine);
         let renewed = machine.create_in_place_of(&remote, &self.request)?;
-        self.moves_to(&remote, renewed, machine);
-        self.is_found_on(machine);
+        if self.moves_to(&remote, renewed, machine) {
+            self.is_found_on(machine);
+        }
         machine.retire(&remote);
         Ok(true)
     }
@@ -452,7 +453,7 @@ impl Far {
         moved
     }
 
-    fn moves_to(&self, lost: &Remote, renewed: Remote, found_on: &Machine) {
+    fn moves_to(&self, lost: &Remote, renewed: Remote, found_on: &Machine) -> bool {
         {
             let machine = self.machine();
             let mut attached = lock(&machine.terminals);
@@ -460,12 +461,22 @@ impl Far {
                 attached.insert(renewed.session.clone(), this);
             }
         }
-        *lock(&self.place) = Place {
-            remote: renewed.clone(),
-            owner: found_on.host_id(),
-            folder: None,
-            renewed_at: Some(Instant::now()),
+        let was_closed_before = {
+            let outbox = lock(&self.outbox);
+            if !outbox.closes_there {
+                *lock(&self.place) = Place {
+                    remote: renewed.clone(),
+                    owner: found_on.host_id(),
+                    folder: None,
+                    renewed_at: Some(Instant::now()),
+                };
+            }
+            outbox.closes_there
         };
+        if was_closed_before {
+            found_on.end(&renewed, false);
+            return false;
+        }
         if let Some(surface) = lost.surface {
             self.machine().runs.forget(surface);
         }
@@ -473,16 +484,13 @@ impl Far {
         *lock(&self.foreground_runtime) = None;
         *lock(&self.ports) = None;
         self.lose_input_of(self.program(), false);
-        if lock(&self.outbox).closes_there {
-            found_on.end(&renewed, false);
-            return;
-        }
         if let Some((host, session)) = self.shown_by.get()
             && let Some(host) = host.upgrade()
         {
             self.keep_record(host.home(), session);
         }
         self.ask(Task::Renewed);
+        true
     }
 
     fn keep_record(&self, home: &std::path::Path, session: &SessionId) {

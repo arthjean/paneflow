@@ -453,11 +453,19 @@ impl SshPair {
 
     fn answers(&self, pane: &str, word: &str) {
         self.run(&["send", pane, &format!("echo {word}-{word}"), "--submit"]);
+        await_fact("the far terminal answers", || self.shows(pane, word));
+    }
+
+    fn shows(&self, pane: &str, word: &str) -> bool {
         let echoed = format!("{word}-{word}");
-        await_fact("the far terminal answers", || {
-            let shown = self.run(&["read", pane]);
-            let shown = shown.as_str().map_or(shown.to_string(), str::to_owned);
-            shown.lines().any(|line| line.trim() == echoed)
+        let shown = self.run(&["read", pane]);
+        let shown = shown.as_str().map_or(shown.to_string(), str::to_owned);
+        shown.lines().any(|line| line.trim() == echoed)
+    }
+
+    fn shows_a_new_terminal_after(&self, pane: &str, word: &str) {
+        await_fact("the pane shows the terminal created for it", || {
+            !self.shows(pane, word)
         });
     }
 
@@ -537,6 +545,7 @@ fn ssh_panes_whose_new_address_is_another_computer_run_there() {
     await_fact("the pane runs on the other computer", || {
         live_on(other.path()) == 1
     });
+    pair.shows_a_new_terminal_after(&pane, "before");
     pair.answers(&pane, "after");
     assert_eq!(pair.live_there(), running);
     assert!(id(&pair).is_string());
@@ -630,6 +639,7 @@ fn panes_reached_without_ssh_follow_their_server_once_its_old_address_stops_answ
     std::mem::replace(&mut pair.far_server, next_server).stop();
     pair.far = next;
     await_fact("the pane runs at the new address", || pair.live_there() > 0);
+    pair.shows_a_new_terminal_after(&pane, "still");
     pair.answers(&pane, "after");
 }
 

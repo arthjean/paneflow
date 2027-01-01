@@ -102,7 +102,9 @@ fn read_frame(from: &mut TcpStream) -> std::io::Result<(Vec<u8>, usize)> {
 
 #[derive(Default)]
 struct Hold {
-    creations: AtomicBool,
+    creations: Arc<AtomicBool>,
+    refusals: Arc<AtomicBool>,
+    held_refusals: AtomicUsize,
     other_answers: AtomicUsize,
 }
 
@@ -128,11 +130,20 @@ fn holding_creations(address: String) -> (String, Arc<Hold>) {
                 while let Ok((frame, head)) = read_frame(&mut answers) {
                     let text: Value = serde_json::from_slice(&frame[head..]).unwrap_or_default();
                     let creates = text["payload"]["surface_id"].is_u64() && !text["id"].is_null();
-                    if creates && hold.creations.load(Ordering::Acquire) {
-                        let (hold, to_near) = (Arc::clone(&hold), Arc::clone(&to_near));
+                    let refuses = !text["error"].is_null() && !text["id"].is_null();
+                    let held = if refuses {
+                        &hold.refusals
+                    } else {
+                        &hold.creations
+                    };
+                    if (creates || refuses) && held.load(Ordering::Acquire) {
+                        if refuses {
+                            hold.held_refusals.fetch_add(1, Ordering::AcqRel);
+                        }
+                        let (held, to_near) = (Arc::clone(held), Arc::clone(&to_near));
                         std::thread::spawn(move || {
                             wait_for("the end of the hold", || {
-                                (!hold.creations.load(Ordering::Acquire)).then_some(())
+                                (!held.load(Ordering::Acquire)).then_some(())
                             });
                             let _ = to_near.lock().unwrap().write_all(&frame);
                         });
@@ -238,6 +249,20 @@ impl Local {
             path.extension().is_some_and(|part| part == "json")
         };
         std::fs::read_dir(folder).map_or(0, |entries| entries.flatten().filter(is_saved).count())
+    }
+
+    fn saves_the_closing_of(&self, created: &Value, folder: &str) {
+        let name = match &created["session"] {
+            Value::String(session) => session.clone(),
+            _ => created["surface_id"].to_string(),
+        };
+        let record = paneflow_home::host_dir_in(self.near.home.path())
+            .join(folder)
+            .join(format!("{name}.json"));
+        wait_for("the closing to be saved", || {
+            let saved: Value = serde_json::from_slice(&std::fs::read(&record).ok()?).ok()?;
+            (saved["closing"] == true).then_some(())
+        });
     }
 }
 
@@ -1062,6 +1087,9 @@ fn is_closed_while_its_terminal_is_created_again(loss: Loss) {
         let is_asked_about = loss != Loss::MachineReplaced;
         (is_gone(&mut one, &ours) && (asked || !is_asked_about)).then_some(())
     });
+    if loss == Loss::MachineReplaced {
+        one.saves_the_closing_of(&ours, "remote-terminals");
+    }
     assert_eq!(live_there(&far).len(), 1);
     hold.creations.store(false, Ordering::Release);
     wait_for("the end of the new shell and of its workspace", || {
@@ -1345,17 +1373,7 @@ fn a_closing_waits_for_its_own_machine(variant: &str, folder: &str) {
     assert_eq!(there.len(), 1);
     one.cut();
     one.close(&created);
-    let name = match variant {
-        "terminal.shell" => created["session"].as_str().unwrap().to_owned(),
-        _ => created["surface_id"].to_string(),
-    };
-    let record = paneflow_home::host_dir_in(one.near.home.path())
-        .join(folder)
-        .join(format!("{name}.json"));
-    wait_for("the closing to be saved", || {
-        let saved: Value = serde_json::from_slice(&std::fs::read(&record).ok()?).ok()?;
-        (saved["closing"] == true).then_some(())
-    });
+    one.saves_the_closing_of(&created, folder);
     is_another.store(true, Ordering::Release);
     one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
     one.connect_again();
@@ -1773,6 +1791,45 @@ fn closes_on_its_own_machine_once_its_address_leads_to_another(variant: &str) {
         let waiting = one.records("remote-terminals") + one.records("remote-surfaces");
         let left = running_there(&far).len() + running_there(&next).len();
         (waiting + left == 0).then_some(())
+    });
+}
+
+#[test]
+fn a_pane_closed_while_another_machine_creates_its_terminal_still_closes_on_its_own() {
+    let (far, next) = (Machine::listening(), Machine::listening());
+    let mut one = Local::beside(&far.address());
+    let created = one.create("terminal.shell");
+    let (another, is_another) = answering_as_another(next.address(), &Arc::default());
+    is_another.store(true, Ordering::Release);
+    let (address, hold) = holding_creations(another);
+    hold.creations.store(true, Ordering::Release);
+    leads_to(&mut one, &address);
+    one.cut();
+    wait_for("the new shell on the other machine", || {
+        (live_there(&next).len() == 1).then_some(())
+    });
+    hold.refusals.store(true, Ordering::Release);
+    let cleared = json!({"session": created["session"]});
+    one.client.call("session.clear_history", cleared);
+    wait_for("the last request before the closing to wait", || {
+        (hold.held_refusals.load(Ordering::Acquire) > 0).then_some(())
+    });
+    one.close(&created);
+    one.saves_the_closing_of(&created, "remote-terminals");
+    hold.creations.store(false, Ordering::Release);
+    wait_for("the end of the new shell", || {
+        live_there(&next).is_empty().then_some(())
+    });
+    hold.refusals.store(false, Ordering::Release);
+    wait_for("the end of its workspace", || {
+        (far_workspaces(&next) == 0).then_some(())
+    });
+    assert_eq!(live_there(&far).len(), 1);
+
+    leads_to(&mut one, &far.address());
+    one.client = restarted_to_restore(&mut one.near, one.client, one.workspace);
+    wait_for("the closing to reach its own machine", || {
+        (live_there(&far).is_empty() && one.records("remote-terminals") == 0).then_some(())
     });
 }
 
