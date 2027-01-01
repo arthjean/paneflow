@@ -1,8 +1,7 @@
 use gpui::{
     AnyElement, AppContext as _, AsyncApp, ClickEvent, ClipboardItem, Context, Div, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Pixels,
-    SharedString, Styled, StyledImage, WeakEntity, Window, accesskit::Role, div, img, prelude::*,
-    px,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, SharedString,
+    Styled, WeakEntity, Window, accesskit::Role, div, prelude::*, px,
 };
 
 use crate::PaneFlowApp;
@@ -139,12 +138,12 @@ impl PaneFlowApp {
             .gap(px(14.))
             .px(MODAL_PADDING)
             .pt(MODAL_PADDING)
-            .child(
-                img("icons/paneflow.png")
-                    .size(APP_ICON_SIZE)
-                    .flex_none()
-                    .object_fit(ObjectFit::Contain),
-            )
+            .child(div().flex_none().size(APP_ICON_SIZE).child(
+                crate::device_svg::stretched_device_svg(
+                    crate::window_chrome::title_bar::APP_ICON_LARGE,
+                    gpui::size(1., 1.),
+                ),
+            ))
             .child(
                 div()
                     .flex()

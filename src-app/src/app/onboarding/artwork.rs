@@ -1,5 +1,5 @@
 use super::Step;
-use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, img, px, svg};
+use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, px, svg};
 
 pub(super) const WELCOME_HERO: f32 = 192.;
 pub(super) const HERO: f32 = 72.;
@@ -10,7 +10,7 @@ const STYLING_BACK: &str = "icons/settings/nav/themes.svg";
 const STYLING_FRONT: &str = "icons/settings/nav/interface.svg";
 const CHECK: &str = "icons/settings/tick-02.svg";
 
-fn settings_tile(path: &'static str, size: f32) -> Div {
+fn artwork_tile(path: &'static str, size: f32) -> Div {
     div()
         .flex_none()
         .size(px(size))
@@ -22,10 +22,11 @@ fn settings_tile(path: &'static str, size: f32) -> Div {
 
 pub(super) fn hero(step: Step) -> Option<AnyElement> {
     let hero = match step {
-        Step::Welcome => img(crate::window_chrome::title_bar::APP_ICON_LARGE)
-            .flex_none()
-            .size(px(WELCOME_HERO))
-            .into_any_element(),
+        Step::Welcome => artwork_tile(
+            crate::window_chrome::title_bar::APP_ICON_LARGE,
+            WELCOME_HERO,
+        )
+        .into_any_element(),
         Step::Styling => {
             let back = HERO * 0.9;
             div()
@@ -33,13 +34,13 @@ pub(super) fn hero(step: Step) -> Option<AnyElement> {
                 .flex_none()
                 .size(px(HERO))
                 .child(
-                    settings_tile(STYLING_BACK, back)
+                    artwork_tile(STYLING_BACK, back)
                         .absolute()
                         .left(px((HERO - back) / 2. + 21.))
                         .top(px((HERO - back) / 2. + 4.)),
                 )
                 .child(
-                    settings_tile(STYLING_FRONT, HERO)
+                    artwork_tile(STYLING_FRONT, HERO)
                         .absolute()
                         .left(px(-21.))
                         .top_0(),

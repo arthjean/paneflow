@@ -9,6 +9,8 @@ use gpui::{
 
 type RasterKey = (&'static str, u32, u32);
 
+const MAX_OVERSAMPLING: u32 = 8;
+
 thread_local! {
     static TREES: RefCell<HashMap<&'static str, Option<Arc<resvg::usvg::Tree>>>> =
         RefCell::new(HashMap::new());
@@ -129,22 +131,77 @@ pub(crate) fn rasterize_source(source: &str, width: u32, height: u32) -> Option<
     rasterize(&tree, width, height)
 }
 
+fn bitmap_texels_per_pixel(
+    group: &resvg::usvg::Group,
+    to_device: resvg::tiny_skia::Transform,
+) -> f32 {
+    use resvg::usvg::{ImageKind, Node};
+
+    group
+        .children()
+        .iter()
+        .map(|node| match node {
+            Node::Group(group) => bitmap_texels_per_pixel(group, to_device),
+            Node::Image(image) => {
+                let placed = to_device.pre_concat(image.abs_transform());
+                if let ImageKind::SVG(nested) = image.kind() {
+                    return bitmap_texels_per_pixel(nested.root(), placed);
+                }
+                let (across, down) = placed.get_scale();
+                1. / across.min(down).max(f32::EPSILON)
+            }
+            Node::Path(_) | Node::Text(_) => 1.,
+        })
+        .fold(1., f32::max)
+}
+
+fn averaged_bgra(pixmap: &resvg::tiny_skia::Pixmap, block: u32) -> Vec<u8> {
+    let block = block as usize;
+    let stride = pixmap.width() as usize * 4;
+    let samples = (block * block) as u32;
+    let mut bgra = Vec::with_capacity(pixmap.data().len() / (block * block));
+    for rows in pixmap.data().chunks_exact(stride * block) {
+        for left in (0..stride).step_by(block * 4) {
+            let mut sum = [0_u32; 4];
+            for row in rows.chunks_exact(stride) {
+                for pixel in row[left..left + block * 4].as_chunks::<4>().0 {
+                    for (total, channel) in sum.iter_mut().zip(pixel) {
+                        *total += u32::from(*channel);
+                    }
+                }
+            }
+            let [red, green, blue, alpha] = sum;
+            let straight = |channel: u32| {
+                (channel * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .map_or(0, |value| value.min(255) as u8)
+            };
+            bgra.extend_from_slice(&[
+                straight(blue),
+                straight(green),
+                straight(red),
+                ((alpha + samples / 2) / samples) as u8,
+            ]);
+        }
+    }
+    bgra
+}
+
 fn rasterize(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
     let intrinsic = tree.size();
+    let fit = resvg::tiny_skia::Transform::from_scale(
+        width as f32 / intrinsic.width(),
+        height as f32 / intrinsic.height(),
+    );
+    let detail = bitmap_texels_per_pixel(tree.root(), fit);
+    let oversampling = ((detail - 0.01).ceil() as u32).clamp(1, MAX_OVERSAMPLING);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width * oversampling, height * oversampling)?;
     resvg::render(
         tree,
-        resvg::tiny_skia::Transform::from_scale(
-            width as f32 / intrinsic.width(),
-            height as f32 / intrinsic.height(),
-        ),
+        fit.post_scale(oversampling as f32, oversampling as f32),
         &mut pixmap.as_mut(),
     );
-    let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
-    for pixel in pixmap.pixels() {
-        let color = pixel.demultiply();
-        bgra.extend_from_slice(&[color.blue(), color.green(), color.red(), color.alpha()]);
-    }
+    let bgra = averaged_bgra(&pixmap, oversampling);
     let buffer = ::image::RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new([::image::Frame::new(buffer)])))
 }
@@ -217,6 +274,58 @@ mod tests {
         assert_eq!(squashed.size, size(px(132.), px(85.)));
         let texture = image.size(0);
         assert_eq!((texture.width.0, texture.height.0), (132, 85));
+    }
+
+    fn alpha(image: &RenderImage) -> ::image::GrayImage {
+        let side = image.size(0);
+        let opacity = image
+            .as_bytes(0)
+            .expect("one frame")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect();
+        ::image::GrayImage::from_raw(side.width.0 as u32, side.height.0 as u32, opacity)
+            .expect("one alpha byte per pixel")
+    }
+
+    #[test]
+    fn the_app_icon_keeps_smooth_edges_at_every_size_it_is_drawn_at() {
+        use crate::window_chrome::title_bar::{APP_ICON, APP_ICON_LARGE};
+
+        let square = |side: u32| {
+            Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(side as f32), px(side as f32)),
+            )
+        };
+        for (path, artwork, sides) in [
+            (APP_ICON, 96, [16, 20, 24, 32]),
+            (APP_ICON_LARGE, 512, [44, 80, 120, 192]),
+        ] {
+            let (_, full) = device_raster(path, square(artwork), 1.).expect(path);
+            let full = alpha(&full);
+            for side in sides {
+                let (_, drawn) = device_raster(path, square(side), 1.).expect(path);
+                let smooth = ::image::imageops::resize(
+                    &full,
+                    side,
+                    side,
+                    ::image::imageops::FilterType::Triangle,
+                );
+                let roughest = alpha(&drawn)
+                    .iter()
+                    .zip(smooth.iter())
+                    .map(|(drawn, smooth)| drawn.abs_diff(*smooth))
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    roughest <= 48,
+                    "{path} at {side} px strays from its smooth edge by {roughest}"
+                );
+            }
+        }
     }
 
     #[test]

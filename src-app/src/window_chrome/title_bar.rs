@@ -137,7 +137,7 @@ impl TitleBar {
                         .w((APP_ICON_SLOT_WIDTH * app_icon_share).round())
                         .when(app_icon_share < 1., |slot| slot.overflow_x_hidden())
                         .opacity(app_icon_share)
-                        .child(self.render_app_icon(cx)),
+                        .child(self.render_app_icon(window.scale_factor(), cx)),
                 )
             })
             .child(self.render_main_menu_trigger(window, cx))
@@ -166,12 +166,13 @@ impl TitleBar {
             .into_any_element()
     }
 
-    fn render_app_icon(&self, cx: &gpui::App) -> impl IntoElement {
+    fn render_app_icon(&self, scale_factor: f32, cx: &gpui::App) -> impl IntoElement {
         let icon = crate::config_snapshot::current(cx).resolved_app_icon();
         let glyph = if icon == paneflow_config::schema::AppIcon::Default {
             crate::device_svg::stretched_device_svg(APP_ICON, gpui::size(1., 1.)).into_any_element()
         } else {
-            gpui::img(crate::app_icon::preview_asset(icon, 64.))
+            let side = f32::from(crate::app::constants::TITLE_BAR_APP_ICON_SIZE);
+            gpui::img(crate::app_icon::preview_asset(icon, side * scale_factor))
                 .size_full()
                 .into_any_element()
         };

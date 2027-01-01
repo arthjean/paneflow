@@ -12,7 +12,8 @@ mod resources;
 #[cfg(target_os = "windows")]
 mod shortcut;
 
-const PREVIEW_SIZES: [u32; 4] = [40, 64, 96, 128];
+const INSTALLED_PREVIEW_SIZES: [u32; 4] = [40, 64, 96, 128];
+const TILE_SIZES: [u32; 8] = [16, 24, 32, 40, 48, 64, 96, 128];
 const INSTALLED_PREVIEW_SLUG: &str = "default";
 const X11_ICON_SIZE: u32 = 128;
 #[cfg(any(target_os = "windows", test))]
@@ -86,11 +87,16 @@ fn drawn_size(sizes: &[u32], logical: u32, dpi: u32) -> u32 {
 }
 
 pub(crate) fn preview_asset(icon: AppIcon, device_pixels: f32) -> String {
-    let size = PREVIEW_SIZES
-        .into_iter()
+    let (slug, sizes) = match asset_slug(icon) {
+        Some(slug) => (slug, TILE_SIZES.as_slice()),
+        None => (INSTALLED_PREVIEW_SLUG, INSTALLED_PREVIEW_SIZES.as_slice()),
+    };
+    let size = sizes
+        .iter()
+        .copied()
         .find(|&size| size as f32 >= device_pixels)
-        .unwrap_or(PREVIEW_SIZES[PREVIEW_SIZES.len() - 1]);
-    bitmap_asset(asset_slug(icon).unwrap_or(INSTALLED_PREVIEW_SLUG), size)
+        .unwrap_or(sizes[sizes.len() - 1]);
+    bitmap_asset(slug, size)
 }
 
 pub(crate) fn window_icon(icon: AppIcon) -> Option<Arc<image::RgbaImage>> {
@@ -587,6 +593,18 @@ mod tests {
             assert_eq!(png_side(&preview_asset(icon, 60.)), 64);
             assert_eq!(png_side(&preview_asset(icon, 80.)), 96);
             assert_eq!(png_side(&preview_asset(icon, 200.)), 128);
+        }
+    }
+
+    #[test]
+    fn a_tile_in_the_title_bar_uses_the_bitmap_drawn_for_its_size() {
+        for &icon in AppIcon::ALL {
+            if asset_slug(icon).is_none() {
+                continue;
+            }
+            assert_eq!(png_side(&preview_asset(icon, 16.)), 16);
+            assert_eq!(png_side(&preview_asset(icon, 20.)), 24);
+            assert_eq!(png_side(&preview_asset(icon, 32.)), 32);
         }
     }
 

@@ -28,17 +28,21 @@ the onboarding header use the single-color drawing of the mark.
 
 | Master | Content |
 |---|---|
-| `paneflow-icon-1024.png` | The mark full-bleed (1020 px of 1024). Insets to 83.33% for the runtime icon (`paneflow.png`: the README header, the welcome screen, the system information dialog and Windows notifications), and feeds the About dialog and title bar glyphs. |
+| `paneflow-icon-1024.png` | The mark full-bleed (1020 px of 1024). Insets to 83.33% for the runtime icon (`paneflow.png`: the README header and Windows notifications), and feeds the in-app glyphs. |
 | `paneflow-icon-windows-1024.png` | The mark spanning 92% of a transparent canvas, emitted with no inset. A Windows app icon carries no plate. |
 | `paneflow-icon-linux-1024.png` | The mark full-bleed. The script applies the 87.5% keyline. |
 | `paneflow-icon-macos-1024.png` | The mark at 74% on an opaque white tile. The ICNS cuts the tile with its rounded mask. |
 
 No master has a simplified twin: the mark has no fine detail.
 
-The About dialog draws `src-app/assets/icons/paneflow-app-icon-large.svg`, a
-512 px render of the portable master inset to 80%, and the title bar draws
+The About dialog, the system information dialog and the onboarding draw
+`src-app/assets/icons/paneflow-app-icon-large.svg`, a 512 px render of the
+portable master inset to 80%, and the title bar draws
 `src-app/assets/icons/paneflow-app-icon.svg`, a 96 px render with no inset.
-Both wrap the render as a base64 `<image>` that resvg decodes.
+Both wrap the render as a base64 `<image>` that resvg decodes. Draw them
+through `src-app/src/device_svg.rs`, never `img`: resvg and the GPU sample a
+bitmap without averaging, so a large reduction leaves jagged edges, and only
+`device_svg` averages it down to the device size.
 
 ## App icon variants
 
@@ -67,7 +71,7 @@ the macOS icon grid, with a drop shadow.
 
 | Render | Used for |
 |---|---|
-| `<name>-<size>.png`, sizes 16, 24, 32, 40, 48, 64, 96, 128 | Every Windows bitmap and icon file entry, the X11 window icon and the Settings preview. The tile is cropped to its edges and its shadow removed, so it reads as large as its neighbors in the taskbar. |
+| `<name>-<size>.png`, sizes 16, 24, 32, 40, 48, 64, 96, 128 | Every Windows bitmap and icon file entry, the X11 window icon, the title bar and the Settings preview. The tile is cropped to its edges and its shadow removed, so it reads as large as its neighbors in the taskbar. |
 | `<name>-macos-512.png` | The Dock image: the whole master, margin and shadow included. |
 | `<name>-linux-256.png` | The Linux desktop entry icon: the cropped tile at 224 px, the 87.5% keyline of the installed hicolor icon. |
 | `default-<size>.png`, sizes 40, 64, 96, 128 | The Settings preview of Default, from the Windows master. |
@@ -126,8 +130,8 @@ The script emits the Windows master as it is, `WINDOWS_BODY_PCT = 10000`:
 the master already holds its own margin, the mark spanning about 90% of the
 canvas. An extra inset would make it read smaller than its neighbours.
 
-The embedded runtime icon `src-app/assets/icons/paneflow.png`, shown inside
-the app and in Windows notifications, stays on the transparent portable mark.
+The embedded runtime icon `src-app/assets/icons/paneflow.png`, shown in
+Windows notifications, stays on the transparent portable mark.
 
 ## Regenerating
 
