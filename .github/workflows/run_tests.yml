@@ -571,6 +571,19 @@ jobs:
           slices: ${{ strategy.job-total }}
           target: aarch64-apple-darwin
 
+      - name: Show where a test program crashed
+        if: failure()
+        run: |
+          sleep 10
+          find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -print0 2>/dev/null |
+            while IFS= read -r -d '' report; do
+              printf '::group::%s\n' "${report##*/}"
+              tail -n +2 "$report" | jq -r '
+                .exception, .termination, .asi,
+                (.threads[] | select(.triggered) | .frames[:60][] | .symbol // "offset \(.imageOffset)")'
+              printf '::endgroup::\n'
+            done
+
   macos_check:
     name: macOS aarch64 smoke build
     needs: [orchestrate, macos_lint, macos_test_build, macos_tests]

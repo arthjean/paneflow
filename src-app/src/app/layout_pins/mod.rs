@@ -80,14 +80,15 @@ pub(crate) fn ran_in_a_home_named<R>(folder: &str, pin: impl FnOnce() -> R) -> b
     let home = tempfile::tempdir().expect("a pin home");
     let home_of_the_pin = home.path().join(folder);
     std::fs::create_dir_all(&home_of_the_pin).expect("the named home");
-    let output = isolated_child(&home_of_the_pin, &["--exact", name])
+    let output = isolated_child(&home_of_the_pin, &["--exact", name, "--nocapture"])
         .output()
         .expect("the pin runner starts");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "the layout pin {name} failed\n--- stdout\n{stdout}\n--- stderr\n{stderr}"
+        "the layout pin {name} failed: {}\n--- stdout\n{stdout}\n--- stderr\n{stderr}",
+        output.status
     );
     true
 }

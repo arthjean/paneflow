@@ -202,6 +202,17 @@ impl Outside {
 
     fn detach(at: &Path) -> Result<(), String> {
         hdiutil(|command| command.args(["detach", "-force"]).arg(at))
+            .or_else(|failure| if is_a_mount(at) { Err(failure) } else { Ok(()) })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_a_mount(at: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let volume_of = |folder: &Path| folder.metadata().map(|found| found.dev());
+    match (volume_of(at), at.parent().map(volume_of)) {
+        (Ok(own), Some(Ok(around))) => own != around,
+        _ => true,
     }
 }
 
