@@ -432,19 +432,24 @@ fn the_upgrade_moves_files_in_use_instead_of_stopping_the_old_host() {
             command.len()
         );
     }
-    for scheduled in [
-        format!(
-            "<Custom Action='{RESTORE_ACTION}' After='InstallInitialize'>WIX_UPGRADE_DETECTED</Custom>"
-        ),
-        format!(
-            "<Custom Action='{RETIRE_ACTION}' After='{RESTORE_ACTION}'>WIX_UPGRADE_DETECTED</Custom>"
-        ),
-        format!("<Custom Action='{FINISH_ACTION}' After='{RETIRE_ACTION}'>NOT Installed</Custom>"),
-        format!(
-            "<Custom Action='{REMOVE_ACTION}' After='{FINISH_ACTION}'>REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE</Custom>"
-        ),
+    const UPGRADE: &str = "WIX_UPGRADE_DETECTED";
+    const REMOVAL: &str = "REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE";
+    let upgrade_or_removal = format!("{UPGRADE} OR ({REMOVAL})");
+    let mut previous = "InstallInitialize";
+    for (action, condition) in [
+        ("RollbackServers", upgrade_or_removal.as_str()),
+        ("StopServers", &upgrade_or_removal),
+        ("ResumeServers", UPGRADE),
+        ("RemoveServers", REMOVAL),
+        (RESTORE_ACTION, &upgrade_or_removal),
+        (RETIRE_ACTION, &upgrade_or_removal),
+        (FINISH_ACTION, "NOT Installed"),
+        (REMOVE_ACTION, REMOVAL),
     ] {
+        let scheduled =
+            format!("<Custom Action='{action}' After='{previous}'>{condition}</Custom>");
         assert!(wix.contains(&scheduled), "{scheduled} is not scheduled");
+        previous = action;
     }
     assert!(
         wix.contains("Schedule='afterInstallExecute'"),
