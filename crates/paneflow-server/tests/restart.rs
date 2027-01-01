@@ -1795,8 +1795,9 @@ fn an_agent_run_as_the_command_of_a_pane_is_resumed_in_the_shell_that_takes_its_
     let dump = work.path().join("argv.dump");
     while !dump.is_file() {
         let row = server.row(&ran);
+        let still_resuming = !(row.live && row.resume_attempt.is_none());
         assert!(
-            Instant::now() < deadline && !(row.live && row.resume_attempt.is_none()),
+            dump.is_file() || (still_resuming && Instant::now() < deadline),
             "{row:?}"
         );
         std::thread::sleep(Duration::from_millis(50));
