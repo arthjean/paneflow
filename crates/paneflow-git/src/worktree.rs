@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime};
 
 use paneflow_home::{FolderIdentity, held::KnownFiles};
 
-use crate::command::{ANSWER_IN_ENGLISH, GitProfile, REACH_DEEP_FOLDERS, git};
+use crate::command::{
+    ANSWER_IN_ENGLISH, GitProfile, REACH_DEEP_FOLDERS, UNTRANSLATED_MESSAGES, git,
+};
 use crate::deletion::{self, GitDirectory, Kept, NotRemoved, SetAside, is_about_unsaved_work};
 use crate::pointers::{self, without_line_end};
 use crate::reference_tables::ReferenceTables;
@@ -1918,12 +1920,13 @@ fn reference_at(repo: &Path, reference: &str) -> Result<Option<String>, String> 
 }
 
 pub(crate) fn answer(
-    command: std::process::Command,
+    mut command: std::process::Command,
     args: &[&str],
     deadline: Duration,
 ) -> Result<String, String> {
     let what = what_git_was_asked(args);
     let asked_in = command.get_current_dir().map(Path::to_path_buf);
+    command.envs([UNTRANSLATED_MESSAGES]);
     let out =
         crate::command::run(command, deadline, STDOUT_CAP).map_err(|error| error.of(&what))?;
     if !out.status.success() {

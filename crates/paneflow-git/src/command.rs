@@ -37,7 +37,8 @@ const NO_LAZY_FETCH: &str = "GIT_NO_LAZY_FETCH";
 
 const FILTERS_FOUND: &str = "PANEFLOW_FILTERS_FOUND";
 
-pub(crate) const ANSWER_IN_ENGLISH: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
+pub(crate) const UNTRANSLATED_MESSAGES: (&str, &str) = ("LANGUAGE", "C");
+pub(crate) const ANSWER_IN_ENGLISH: &[(&str, &str)] = &[("LC_ALL", "C"), UNTRANSLATED_MESSAGES];
 
 const REFUSES_THE_OWNER: &str = "fatal: detected dubious ownership in repository at '";
 
