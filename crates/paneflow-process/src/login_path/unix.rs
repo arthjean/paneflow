@@ -19,6 +19,9 @@ pub fn login_path() -> Result<String, String> {
         .arg("-i")
         .arg("-c")
         .arg(format!("printf '%s\\n' '{MARKER}'; exec env"));
+    for name in crate::SUPERVISOR_ENV {
+        cmd.env_remove(name);
+    }
     if let Some(home) = std::env::home_dir() {
         cmd.current_dir(home);
     }

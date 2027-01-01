@@ -29,6 +29,7 @@ paneflow-api.workspace = true
 paneflow-home.workspace = true
 paneflow-host.workspace = true
 paneflow-ipc-client.workspace = true
+paneflow-process.workspace = true
 paneflow-program-resume = { path = "../paneflow-program-resume" }
 paneflow-serve.workspace = true
 serde_json.workspace = true
@@ -55,7 +56,6 @@ which.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 paneflow-bootstrap.workspace = true
-paneflow-process.workspace = true
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",

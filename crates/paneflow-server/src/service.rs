@@ -16,22 +16,6 @@ pub const STOPPED_ON_REQUEST: i32 = crate::EXIT_OK;
 
 const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 
-const SUPERVISOR_ENV: &[&str] = &[
-    NOTIFY_SOCKET,
-    "INVOCATION_ID",
-    "JOURNAL_STREAM",
-    "LISTEN_FDNAMES",
-    "LISTEN_FDS",
-    "LISTEN_PID",
-    "MANAGERPID",
-    "MANAGERPIDFDID",
-    "MEMORY_PRESSURE_WATCH",
-    "MEMORY_PRESSURE_WRITE",
-    "SYSTEMD_EXEC_PID",
-    "WATCHDOG_PID",
-    "WATCHDOG_USEC",
-];
-
 static ASKED_TO_STOP: AtomicBool = AtomicBool::new(false);
 
 pub struct Supervisor {
@@ -41,7 +25,7 @@ pub struct Supervisor {
 impl Supervisor {
     pub fn take() -> Self {
         let notify = std::env::var_os(NOTIFY_SOCKET);
-        for name in SUPERVISOR_ENV {
+        for name in paneflow_process::SUPERVISOR_ENV {
             unsafe { std::env::remove_var(name) };
         }
         Self { notify }

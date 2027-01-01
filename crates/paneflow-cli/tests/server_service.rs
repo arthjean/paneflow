@@ -89,6 +89,7 @@ fn only_a_local_install_can_request_boot_instead_of_login() {
 
 #[cfg(target_os = "linux")]
 mod served {
+    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::UnixDatagram;
     use std::process::Child;
     use std::time::{Duration, Instant};
@@ -116,8 +117,20 @@ mod served {
             let socket = folder.path().join("notify");
             let supervisor = UnixDatagram::bind(&socket).unwrap();
             supervisor.set_read_timeout(Some(PATIENCE)).unwrap();
+            let login_shell = folder.path().join("sh");
+            let seen = folder.path().join("seen");
+            std::fs::write(
+                &login_shell,
+                format!(
+                    "#!/bin/sh\nenv > '{}'\nexec /bin/sh \"$@\"\n",
+                    seen.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&login_shell, std::fs::Permissions::from_mode(0o755)).unwrap();
             let service = Self(
                 command(home, &["server", "run"])
+                    .env("SHELL", &login_shell)
                     .env("NOTIFY_SOCKET", &socket)
                     .env("INVOCATION_ID", "test")
                     .stdout(Stdio::null())
@@ -128,6 +141,9 @@ mod served {
             let mut heard = [0; 32];
             let length = supervisor.recv(&mut heard).unwrap();
             assert_eq!(&heard[..length], b"READY=1");
+            let seen = std::fs::read_to_string(&seen).unwrap();
+            assert!(!seen.contains("NOTIFY_SOCKET"), "{seen}");
+            assert!(!seen.contains("INVOCATION_ID"), "{seen}");
             service
         }
 

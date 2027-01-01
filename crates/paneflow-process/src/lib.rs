@@ -30,6 +30,22 @@ pub use login_path::sign_in_environment;
 #[cfg(windows)]
 pub use without_shares::Attributes as StartAttributes;
 
+pub const SUPERVISOR_ENV: &[&str] = &[
+    "NOTIFY_SOCKET",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "LISTEN_FDNAMES",
+    "LISTEN_FDS",
+    "LISTEN_PID",
+    "MANAGERPID",
+    "MANAGERPIDFDID",
+    "MEMORY_PRESSURE_WATCH",
+    "MEMORY_PRESSURE_WRITE",
+    "SYSTEMD_EXEC_PID",
+    "WATCHDOG_PID",
+    "WATCHDOG_USEC",
+];
+
 const STDERR_CAP: u64 = 64 * 1024;
 const TAP_CHUNK: usize = 4 * 1024;
 
