@@ -127,6 +127,7 @@ fn catalog_palette(c: CatalogColors) -> ColorPalette {
         tooltip_text_color: h(c.tooltip_text_color),
         tooltip_alt_text_color: h(c.tooltip_alt_text_color),
         accent_color: h(c.accent_color),
+        accent_fill_color: h(c.accent_color),
         danger_color: h(c.danger_color),
         colors,
         bright_foreground: colors[15],

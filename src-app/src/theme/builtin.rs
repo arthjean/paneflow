@@ -11,7 +11,7 @@ pub type ThemeEntry = (&'static str, fn() -> ColorPalette);
 
 pub static THEMES: &[ThemeEntry] = &[
     (DEFAULT_DARK_THEME, default_dark),
-    ("Default Light", default_light),
+    (DEFAULT_LIGHT_THEME, default_light),
     ("Amethyst", amethyst),
     ("Borealis", borealis),
     ("Broadsheet", broadsheet),
@@ -40,16 +40,16 @@ pub static THEMES: &[ThemeEntry] = &[
     ("Reef", reef),
     ("Sage", sage),
     ("Squall", squall),
+    ("Tidepool", tidepool),
     ("Vellum", vellum),
     ("Wisteria", wisteria),
 ];
 
-pub const DEFAULT_DARK_THEME: &str = "Tidepool";
+pub const DEFAULT_DARK_THEME: &str = "Default Dark";
 pub const DEFAULT_LIGHT_THEME: &str = "Default Light";
 pub const DEFAULT_THEME: &str = DEFAULT_DARK_THEME;
 
 static LEGACY_THEME_ALIASES: &[(&str, &str)] = &[
-    ("Default Dark", DEFAULT_DARK_THEME),
     ("Paneflow Dark", DEFAULT_DARK_THEME),
     ("Paneflow Light", DEFAULT_LIGHT_THEME),
     ("One Dark", DEFAULT_DARK_THEME),
@@ -141,7 +141,72 @@ fn neutral_syntax(base: SyntaxPalette, text: gpui::Hsla) -> SyntaxPalette {
 }
 
 pub fn default_dark() -> ColorPalette {
-    tidepool()
+    let mut palette = ColorPalette {
+        name: "Default Dark",
+        appearance: PaletteAppearance::Dark,
+        background: h(0x17181b),
+        foreground: h(0xdfe2e7),
+        cursor: h(0xdfe2e7),
+        cursor_text: h(0x17181b),
+        terminal_selection_background: h(0x234a7d),
+        terminal_selection_foreground: gpui::Hsla::default(),
+        surface_color: h(0x0e0f11),
+        surface_hover_color: h(0x28292c),
+        divider_color: h(0x303135),
+        text_color: h(0xeeeff2),
+        text_muted_color: h(0xa9adb6),
+        overlay_tint_color: gpui::white(),
+        scrollbar_bar_color: h(0x484b51),
+        scrollbar_active_color: h(0x7f838b),
+        tooltip_background_color: h(0x1d1e21),
+        tooltip_border_color: h(0x36373b),
+        tooltip_text_color: h(0xeeeff2),
+        tooltip_alt_text_color: h(0xa1a5ae),
+        accent_color: h(0x58a6ff),
+        accent_fill_color: h(0x0969da),
+        danger_color: h(0xff6963),
+        outline_color: h(0x2f6feb),
+        highlight_color: rgba(255, 214, 10, 0.45),
+        selection_background: h(0x1b3fa2),
+        selection_foreground: gpui::white(),
+        colors: [
+            h(0x26282c),
+            h(0xff7b72),
+            h(0x3fb950),
+            h(0xd29922),
+            h(0x58a6ff),
+            h(0xbc8cff),
+            h(0x39c5cf),
+            h(0xb1bac4),
+            h(0x969ca5),
+            h(0xffa198),
+            h(0x56d364),
+            h(0xe3b341),
+            h(0x79c0ff),
+            h(0xd2a8ff),
+            h(0x56d4dd),
+            h(0xf0f3f6),
+        ],
+        bright_foreground: h(0xf0f3f6),
+        dim_foreground: h(0x969ca5),
+        link_color: h(0x58a6ff),
+        title_bar_color: h(0x0e0f11),
+        title_bar_inactive_color: h(0x0e0f11),
+        card_color: h(0x1d1e21),
+        chrome_color: h(0x1d1e21),
+        added_color: h(0x3fb950),
+        modified_color: h(0xd29922),
+        deleted_color: h(0xff7b72),
+        conflict_color: h(0xf0883e),
+        added_background_color: ha(0x3fb950, 0.12),
+        deleted_background_color: ha(0xff7b72, 0.12),
+        added_word_color: ha(0x3fb950, 0.4),
+        deleted_word_color: ha(0xff7b72, 0.4),
+        own_diff_washes: true,
+        syntax: neutral_syntax(SyntaxPalette::catppuccin_mocha(), h(0xeeeff2)),
+    };
+    palette.recompute_selection_foreground();
+    palette
 }
 
 pub fn default_light() -> ColorPalette {
@@ -167,6 +232,7 @@ pub fn default_light() -> ColorPalette {
         tooltip_text_color: h(0x111318),
         tooltip_alt_text_color: h(0x50545c),
         accent_color: h(0x0969da),
+        accent_fill_color: h(0x0969da),
         danger_color: v4(0.86, 0.15, 0.18, 1.0),
         outline_color: h(0x2f6feb),
         highlight_color: rgba(255, 214, 10, 0.45),

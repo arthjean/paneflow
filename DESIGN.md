@@ -21,7 +21,7 @@ share a lineage, not a stylesheet.
 | --- | --- |
 | `DESIGN.md` | Visual thesis, tokens, geometry, motion, component contracts, states, validation gate |
 | `AGENTS.md` | Engineering gates, cross-platform rules, commit conventions, no-comment policy |
-| `src-app/src/theme/` | Concrete palette values for the 32 bundled themes |
+| `src-app/src/theme/` | Concrete palette values for the 33 bundled themes |
 | `src-app/src/ui_primitives.rs`, `src-app/src/settings/components.rs`, `src-app/src/app/constants.rs` | The shared primitives and constants every surface must consume |
 | [paneflow.dev/docs](https://paneflow.dev/docs) | User-facing vocabulary (Agents, Workspaces, Settings pages) |
 
@@ -245,37 +245,45 @@ inside `theme/builtin.rs`.
 
 ### 4.2 Semantic roles
 
-Tidepool is the built-in dark default. Default Light is the built-in light default.
+Default Dark is the built-in dark default. Default Light is the built-in light
+default. Default Dark mirrors Default Light: neutral greys, a frame darker than
+the work surface, cards lighter than it, the GitHub dark ANSI colors for the
+GitHub light ones, and Catppuccin Mocha syntax for Latte, with comments one step
+lighter to stay legible. Its greys rise in even steps from the frame to the work
+surface, the cards, the resting control fill and the hairlines. A dark
+`divider_color` is opaque: edges such as `surface_edge` replace its alpha, which
+turns a translucent white into a bright line.
 
-| Role | Use | Tidepool | Default Light |
+| Role | Use | Default Dark | Default Light |
 | --- | --- | --- | --- |
-| `background` | Terminal and panel background, the work surface; the Settings page paints `settings_page_color` instead, which is `background` in dark and `card_color` blended 5% toward `text_color` in light; under Blended it takes the terminal card color of the table in section 7 | `#14181a` | `#fafafa` |
-| `foreground` | Terminal default text | `#c8d3d3` | `#1f2328` |
-| `cursor`, `cursor_text` | Terminal cursor and the glyph drawn under a block cursor | `#7fd8c4`, `#14181a` | `#1f2328`, `#fafafa` |
-| `terminal_selection_background` | Terminal selection; its foreground is recomputed, never set | `#23393c` | `#b6d5fb` |
-| `surface_color` | Cards inside a panel, menu surfaces, the title bar of Default | `#111516` | `#e6e6e9` |
-| `surface_hover_color` | Pills, search fields, resting control fill | `#191d1f` | `#d7d7dc` |
-| `divider_color` | Hairlines, card outlines, pane card border | `#42484a` | black at 0.2 |
-| `text_color` | Primary text, icons on hover | `#c8d3d3` | `#111318` |
-| `text_muted_color` | Secondary text, icons at rest, eyebrows | `#949d9e` | `#464a52` |
-| `overlay_tint_color` | The color every hover, pressed and selected fill tints at an alpha | `#c8d3d3` | `#000000` |
-| `scrollbar_bar_color`, `scrollbar_active_color` | Scrollbar thumb at rest, and while hovered or dragged; the track is the thumb at 0.10 | `#42484a`, `#4e5556` | `#a9abb0`, `#6a6d74` |
-| `tooltip_background_color`, `tooltip_border_color`, `tooltip_text_color`, `tooltip_alt_text_color` | Tooltip fill, edge, label and secondary label | `#222628`, `#42484a`, `#c8d3d3`, `#949d9e` | `#ffffff`, `#a9abb0`, `#111318`, `#50545c` |
-| `accent_color` | Links, selected metadata, the one primary action | `#7fd8c4` | `#0969da` |
+| `background` | Terminal and panel background, the work surface; the Settings page paints `settings_page_color` instead, which is `background` in dark and `card_color` blended 5% toward `text_color` in light; under Blended it takes the terminal card color of the table in section 7 | `#17181b` | `#fafafa` |
+| `foreground` | Terminal default text | `#dfe2e7` | `#1f2328` |
+| `cursor`, `cursor_text` | Terminal cursor and the glyph drawn under a block cursor | `#dfe2e7`, `#17181b` | `#1f2328`, `#fafafa` |
+| `terminal_selection_background` | Terminal selection; its foreground is recomputed, never set | `#234a7d` | `#b6d5fb` |
+| `surface_color` | Cards inside a panel, menu surfaces, the title bar of Default | `#0e0f11` | `#e6e6e9` |
+| `surface_hover_color` | Pills, search fields, resting control fill | `#28292c` | `#d7d7dc` |
+| `divider_color` | Hairlines, card outlines, pane card border | `#303135` | black at 0.2 |
+| `text_color` | Primary text, icons on hover | `#eeeff2` | `#111318` |
+| `text_muted_color` | Secondary text, icons at rest, eyebrows | `#a9adb6` | `#464a52` |
+| `overlay_tint_color` | The color every hover, pressed and selected fill tints at an alpha | `#ffffff` | `#000000` |
+| `scrollbar_bar_color`, `scrollbar_active_color` | Scrollbar thumb at rest, and while hovered or dragged; the track is the thumb at 0.10 | `#484b51`, `#7f838b` | `#a9abb0`, `#6a6d74` |
+| `tooltip_background_color`, `tooltip_border_color`, `tooltip_text_color`, `tooltip_alt_text_color` | Tooltip fill, edge, label and secondary label | `#1d1e21`, `#36373b`, `#eeeff2`, `#a1a5ae` | `#ffffff`, `#a9abb0`, `#111318`, `#50545c` |
+| `accent_color` | Links, selected metadata | `#58a6ff` | `#0969da` |
+| `accent_fill_color` | The onboarding primary button, under a white or black label; the accent in every catalog theme | `#0969da` | `#0969da` |
 | `danger_color` | Failed agent state, destructive text | `#ff6963` | `#db262e` |
 | `outline_color` | Keyboard focus rings, drawn at 0.35 | `#2f6feb` | `#2f6feb` |
 | `highlight_color` | Search matches of the editor | `#ffd60a` at 0.45 | `#ffd60a` at 0.45 |
 | `selection_background`, `selection_foreground` | The clone bubble's primary action | `#1b3fa2`, `#ffffff` | `#1b3fa2`, `#ffffff` |
-| `colors[0..16]` | The sixteen ANSI colors | `#1f2527`, `#de7b73`, `#7cbfa0`, `#d2b071`, `#729fc0`, `#a68fc0`, `#66c2b5`, `#a9b7b7`, `#8d9b9d`, `#ea948d`, `#97d5b7`, `#e3c78e`, `#8fb8d4`, `#bcaad4`, `#86d9cc`, `#e5eded` | `#24292f` `#cf222e` `#116329` `#9d5c00` `#0969da` `#8250df` `#1b7c83` `#6e7781`, bright `#57606a` `#a40e26` `#1a7f37` `#a86a00` `#1f6feb` `#9a5cf0` `#2b8a99` `#8c959f` |
-| `title_bar_color`, `title_bar_inactive_color` | Window chrome; Default paints it with `surface_color` | `#111516` | `#e6e6e9` |
-| `card_color` | Modal cards; a Settings card (`kit::group`) paints white at 0.031 in dark and 0.4 in light inside a `text_color` edge at 0.04 (0.09 in light) instead | `#222628` | `#ffffff` |
-| `chrome_color` | Popups and floating chrome | `#222628` | `#ffffff` |
-| `added_color`, `modified_color`, `deleted_color`, `conflict_color` | Diffstat, status letters, change bars, attention border | `#7cbfa0`, `#d2b071`, `#de7b73`, `#d99672` | `#1a7f37`, `#9d5c00`, `#cf222e`, `#bc4c00` |
+| `colors[0..16]` | The sixteen ANSI colors | `#26282c` `#ff7b72` `#3fb950` `#d29922` `#58a6ff` `#bc8cff` `#39c5cf` `#b1bac4`, bright `#969ca5` `#ffa198` `#56d364` `#e3b341` `#79c0ff` `#d2a8ff` `#56d4dd` `#f0f3f6` | `#24292f` `#cf222e` `#116329` `#9d5c00` `#0969da` `#8250df` `#1b7c83` `#6e7781`, bright `#57606a` `#a40e26` `#1a7f37` `#a86a00` `#1f6feb` `#9a5cf0` `#2b8a99` `#8c959f` |
+| `title_bar_color`, `title_bar_inactive_color` | Window chrome; Default paints it with `surface_color` | `#0e0f11` | `#e6e6e9` |
+| `card_color` | Modal cards; a Settings card (`kit::group`) paints white at 0.031 in dark and 0.4 in light inside a `text_color` edge at 0.04 (0.09 in light) instead | `#1d1e21` | `#ffffff` |
+| `chrome_color` | Popups and floating chrome | `#1d1e21` | `#ffffff` |
+| `added_color`, `modified_color`, `deleted_color`, `conflict_color` | Diffstat, status letters, change bars, attention border | `#3fb950`, `#d29922`, `#ff7b72`, `#f0883e` | `#1a7f37`, `#9d5c00`, `#cf222e`, `#bc4c00` |
 | `added_background_color`, `deleted_background_color` | Row washes in the diff for a theme that sets `own_diff_washes`; every other theme washes rows with the change color at 0.07 over `background` | added, deleted at 0.12 | `#2da44e`, `#cf222e` at 0.16 |
 | `added_word_color`, `deleted_word_color` | Word washes inside a changed diff row for a theme that sets `own_diff_washes` | added, deleted at 0.40 | `#2da44e`, `#cf222e` at 0.40 |
 
-The other 30 themes in `src-app/src/theme/catalog.rs` include 8 light and
-22 dark palettes, listed alphabetically. They share four UI colors with the default palettes
+The other 31 themes in `src-app/src/theme/catalog.rs` include 8 light and
+23 dark palettes, listed alphabetically. They share four UI colors with the default palettes
 (`outline_color`, `highlight_color`, `selection_background`,
 `selection_foreground`). Additional roles are derived from the
 file: the title bar paints `surface_color` and cards and chrome paint
@@ -2579,7 +2587,7 @@ design review would raise anywhere.
 
 Before a UI change is ready for review, confirm on a real build:
 
-1. Tidepool and Default Light, plus one other light and one other dark
+1. Default Dark and Default Light, plus one other light and one other dark
    theme of the catalog.
 2. The native material on and off on the platform you are on, and a stated
    inspection of the other two platforms if you cannot run them.

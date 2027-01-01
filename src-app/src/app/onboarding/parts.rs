@@ -170,11 +170,11 @@ impl Kind {
         };
         match self {
             Self::Primary => Tones {
-                rest: ui.accent_color,
-                hovered: over(ui.accent_color, 0.1),
-                pressed: over(ui.accent_color, 0.2),
+                rest: ui.accent_fill_color,
+                hovered: over(ui.accent_fill_color, 0.1),
+                pressed: over(ui.accent_fill_color, 0.2),
                 border: None,
-                text: if relative_luminance(ui.accent_color) > DARK_TEXT_ABOVE {
+                text: if relative_luminance(ui.accent_fill_color) > DARK_TEXT_ABOVE {
                     gpui::black()
                 } else {
                     gpui::white()
@@ -772,6 +772,15 @@ pub(super) fn dots(color: Hsla) -> AnyElement {
 mod tests {
     use super::*;
     use gpui::point;
+
+    #[test]
+    fn the_primary_button_is_the_same_blue_with_white_text_in_both_defaults() {
+        let dark = Kind::Primary.tones(&crate::theme::default_dark());
+        let light = Kind::Primary.tones(&crate::theme::default_light());
+        assert_eq!(dark.rest, light.rest);
+        assert_eq!(dark.text, gpui::white());
+        assert_eq!(light.text, gpui::white());
+    }
 
     #[test]
     fn the_knob_stretches_toward_the_chosen_segment_then_takes_its_size() {

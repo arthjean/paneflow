@@ -33,6 +33,7 @@ pub struct ColorPalette {
     pub tooltip_text_color: Hsla,
     pub tooltip_alt_text_color: Hsla,
     pub accent_color: Hsla,
+    pub accent_fill_color: Hsla,
     pub danger_color: Hsla,
     pub outline_color: Hsla,
     pub highlight_color: Hsla,
@@ -123,6 +124,40 @@ impl SyntaxPalette {
             link_text: h(0x1e66f5),
             emphasis: h(0xe64553),
             emphasis_strong: h(0xdd7878),
+        }
+    }
+
+    pub fn catppuccin_mocha() -> Self {
+        Self {
+            comment: h(0x7f849c),
+            comment_doc: h(0x9399b2),
+            keyword: h(0xcba6f7),
+            function: h(0x89b4fa),
+            r#type: h(0x94e2d5),
+            constructor: h(0x89b4fa),
+            string: h(0xa6e3a1),
+            string_escape: h(0x89dceb),
+            string_special: h(0xf5c2e7),
+            number: h(0xfab387),
+            boolean: h(0xfab387),
+            constant: h(0xf9e2af),
+            constant_builtin: h(0x74c7ec),
+            property: h(0xf38ba8),
+            variable: h(0xcdd6f4),
+            variable_builtin: h(0xfab387),
+            operator: h(0x89dceb),
+            punctuation: h(0xcdd6f4),
+            punctuation_special: h(0xeba0ac),
+            attribute: h(0x89b4fa),
+            tag: h(0xf38ba8),
+            label: h(0xf5e0dc),
+            namespace: h(0xcdd6f4),
+            title: h(0xf38ba8),
+            text_literal: h(0xa6e3a1),
+            link_uri: h(0x89dceb),
+            link_text: h(0x89b4fa),
+            emphasis: h(0xeba0ac),
+            emphasis_strong: h(0xf2cdcd),
         }
     }
 
@@ -376,6 +411,46 @@ mod tests {
     }
 
     #[test]
+    fn default_dark_mirrors_the_layering_of_default_light() {
+        let dark = default_dark();
+        let light = default_light();
+        assert_eq!(dark.name, "Default Dark");
+        assert_eq!(dark.appearance, PaletteAppearance::Dark);
+        for theme in [dark, light] {
+            let label = theme.name;
+            assert!(
+                theme.surface_color.l < theme.background.l,
+                "{label}: the frame sits below the work surface"
+            );
+            assert!(
+                theme.background.l < theme.card_color.l,
+                "{label}: cards sit above the work surface"
+            );
+            assert_ne!(
+                theme.surface_hover_color, theme.card_color,
+                "{label}: a button stands out from its card"
+            );
+            assert_eq!(theme.card_color, theme.chrome_color, "{label} chrome");
+            assert_eq!(theme.title_bar_color, theme.surface_color, "{label} title");
+            assert_eq!(theme.link_color, theme.accent_color, "{label} link");
+            assert_eq!(theme.cursor, theme.foreground, "{label} cursor");
+            for (role, color) in [
+                ("background", theme.background),
+                ("surface", theme.surface_color),
+                ("card", theme.card_color),
+                ("text", theme.text_color),
+            ] {
+                let [r, g, b] = channels(color);
+                let spread = r.max(g).max(b) - r.min(g).min(b);
+                assert!(
+                    spread <= 8,
+                    "{label}: {role} carries a hue, spread {spread}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_palette_is_named_after_its_entry_and_matches_its_appearance() {
         for (name, palette) in THEMES {
             let palette = palette();
@@ -398,13 +473,13 @@ mod tests {
     #[test]
     fn the_theme_list_holds_each_palette_once_with_default_first() {
         let names: Vec<&str> = THEMES.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names[..2], ["Tidepool", "Default Light"]);
+        assert_eq!(names[..2], ["Default Dark", "Default Light"]);
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), names.len());
         let light = every_palette().iter().filter(|p| p.is_light()).count();
-        assert_eq!((names.len(), light), (32, 9));
+        assert_eq!((names.len(), light), (33, 9));
         let mut rest = names[2..].to_vec();
         rest.sort_unstable();
         assert_eq!(rest, names[2..], "the catalog is in alphabetical order");
@@ -483,6 +558,20 @@ mod tests {
             assert_eq!(theme.bright_foreground, theme.colors[15], "{label} bright");
             assert!(theme.own_diff_washes, "{label} diff wash mode");
         }
+    }
+
+    #[test]
+    fn default_dark_steps_up_from_the_frame_to_its_edges() {
+        let dark = default_dark();
+        let steps = [
+            dark.surface_color,
+            dark.background,
+            dark.card_color,
+            dark.surface_hover_color,
+            dark.divider_color,
+        ];
+        assert!(steps.iter().all(|step| step.a == 1.0));
+        assert!(steps.windows(2).all(|pair| pair[0].l < pair[1].l));
     }
 
     fn assert_selection_invariant(theme: &ColorPalette, label: &str) {
@@ -956,6 +1045,7 @@ mod tests {
             ("Caldera", &["black"]),
             ("Celadon", &["bright_white"]),
             ("Dahlia", &["black"]),
+            ("Default Dark", &["black"]),
             ("Default Light", &[]),
             ("Dune", &["bright_white"]),
             ("Easel", &["black"]),

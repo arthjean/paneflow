@@ -1397,6 +1397,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_edge_of_a_modal_stays_a_quiet_line_on_every_dark_theme() {
+        use crate::app::sidebar::relative_luminance as luminance;
+        for ui in crate::theme::palettes_with_appearance(crate::theme::PaletteAppearance::Dark) {
+            let edge = ui.card_color.blend(surface_edge(*ui));
+            let ratio = (luminance(edge) + 0.05) / (luminance(ui.card_color) + 0.05);
+            assert!(
+                (1.1..1.6).contains(&ratio),
+                "{}: the edge measures {ratio:.2}:1 on its card",
+                ui.name
+            );
+        }
+    }
+
+    #[test]
     fn menu_geometry_is_consistent_across_interface_styles() {
         with_surface_shape(|| {
             assert_eq!(

@@ -41,7 +41,7 @@
     },
     "theme": {
       "type": ["string", "null"],
-      "description": "The theme in use, written by Paneflow from theme_mode, light_theme and dark_theme so older versions keep the same colors. Paneflow reads it only to fill light_theme or dark_theme when that key is absent, for the appearance the named theme has. Retired dark theme names, including Default Dark, resolve to Tidepool. Retired light theme names resolve to Default Light.",
+      "description": "The theme in use, written by Paneflow from theme_mode, light_theme and dark_theme so older versions keep the same colors. Paneflow reads it only to fill light_theme or dark_theme when that key is absent, for the appearance the named theme has. Retired dark theme names resolve to Default Dark. Retired light theme names resolve to Default Light.",
       "enum": [
         "Default Dark",
         "Amethyst",
@@ -119,7 +119,7 @@
     },
     "dark_theme": {
       "type": ["string", "null"],
-      "description": "Theme used in dark mode. A theme of the other appearance or an unknown name falls back to Tidepool. Default Dark is a legacy alias for Tidepool.",
+      "description": "Theme used in dark mode. A theme of the other appearance or an unknown name falls back to Default Dark.",
       "enum": [
         "Default Dark",
         "Amethyst",
@@ -147,7 +147,7 @@
         "Tidepool",
         null
       ],
-      "default": "Tidepool"
+      "default": "Default Dark"
     },
     "font_family": {
       "type": ["string", "null"],
