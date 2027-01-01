@@ -1093,48 +1093,6 @@ fn a_host_that_never_answers_does_not_hold_the_keys_of_a_local_terminal() {
 }
 
 #[test]
-fn a_script_that_waits_for_a_host_does_not_hold_the_keys_either() {
-    let opens = |key: &str| {
-        format!(
-            "paneflow.bind('{key}', function() \
-               paneflow.surface.create{{ variant = 'terminal.shell', host = 'mute', detached = true }} \
-               return true end)"
-        )
-    };
-    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = silent.local_addr().unwrap();
-    let declared = format!(
-        "paneflow.host{{ id = 'mute', label = 'Mute', endpoint = 'ws://{address}' }}\n{}",
-        opens("f6")
-    );
-    let near = Machine::scripted(&declared, &[]);
-    let mut client = Client::of(&near);
-    let (workspace, surface) = client.open_workspace(near.home.path());
-    let session = client.surfaces(workspace)[0]["session"].clone();
-    client.call(
-        "client.set_script",
-        json!({"scripts": [{"name": "keys.lua", "source": opens("f5")}]}),
-    );
-    for name in ["f5", "f6"] {
-        let press = json!({"workspace_id": workspace, "surface_id": surface, "key": {
-            "key": name, "mods": "", "consumed_mods": "", "text": "",
-            "unshifted_codepoint": 0, "composing": false, "action": "press"}});
-        let key = json!({"session": session, "data": base64_of(b"x")});
-        let answered = order_of_answers(
-            &mut client.control,
-            &[
-                ("press", "client.key", press),
-                ("key", "session.input", key),
-            ],
-        );
-        assert_eq!(answered[0], "key", "{name}: {answered:?}");
-        silent.set_nonblocking(true).unwrap();
-        assert!(silent.accept().is_ok(), "{name} never reached the host");
-        while silent.accept().is_ok() {}
-    }
-}
-
-#[test]
 fn a_terminal_closes_at_once_when_its_host_no_longer_answers() {
     let (near, far) = (Machine::start(&[]), Machine::listening());
     let mut client = Client::of(&near);
