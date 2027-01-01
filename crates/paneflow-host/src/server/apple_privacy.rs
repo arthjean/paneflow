@@ -74,21 +74,79 @@ fn invalid_path() -> std::io::Error {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::ffi::CString;
+    use std::collections::HashMap;
+    use std::ffi::{CString, OsString};
     use std::fs::File;
     use std::io;
     use std::os::fd::{AsRawFd as _, FromRawFd as _};
-    use std::path::{Component, Path};
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::path::{Component, Path, PathBuf};
+
+    const DISTANT_FILE_SYSTEMS: &[&[u8]] = &[
+        b"afs",
+        b"autofs",
+        b"ceph",
+        b"cifs",
+        b"fuse.glusterfs",
+        b"fuse.gvfsd-fuse",
+        b"fuse.rclone",
+        b"fuse.sshfs",
+        b"nfs",
+        b"nfs4",
+        b"smb3",
+        b"smbfs",
+    ];
+
+    pub(super) fn is_on_a_distant_mount(mounts: &[u8], path: &Path) -> bool {
+        let mut shown: HashMap<PathBuf, &[u8]> = HashMap::new();
+        for line in mounts.split(|byte| *byte == b'\n') {
+            let mut fields = line.split(|byte| *byte == b' ');
+            let Some(place) = fields.nth(4) else {
+                continue;
+            };
+            if let Some(kind) = fields.skip_while(|field| *field != b"-").nth(1) {
+                shown.insert(unescaped(place), kind);
+            }
+        }
+        path.ancestors()
+            .filter_map(|folder| shown.get(folder))
+            .any(|kind| DISTANT_FILE_SYSTEMS.contains(kind))
+    }
+
+    fn unescaped(place: &[u8]) -> PathBuf {
+        let mut plain = Vec::with_capacity(place.len());
+        let mut rest = place;
+        while let Some((first, after)) = rest.split_first() {
+            let escaped = (*first == b'\\')
+                .then(|| after.get(..3))
+                .flatten()
+                .and_then(|digits| std::str::from_utf8(digits).ok())
+                .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            plain.push(escaped.unwrap_or(*first));
+            rest = if escaped.is_some() {
+                &after[3..]
+            } else {
+                after
+            };
+        }
+        PathBuf::from(OsString::from_vec(plain))
+    }
 
     pub(super) fn check_read_access(text: &str) -> io::Result<()> {
         let path = Path::new(text);
         if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
             return Err(super::invalid_path());
         }
+        if is_on_a_distant_mount(&std::fs::read("/proc/self/mountinfo")?, path) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The path is on a network or on-demand mount.",
+            ));
+        }
         let path = CString::new(text).map_err(|_| super::invalid_path())?;
         let mut how: libc::open_how = unsafe { std::mem::zeroed() };
         how.flags = (libc::O_PATH | libc::O_CLOEXEC).cast_unsigned().into();
-        how.resolve = libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_SYMLINKS;
+        how.resolve = libc::RESOLVE_NO_SYMLINKS;
         let fd = unsafe {
             libc::syscall(
                 libc::SYS_openat2,
@@ -198,5 +256,39 @@ mod platform {
             return Err(super::invalid_path());
         }
         Folder::at(std::path::Path::new(&format!("{}:\\", char::from(letter))))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::path::Path;
+
+    use super::platform::is_on_a_distant_mount;
+
+    const MOUNTS: &[u8] = b"1 0 0:1 / / rw shared:1 - btrfs /dev/a rw
+2 1 0:2 / /tmp rw - tmpfs tmpfs rw
+3 1 0:3 / /srv/team\\040files rw shared:2 master:1 - nfs4 host:/files rw
+4 1 0:4 / /srv/asleep rw - autofs systemd-1 rw
+5 1 0:5 / /srv/awake rw - autofs systemd-1 rw
+6 5 0:6 / /srv/awake rw - ext4 /dev/b rw
+";
+
+    #[test]
+    fn only_a_network_or_on_demand_mount_is_left_unread() {
+        for (path, distant) in [
+            ("/home/me/file", false),
+            ("/tmp/file", false),
+            ("/srv/team files/file", true),
+            ("/srv/team files", true),
+            ("/srv/team files beside/file", false),
+            ("/srv/asleep/file", true),
+            ("/srv/awake/file", false),
+        ] {
+            assert_eq!(
+                is_on_a_distant_mount(MOUNTS, Path::new(path)),
+                distant,
+                "{path}"
+            );
+        }
     }
 }
