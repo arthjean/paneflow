@@ -515,7 +515,7 @@ try {
         "parent $missingParentPid already exited or cannot be opened",
         'running msiexec',
         'msiexec exited with 0',
-        'relaunch requested'
+        "relaunched $restartProbe pid="
     )) {
         if (-not $relayText.Contains($needle)) {
             throw "Relay log missing expected entry '$needle'"
