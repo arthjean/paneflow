@@ -357,6 +357,46 @@ fn a_compatible_server_running_under_the_old_executable_name_is_joined_and_never
     }
 }
 
+#[test]
+fn an_updated_package_replaces_the_idle_server_once() {
+    use paneflow_host::bootstrap::IdleUpdate;
+
+    let temp = isolated_home();
+    let home = temp.path();
+    unsafe { std::env::set_var(paneflow_home::HOME_ENV, home) };
+    let _stops = StopsTheServer(home);
+    let built = Path::new(crate::paneflow_executable());
+    let package = tempfile::tempdir().unwrap();
+    let controller = package.path().join(built.file_name().unwrap());
+    std::fs::copy(built, &controller).unwrap();
+    std::fs::copy(
+        built.with_file_name(SERVER_EXECUTABLE_FILE_NAME),
+        package.path().join(SERVER_EXECUTABLE_FILE_NAME),
+    )
+    .unwrap();
+    let update = || {
+        paneflow_bootstrap::host::update_idle(home, &controller, "update-test", &|_| {}).unwrap()
+    };
+
+    let first = paneflow_bootstrap::host::ensure(home, &controller, "update-test").unwrap();
+    assert!(first.started);
+    assert!(matches!(update(), IdleUpdate::Current));
+
+    let started_at = Duration::from_millis(first.identity.started_at_ms);
+    while std::time::UNIX_EPOCH.elapsed().unwrap() < started_at + Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let added = format!("paneflow-net-tailscale{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(built, package.path().join(added)).unwrap();
+    let IdleUpdate::Replaced(second) = update() else {
+        panic!("the idle server was not replaced");
+    };
+    assert_ne!(second.executable, first.executable);
+    assert_eq!(server_pid(home), u64::from(second.identity.pid));
+    assert_ne!(second.identity.pid, first.identity.pid);
+    assert!(matches!(update(), IdleUpdate::Current));
+}
+
 struct ServerHeldWhileStopping {
     home: PathBuf,
     server: Option<InProcessServer>,

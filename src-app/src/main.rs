@@ -79,6 +79,7 @@ mod tab_text;
 #[cfg(not(debug_assertions))]
 use paneflow_scroll as _;
 mod search;
+mod server_update;
 mod settings;
 #[cfg(target_os = "windows")]
 mod shell_item;
@@ -384,6 +385,7 @@ struct PaneFlowApp {
     owned_sessions: crate::app::hosted_sessions::OwnedSessions,
     server_restart: Option<crate::app::server_restart::Dialog>,
     server_restart_focus: FocusHandle,
+    server_out_of_date: bool,
     unsaved_dialog: Option<crate::app::unsaved_dialog::UnsavedDialog>,
     unsaved_dialog_focus: FocusHandle,
     worktree_remove_dialog: Option<crate::app::worktree_remove::WorktreeRemoveDialog>,

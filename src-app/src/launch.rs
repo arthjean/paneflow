@@ -309,8 +309,8 @@ pub(crate) fn run() {
     let legacy = paneflow_home::paneflow_home()
         .and_then(|home| paneflow_host::bootstrap::legacy_host(&home).map(|host| (home, host)));
     if legacy.is_none() {
-        host_bootstrap::start_in_background();
         worker_bootstrap::start_in_background();
+        host_bootstrap::start_in_background();
     }
 
     #[cfg(target_os = "windows")]

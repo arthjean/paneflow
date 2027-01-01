@@ -1,4 +1,6 @@
-use paneflow_host::bootstrap::{BootstrapError, HostAdoption, HostLifetime, StartupStep};
+use paneflow_host::bootstrap::{
+    BootstrapError, HostAdoption, HostLifetime, IdleUpdate, PackagedServer, StartupStep,
+};
 use std::path::{Path, PathBuf};
 
 pub fn prepare(controller: &Path, home: &Path) -> Result<PathBuf, BootstrapError> {
@@ -8,6 +10,23 @@ pub fn prepare(controller: &Path, home: &Path) -> Result<PathBuf, BootstrapError
         .map_err(|error| BootstrapError::Prepare(format!("{}: {error:#}", controller.display())))?;
     paneflow_serve::server_copy::publish(home, &executable, &helpers)
         .map_err(BootstrapError::Prepare)
+}
+
+pub fn update_idle(
+    home: &Path,
+    controller: &Path,
+    client: &str,
+    report: &dyn Fn(StartupStep),
+) -> Result<IdleUpdate, BootstrapError> {
+    paneflow_host::bootstrap::update_idle_host(home, client, report, || {
+        let executable = prepare(controller, home)?;
+        let updated_at_ms = paneflow_serve::server_copy::published_at_ms(&executable)
+            .map_err(BootstrapError::Prepare)?;
+        Ok(PackagedServer {
+            executable,
+            updated_at_ms,
+        })
+    })
 }
 
 pub fn ensure(

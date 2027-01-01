@@ -28,6 +28,7 @@ use crate::control_link::{PERFORM_EVENT, StreamFrame, answer};
 use crate::terminal::host_link::LaunchedProgram;
 
 const RETRY: Duration = Duration::from_millis(500);
+const CHECK_POLL: Duration = Duration::from_millis(20);
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
 const REACH_DEADLINE: Duration = Duration::from_secs(90);
 const IDLE_CHECK: Duration = Duration::from_millis(500);
@@ -659,6 +660,11 @@ fn is_not_found(error: &LinkError) -> bool {
 
 fn serve(shared: Arc<Shared>, endpoint: &Path, preferred: Option<u64>, inbox: &Inbox) {
     let mut announced = false;
+    while crate::server_update::is_checking() {
+        if !shared.pause(CHECK_POLL) {
+            return;
+        }
+    }
     loop {
         if shared.closed() {
             return;

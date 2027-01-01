@@ -284,6 +284,29 @@ impl PaneFlowApp {
         .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.request_update_check(cx);
         }));
+        let mut rows = vec![info_row(ink, "Status", status)];
+        if self.server_out_of_date {
+            let update = kit::button(
+                "general-update-server",
+                "Update server…",
+                kit::Tone::Secondary,
+                kit::Size::Small,
+                ink,
+            )
+            .debug_selector(|| "general-update-server".into())
+            .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.ask_to_update_server(cx);
+            }));
+            rows.push(
+                kit::row(
+                    ink,
+                    None,
+                    Text::new(crate::app::server_restart::NOTICE),
+                    Some(update.into_any_element()),
+                )
+                .into_any_element(),
+            );
+        }
         Block::new("Updates")
             .top_gap(kit::SECTION_GAP)
             .child(kit::section_with(
@@ -291,7 +314,7 @@ impl PaneFlowApp {
                 "Updates",
                 None,
                 check,
-                kit::separated(ink, [info_row(ink, "Status", status)]),
+                kit::separated(ink, rows),
             ))
             .finish()
     }

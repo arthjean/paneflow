@@ -126,6 +126,17 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     Ok(target.join(SERVER_EXECUTABLE_FILE_NAME))
 }
 
+pub fn published_at_ms(executable: &Path) -> Result<u64, String> {
+    let lease = executable.with_file_name(LEASE);
+    let modified = lease
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .map_err(at(&lease))?;
+    Ok(modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)))
+}
+
 fn is_published(
     target: &Path,
     files: &[(PathBuf, PathBuf, String)],

@@ -499,6 +499,7 @@ impl PaneFlowApp {
             owned_sessions: Default::default(),
             server_restart: None,
             server_restart_focus: cx.focus_handle(),
+            server_out_of_date: false,
             unsaved_dialog: None,
             unsaved_dialog_focus: cx.focus_handle(),
             worktree_remove_dialog: None,

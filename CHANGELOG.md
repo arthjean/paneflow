@@ -68,6 +68,7 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Changed
 
+- **One update covers the app and its server.** When you open an updated Paneflow while the previous server is idle, with no program running and no other window or client connected, Paneflow replaces that server and tells you its new version. A server in use keeps running: Settings › General says it is out of date, and **Update server…** restarts it after you confirm.
 - **Rejecting a device keeps the pairing link open.** Only the rejected device is refused, so the right one can still use the same link. A device that goes away without an answer is forgotten after 15 seconds.
 - **Rounded and tabs above the panes are the new defaults.** They apply if you never chose an interface style or a tab placement. Pick **Classic** or **Left** in Settings › Interface to go back. The first run starts in light mode.
 - **A window with no open session shows one button, New session.** It replaces the welcome screen. `Ctrl+1` to `Ctrl+5` (`Cmd` on macOS) still open your recent workspaces.

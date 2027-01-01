@@ -6,6 +6,7 @@ use gpui::{
 };
 use smol::channel::{Receiver, Sender};
 
+use crate::app::constants::UPDATE_TOAST_HOLD_MS;
 use crate::settings::components::{
     ModalKey, destructive_button, modal_backdrop, modal_card, modal_footer, modal_header,
     modal_key, secondary_button, solid_button, switch_blue,
@@ -13,8 +14,10 @@ use crate::settings::components::{
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::{FocusReturn, PaneFlowApp};
 
-const NOTICE: &str = "The running Paneflow server is out of date.";
+pub(crate) const NOTICE: &str = "The running Paneflow server is out of date.";
 const WARNING: &str = "Restarting the server ends everything running in your workspaces. Programs that report Program Resume come back.";
+const UPDATE_WARNING: &str =
+    "Updating restarts the server and ends everything running in your workspaces.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Outdated {
@@ -26,6 +29,8 @@ pub(crate) enum Outdated {
 enum RevisionEvent {
     Connected { revision: u32, resumed: bool },
     Outdated(Outdated),
+    Updated { version: String },
+    OutOfDate(bool),
 }
 
 static NOTICES: LazyLock<(Sender<RevisionEvent>, Receiver<RevisionEvent>)> =
@@ -35,7 +40,18 @@ pub(crate) fn notify(cause: Outdated) {
     let _ = NOTICES.0.try_send(RevisionEvent::Outdated(cause));
 }
 
+pub(crate) fn server_updated(version: String) {
+    let _ = NOTICES.0.try_send(RevisionEvent::Updated { version });
+}
+
+pub(crate) fn server_out_of_date(outdated: bool) {
+    let _ = NOTICES.0.try_send(RevisionEvent::OutOfDate(outdated));
+}
+
 pub(crate) fn connected(revision: u32, resumed: bool) {
+    if !resumed {
+        crate::server_update::tell_whether_the_server_is_out_of_date();
+    }
     let _ = NOTICES
         .0
         .try_send(RevisionEvent::Connected { revision, resumed });
@@ -46,6 +62,7 @@ enum Step {
     #[default]
     Notice,
     Confirm,
+    ConfirmUpdate,
     Restarting,
 }
 
@@ -78,7 +95,13 @@ impl Dialog {
             .filter(|required| *required > revision);
         !self.keeps_from_workspaces()
             && self.required_revision.is_none()
-            && self.step != Step::Restarting
+            && !matches!(self.step, Step::ConfirmUpdate | Step::Restarting)
+    }
+
+    fn ask_to_update(&mut self) {
+        if self.step != Step::Restarting {
+            self.step = Step::ConfirmUpdate;
+        }
     }
 
     fn keeps_from_workspaces(&self) -> bool {
@@ -92,6 +115,10 @@ impl Dialog {
                 self.step = Step::Notice;
                 false
             }
+            Step::ConfirmUpdate => {
+                self.step = Step::Notice;
+                !self.keeps_from_workspaces() && self.required_revision.is_none()
+            }
             Step::Restarting => false,
         }
     }
@@ -102,7 +129,7 @@ impl Dialog {
                 self.step = Step::Confirm;
                 false
             }
-            Step::Confirm => {
+            Step::Confirm | Step::ConfirmUpdate => {
                 self.step = Step::Restarting;
                 true
             }
@@ -119,8 +146,9 @@ fn restart() -> Result<(), String> {
         crate::terminal::host_link::CLIENT_NAME,
         || crate::host_bootstrap::prepare(&controller, &home),
     )
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    crate::server_update::tell_whether_the_server_is_out_of_date();
+    Ok(())
 }
 
 impl PaneFlowApp {
@@ -141,6 +169,22 @@ impl PaneFlowApp {
                             RevisionEvent::Outdated(cause) => {
                                 app.server_restart.get_or_insert_default().raise(cause)
                             }
+                            RevisionEvent::Updated { version } => app.push_toast(
+                                format!("Updated the Paneflow server to {version}"),
+                                Vec::new(),
+                                UPDATE_TOAST_HOLD_MS,
+                                cx,
+                            ),
+                            RevisionEvent::OutOfDate(outdated) => {
+                                app.server_out_of_date = outdated;
+                                if !outdated
+                                    && let Some(dialog) = &mut app.server_restart
+                                    && dialog.step == Step::ConfirmUpdate
+                                    && dialog.dismiss()
+                                {
+                                    app.close_server_restart(window, cx);
+                                }
+                            }
                         }
                         cx.notify();
                     })
@@ -151,6 +195,11 @@ impl PaneFlowApp {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn ask_to_update_server(&mut self, cx: &mut Context<Self>) {
+        self.server_restart.get_or_insert_default().ask_to_update();
+        cx.notify();
     }
 
     fn close_server_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,15 +268,16 @@ impl PaneFlowApp {
                     }),
             ),
             Step::Confirm => ("Restart server?", WARNING),
+            Step::ConfirmUpdate => ("Update the Paneflow server?", UPDATE_WARNING),
             Step::Restarting => ("Restarting server…", "Restoring your workspaces."),
         };
         let mut content = div().child(modal_header(ui, title, body.to_owned()));
         if dialog.step != Step::Restarting {
-            let confirm = dialog.step == Step::Confirm;
-            let action = if confirm {
-                destructive_button("server-restart-confirm", "Restart server")
-            } else {
-                solid_button("server-restart-request", "Restart server", switch_blue())
+            let confirm = dialog.step != Step::Notice;
+            let action = match dialog.step {
+                Step::Confirm => destructive_button("server-restart-confirm", "Restart server"),
+                Step::ConfirmUpdate => destructive_button("server-update-confirm", "Update"),
+                _ => solid_button("server-restart-request", "Restart server", switch_blue()),
             };
             content = content.child(
                 modal_footer()
@@ -296,6 +346,26 @@ mod tests {
             assert!(!dialog.advance());
             assert!(!dialog.dismiss());
         }
+    }
+
+    #[test]
+    fn declining_an_update_leaves_only_what_was_raised_before_it() {
+        let mut asked = Dialog::default();
+        asked.ask_to_update();
+        assert!(!asked.settled_by_connection(1, true));
+        assert!(asked.dismiss());
+
+        let mut blocked = Dialog::default();
+        blocked.raise(Outdated::NoCommonRevision);
+        blocked.ask_to_update();
+        assert!(!blocked.dismiss());
+        assert_eq!(blocked.step, Step::Notice);
+
+        let mut accepted = Dialog::default();
+        accepted.ask_to_update();
+        assert!(accepted.advance());
+        accepted.ask_to_update();
+        assert_eq!(accepted.step, Step::Restarting);
     }
 
     #[test]

@@ -834,6 +834,98 @@ fn kill_signal_delivered(pid: u32) -> bool {
     status.is_ok_and(|status| status.success())
 }
 
+struct Force<'a>(&'a Path);
+
+impl Drop for Force<'_> {
+    fn drop(&mut self) {
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(self.0);
+        let hello = ClientHello::local("update-test");
+        if let Ok(mut client) = HostClient::connect(&endpoint, &hello) {
+            let _ = client.call("host.shutdown", json!({"force": true}));
+            drop(client);
+            wait_unreachable(self.0, &endpoint, &hello);
+        }
+    }
+}
+
+#[test]
+fn only_an_idle_server_started_before_the_update_is_replaced() {
+    use bootstrap::{IdleUpdate, PackagedServer};
+
+    allow_breakaway_like_the_desktop_does();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home);
+    let hello = ClientHello::control("update-test");
+    let update_dated = |updated_at_ms: u64| {
+        bootstrap::update_idle_host(home, "update-test", &|_| {}, || {
+            Ok(PackagedServer {
+                executable: host_executable(),
+                updated_at_ms,
+            })
+        })
+        .unwrap()
+    };
+    let kept_reason = |update: IdleUpdate| match update {
+        IdleUpdate::Kept { reason, .. } => reason,
+        other => panic!("the server in use was not kept: {other:?}"),
+    };
+    assert!(matches!(update_dated(u64::MAX), IdleUpdate::NoServer));
+
+    let _force = Force(home);
+    let first = bootstrap::ensure_host_running(home, &host_executable(), "update-test")
+        .unwrap()
+        .identity;
+    let runs_still = || {
+        HostClient::connect(&endpoint, &hello)
+            .unwrap()
+            .identity()
+            .host_instance
+            == first.host_instance
+    };
+    assert!(matches!(
+        update_dated(first.started_at_ms + 1_000),
+        IdleUpdate::Current
+    ));
+    let newer = first.started_at_ms + 1_001;
+
+    let mut window = HostClient::connect(&endpoint, &hello).unwrap();
+    let reason = kept_reason(update_dated(newer));
+    assert!(reason.contains("client"), "{reason}");
+    let created: SessionSummary =
+        serde_json::from_value(window.call("session.create", shell_params()).unwrap()).unwrap();
+    drop(window);
+    let reason = kept_reason(update_dated(newer));
+    assert!(reason.contains("program"), "{reason}");
+    assert!(runs_still());
+
+    HostClient::connect(&endpoint, &hello)
+        .unwrap()
+        .call(
+            "session.stop",
+            json!({"session": created.manifest.session, "generation": 1}),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let replaced = loop {
+        match update_dated(newer) {
+            IdleUpdate::Replaced(adoption) => break adoption,
+            IdleUpdate::Kept { reason, .. } => {
+                assert!(Instant::now() < deadline, "never idle: {reason}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(replaced.started);
+    assert_ne!(replaced.identity.pid, first.pid);
+    assert!(!bootstrap::started_before_the_update(
+        &replaced.identity,
+        newer
+    ));
+    assert!(!runs_still(), "the new server answers on the same endpoint");
+}
+
 #[test]
 fn a_script_learns_from_the_exit_code_whether_a_stop_is_saved() {
     let home = tempfile::tempdir().unwrap();

@@ -67,9 +67,11 @@ pub fn start_in_background() {
             return;
         }
     };
+    let check = crate::server_update::Check::begin();
     let spawned = std::thread::Builder::new()
         .name("paneflow-worker-bootstrap".into())
         .spawn(move || {
+            check.run(&home, &controller, &reached);
             match paneflow_serve::bootstrap::ensure_worker_with(&home, |client| {
                 crate::host_bootstrap::ensure_reporting(&home, &controller, client, &reached)
             }) {
@@ -87,6 +89,7 @@ pub fn start_in_background() {
                         adoption.identity.protocol
                     );
                     record(WorkerBoot::Ready);
+                    crate::server_update::tell_whether_the_server_is_out_of_date();
                 }
                 Err(error) => {
                     log::warn!("paneflow: worker bootstrap failed: {error}");

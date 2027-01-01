@@ -221,10 +221,18 @@ pub(crate) fn forward(endpoint: &Path, method: Option<&str>, frame: StreamFrame)
         });
 }
 
+pub(crate) const SERVER_CHECKED: &str = "the running server is being checked for an update";
+
 pub(crate) fn link(endpoint: &Path) -> Result<Link, HostClientError> {
     let mut links = LINKS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(link) = links.get(endpoint) {
         return Ok(link.clone());
+    }
+    if crate::server_update::is_checking() {
+        return Err(HostClientError::Unreachable {
+            endpoint: endpoint.display().to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, SERVER_CHECKED),
+        });
     }
     let hello = LinkHello::new(
         APP_KIND,

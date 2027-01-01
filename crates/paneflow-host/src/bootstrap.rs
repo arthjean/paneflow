@@ -45,6 +45,9 @@ pub const REPLACEMENT_WAIT: Duration = Duration::from_secs(60);
 const REPLACEMENT_RECHECK: Duration = Duration::from_millis(500);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 const STOPPING_CLIENT: &str = "paneflow-desktop-bootstrap";
+const IDLE_STOP_REPLY_WAIT: Duration = Duration::from_secs(10);
+const IDLE_STOP_WAIT: Duration = Duration::from_secs(15);
+const PACKAGE_DATE_TOLERANCE_MS: u64 = 1_000;
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(25);
 pub const PROBE_PATIENCE: Duration = crate::protocol::REQUEST_DEADLINE;
 pub const MAX_INSTANCE_RECORD_BYTES: u64 = 64 * 1024;
@@ -613,6 +616,14 @@ impl<'a> PreviousServer<'a> {
             pid: Some(pid),
             asked_to_stop: true,
             ..Self::of(self.home, self.endpoint)
+        }
+    }
+
+    fn given(self, limit: Duration) -> Self {
+        Self {
+            limit,
+            deadline: Instant::now() + limit,
+            ..self
         }
     }
 
@@ -1207,6 +1218,79 @@ pub fn discard_saved_sessions(home: &Path) -> Result<(), String> {
     };
     paneflow_home::delete_saved_sessions(home)
         .map_err(|error| format!("the saved sessions could not all be deleted: {error}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackagedServer {
+    pub executable: PathBuf,
+    pub updated_at_ms: u64,
+}
+
+pub fn started_before_the_update(running: &HostIdentity, updated_at_ms: u64) -> bool {
+    updated_at_ms.saturating_sub(running.started_at_ms) > PACKAGE_DATE_TOLERANCE_MS
+}
+
+#[derive(Debug)]
+pub enum IdleUpdate {
+    NoServer,
+    Current,
+    Replaced(Box<HostAdoption>),
+    Kept { updated_at_ms: u64, reason: String },
+}
+
+pub fn update_idle_host(
+    home: &Path,
+    client_name: &str,
+    report: &dyn Fn(StartupStep),
+    prepare: impl FnMut() -> Result<PackagedServer, BootstrapError>,
+) -> Result<IdleUpdate, BootstrapError> {
+    let mut startup = BootstrapLock::acquire(home, report)?;
+    let endpoint = host_endpoint_path(home);
+    let mut client = match probe_within_windows(
+        home,
+        &endpoint,
+        &ClientHello::control(STOPPING_CLIENT),
+        Instant::now() + PROBE_PATIENCE,
+        FIRST_ANSWER_WINDOW,
+        |client| client,
+    ) {
+        Probe::Running(client) if !client.found_stopping() => client,
+        _ => return Ok(IdleUpdate::NoServer),
+    };
+    let start = HostStart::default();
+    let packaged = with_the_rights_of_the_server(&start, prepare)?;
+    let updated_at_ms = packaged.updated_at_ms;
+    let running = client.identity().clone();
+    if !started_before_the_update(&running, updated_at_ms) {
+        return Ok(IdleUpdate::Current);
+    }
+    let without_its_lock = runs_without_its_lock(home, running.pid);
+    if let Err(error) = client.call_within(
+        paneflow_api::methods::server::SERVER_STOP,
+        serde_json::json!({"if_idle": true}),
+        IDLE_STOP_REPLY_WAIT,
+    ) {
+        return Ok(IdleUpdate::Kept {
+            updated_at_ms,
+            reason: error.to_string(),
+        });
+    }
+    startup.enter(StartupStep::StoppingPrevious);
+    drop(client);
+    if let Err(error) = PreviousServer::of(home, &endpoint)
+        .told_to_stop(running.pid)
+        .running_without_its_lock(without_its_lock)
+        .given(IDLE_STOP_WAIT)
+        .await_end_of(&running.host_instance)
+    {
+        return Ok(IdleUpdate::Kept {
+            updated_at_ms,
+            reason: error.to_string(),
+        });
+    }
+    startup.enter(StartupStep::Starting);
+    start_host(home, client_name, &start, packaged.executable)
+        .map(|adoption| IdleUpdate::Replaced(Box::new(adoption)))
 }
 
 pub fn restart_host_with(
