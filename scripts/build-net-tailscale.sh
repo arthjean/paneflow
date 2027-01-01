@@ -28,7 +28,7 @@ fi
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root/native/paneflow-net-tailscale"
 
-export CGO_ENABLED=0 GOTOOLCHAIN=local
+export CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false"
 required="$(awk '$1 == "go" { print $2 }' go.mod)"
 if [ "$(go env GOVERSION)" != "go$required" ]; then
     echo "The built-in Tailscale provider requires Go $required." >&2
