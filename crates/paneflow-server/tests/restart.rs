@@ -1788,6 +1788,14 @@ fn an_agent_run_as_the_command_of_a_pane_is_resumed_in_the_shell_that_takes_its_
         Some(server.row(&ran)).filter(|row| !row.manifest.program_resume.records().is_empty())
     });
     assert!(reported.manifest.program_resume.records()[0].first_process);
+    until("the report is saved", || {
+        let saved = std::fs::read(manifest_of(home.path(), &ran)).ok()?;
+        let saved: Value = serde_json::from_slice(&saved).ok()?;
+        saved["program_resume"]["records"]
+            .as_array()
+            .filter(|records| !records.is_empty())
+            .map(Vec::len)
+    });
     link.close();
     server.kill();
     let server = Server::start(home.path(), &["--restore"], &env);
