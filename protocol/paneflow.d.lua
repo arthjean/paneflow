@@ -2372,8 +2372,22 @@ paneflow.client.list = function(params) end
 ---@return integer? code
 paneflow.client.list_actions = function(params) end
 
+---@class paneflow.client.open_url.params
+---@field forward? table The port a sign-in page comes back to. A window on another computer listens on the same port until the sign-in is over; a window on this computer ignores it
+---@field url string An http, https or mailto address, a paneflow://workspace link, or the file:// address of a file on the machine the terminal runs on
+
+---@class paneflow.client.open_url.result
+---@field opened boolean
+
+---Open an address or a file on the computer of the window. Address the window with client.perform and name the terminal that asks in surface_id.
+---@param params paneflow.client.open_url.params
+---@return paneflow.client.open_url.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.open_url = function(params) end
+
 ---@class paneflow.client.perform.params
----@field action string The client action to run: counters, list_actions, surface_read or dispatch_action, plus scroll_replay in a debug build, each authorized as the method it stands for
+---@field action string The client action to run: counters, list_actions, surface_read, dispatch_action or open_url, plus scroll_replay in a debug build, each authorized as the method it stands for
 ---@field args? any
 ---@field client_id string The client_id client.list names, or that a client received in its welcome
 ---@field origin? "key"|"palette"|"api"|"cli" What the request comes from, told to the client; api by default
@@ -3044,7 +3058,7 @@ paneflow.server.pairing.open = function(params) end
 ---@field device_id string
 ---@field pairing table
 
----Turn the waiting device away and close the pairing link.
+---Turn the waiting device away. The device is told so, and cannot ask again with the same key through this link. The link works until `open_until`, so that another device can ask. Close it with server.pairing.close.
 ---@param params paneflow.server.pairing.reject.params
 ---@return paneflow.server.pairing.reject.result? result
 ---@return string? message
