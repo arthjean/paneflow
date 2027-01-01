@@ -1,7 +1,10 @@
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
+#[cfg(not(target_os = "macos"))]
+use std::net::TcpStream;
 
 use super::files::Downloads;
 use super::*;
+#[cfg(not(target_os = "macos"))]
 use crate::app::layout_bridge::client::Incoming;
 use crate::external_open::OpenedPages;
 
@@ -58,6 +61,7 @@ impl Lab<'_> {
         });
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn told_the_ports(&mut self, pane: u64, ports: &[u16]) {
         let surface = self.surface_of(pane);
         let ports: Vec<Value> = ports
