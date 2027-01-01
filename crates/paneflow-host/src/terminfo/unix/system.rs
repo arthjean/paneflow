@@ -175,6 +175,12 @@ impl TerminfoSystem {
     }
 
     fn lock(&self) -> io::Result<File> {
+        if unsafe { libc::geteuid() } != self.owner {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "changing the system terminfo entry needs administrator rights; run the command with sudo",
+            ));
+        }
         for directory in [&self.entries, &self.ssh, &self.guards()] {
             self.check_dir(directory)?;
         }

@@ -114,6 +114,7 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Fixed
 
+- **`paneflow terminfo setup --system` and `remove --system` ask for administrator rights.** Without them, `remove` said it had worked when there was nothing to remove.
 - **A file whose line endings alone changed is no longer shown as modified with Git 2.98.** Paneflow now compares its converted content, as `git status` does since that version, and uses the committed `.gitattributes` when the file is missing from the folder.
 - **Git errors are explained in every system language.** When Git answered in French, for example, a folder owned by another account gave half a sentence instead of the command to run.
 - **On GNOME, the app icon now changes as soon as you pick it.** The dock, the app grid and the window switcher show the new icon at once, and the open window stays with its pinned icon. Before, GNOME took at least 5 seconds and kept the old icon on the open window. To redraw its icons, Paneflow briefly rewrites GNOME's icon theme setting with the same theme, then puts it back.
