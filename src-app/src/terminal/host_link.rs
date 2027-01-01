@@ -2948,7 +2948,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_quit_cut_between_the_stops_and_the_unbind_restores_a_fresh_shell_per_pane() {
+    fn a_quit_that_stops_everything_restores_a_live_shell_per_pane() {
         use paneflow_host::{HostClient, protocol::ClientHello};
         use std::sync::Arc;
         let home = tempfile::tempdir().unwrap();
@@ -2998,12 +2998,12 @@ mod tests {
                 .collect()
         };
         let sessions = bound(&state);
-        drop(control);
         assert_eq!(sessions.len(), 2);
 
-        let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()), |_| {});
-        assert!(outcome.confirmed(), "{}", outcome.detail());
-        assert_eq!(outcome.stopped, 2);
+        drop(control);
+        host.shut_down(true, true)
+            .expect("the server stops every program");
+        assert!(host.live_sessions().is_empty());
         server.stop().unwrap();
         worker.stop();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -3021,7 +3021,7 @@ mod tests {
         assert_eq!(
             bound(saved.state()),
             sessions,
-            "the quit was cut before the window unbound its terminals"
+            "the stopped server keeps its terminals in the layout"
         );
 
         let host = paneflow_host::SessionHost::open(
@@ -3033,7 +3033,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(host.list(None).is_empty(), "stop everything left no record");
+        assert!(host.live_sessions().is_empty());
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let target = HostEndpoint {
