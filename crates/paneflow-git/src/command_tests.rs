@@ -789,3 +789,16 @@ fn a_background_status_runs_no_filter_whatever_settings_the_environment_gives() 
         }
     }
 }
+
+#[test]
+fn the_version_is_read_from_every_platform_of_git() {
+    for (told, version) in [
+        ("git version 2.98.0\n", Some((2, 98))),
+        ("git version 2.55.0.windows.1\n", Some((2, 55))),
+        ("git version 2.50.1 (Apple Git-155)\n", Some((2, 50))),
+        ("git version 3.0\n", Some((3, 0))),
+        ("not git", None),
+    ] {
+        assert_eq!(git_version(told), version, "{told}");
+    }
+}

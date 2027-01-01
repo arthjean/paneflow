@@ -214,10 +214,12 @@ fn worktree_length(snapshot: &IndexSnapshot, path: &[u8]) -> Option<u64> {
         .map(|metadata| metadata.len())
 }
 
-fn hashing_settles_it(snapshot: &IndexSnapshot, entry: &IndexEntry) -> bool {
+fn hashing_settles_it(snapshot: &IndexSnapshot, entry: &IndexEntry, deadline: Instant) -> bool {
     entry.recorded_size == 0
-        || worktree_length(snapshot, &entry.path)
-            .is_some_and(|length| length as u32 == entry.recorded_size)
+        || worktree_length(snapshot, &entry.path).is_some_and(|length| {
+            length as u32 == entry.recorded_size
+                || crate::command::git_converts_a_resized_file_before_reporting_it(deadline)
+        })
 }
 
 pub(crate) fn status_nested(
@@ -293,7 +295,7 @@ pub(crate) fn status_nested(
         let content_may_match = record.letter() == b'M'
             && record.old_mode == record.new_mode
             && record.new_side_is_unhashed()
-            && entry.is_some_and(|entry| hashing_settles_it(&snapshot, entry));
+            && entry.is_some_and(|entry| hashing_settles_it(&snapshot, entry, deadline));
         match entry {
             Some(entry) if content_may_match => candidates.push(entry),
             _ => {

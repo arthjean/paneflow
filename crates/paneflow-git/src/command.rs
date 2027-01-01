@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use paneflow_process::{Launch, NoNetworkShares};
 
@@ -428,6 +428,30 @@ fn push_config(command: &mut Command, settings: impl IntoIterator<Item = (String
         count += 1;
     }
     command.env("GIT_CONFIG_COUNT", count.to_string());
+}
+
+const CONVERTS_RESIZED_FILES_SINCE: (u32, u32) = (2, 98);
+
+pub(crate) fn git_converts_a_resized_file_before_reporting_it(deadline: Instant) -> bool {
+    static VERSION: OnceLock<(u32, u32)> = OnceLock::new();
+    let version = VERSION.get().copied().or_else(|| {
+        let asked = git(GitProfile::Probe, ["version"]);
+        let told = crate::snapshot::stdout_of(asked, deadline, FILTER_QUERY_STDOUT_CAP);
+        let version = told
+            .map_err(|error| log::debug!("paneflow-git: no git version: {error}"))
+            .ok()
+            .and_then(|told| git_version(&String::from_utf8_lossy(&told)))?;
+        Some(*VERSION.get_or_init(|| version))
+    });
+    version.is_some_and(|version| version >= CONVERTS_RESIZED_FILES_SINCE)
+}
+
+fn git_version(told: &str) -> Option<(u32, u32)> {
+    let mut numbers = told.strip_prefix("git version ")?.split('.');
+    Some((
+        numbers.next()?.parse().ok()?,
+        numbers.next()?.trim().parse().ok()?,
+    ))
 }
 
 fn query_filter_drivers(

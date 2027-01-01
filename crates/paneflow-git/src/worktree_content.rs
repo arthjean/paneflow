@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::command::{GitProfile, git};
-use crate::snapshot::{IndexSnapshot, remaining, scratch_path};
+use crate::snapshot::{IndexSnapshot, MODE_TYPE_MASK, remaining, scratch_path, stdout_of};
 
 const HASH_STDOUT_CAP: u64 = 64 * 1024 * 1024;
 const ATTRIBUTES_FILE: &str = ".gitattributes";
+const ATTRIBUTES_CAP: u64 = 100 * 1024 * 1024;
+const REGULAR_FILE_TYPE: u32 = 0o100000;
 
 pub(crate) struct ObjectSink<'a> {
     pub objects: &'a Path,
@@ -92,17 +94,48 @@ fn ancestor_dirs(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     )
 }
 
-fn copy_attributes(toplevel: &Path, mirror: &Path, dir: &[u8]) -> Result<(), String> {
+fn copy_attributes(
+    snapshot: &IndexSnapshot,
+    mirror: &Path,
+    dir: &[u8],
+    deadline: Instant,
+) -> Result<(), String> {
     let relative = path_from_bytes(dir);
+    let toplevel = &snapshot.location().toplevel;
     let source = toplevel.join(&relative).join(ATTRIBUTES_FILE);
+    let target = mirror.join(&relative).join(ATTRIBUTES_FILE);
     let is_plain_file = std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file());
     if !is_plain_file {
-        return Ok(());
+        let Some(indexed) = indexed_attributes(snapshot, dir, deadline)? else {
+            return Ok(());
+        };
+        create_parent(&target)?;
+        return std::fs::write(&target, indexed)
+            .map_err(|error| format!("cannot write {}: {error}", target.display()));
     }
-    let target = mirror.join(&relative).join(ATTRIBUTES_FILE);
     create_parent(&target)?;
     copy_without_mapping(&source, &target)
         .map_err(|error| format!("cannot copy {}: {error}", source.display()))
+}
+
+fn indexed_attributes(
+    snapshot: &IndexSnapshot,
+    dir: &[u8],
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut name = dir.to_vec();
+    if !name.is_empty() {
+        name.push(b'/');
+    }
+    name.extend_from_slice(ATTRIBUTES_FILE.as_bytes());
+    let Some(entry) = snapshot.stage_zero(&name) else {
+        return Ok(None);
+    };
+    if entry.mode & MODE_TYPE_MASK != REGULAR_FILE_TYPE {
+        return Ok(None);
+    }
+    let asked = snapshot.git(&["cat-file", "blob", &entry.oid])?;
+    stdout_of(asked, deadline, ATTRIBUTES_CAP).map(Some)
 }
 
 pub(crate) fn hash_worktree_files(
@@ -152,7 +185,7 @@ pub(crate) fn hash_worktree_files(
         }
     }
     for dir in attribute_dirs {
-        copy_attributes(&location.toplevel, &mirror.0, dir)?;
+        copy_attributes(snapshot, &mirror.0, dir, deadline)?;
     }
     for (conversion, members) in &groups {
         if members.is_empty() {
