@@ -5772,7 +5772,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-agent-config"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "log",
@@ -5787,7 +5787,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-agent-integrations"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -5802,7 +5802,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-agents"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "log",
@@ -5821,7 +5821,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-ai-hook"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "interprocess",
  "paneflow-agent-config",
@@ -5844,7 +5844,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-app"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5965,7 +5965,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-bootstrap"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -5984,7 +5984,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-cli"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -6031,7 +6031,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-colrv1"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "skrifa 0.44.0",
  "tiny-skia",
@@ -6039,7 +6039,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-config"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "log",
@@ -6085,7 +6085,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-ghostty-smoke"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -6095,7 +6095,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-git"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "libc",
@@ -6108,7 +6108,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-highlights"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "cc",
  "memchr",
@@ -6131,7 +6131,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-host"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6187,7 +6187,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-ipc-client"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "interprocess",
  "libc",
@@ -6199,7 +6199,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-launch"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "libc",
@@ -6225,7 +6225,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-libghostty-sys"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -6235,7 +6235,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-lsp"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libtest-mimic",
  "log",
@@ -6259,7 +6259,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-peer"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -6268,7 +6268,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-plugin"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libc",
  "schemars",
@@ -6279,7 +6279,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-process"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libc",
  "log",
@@ -6289,7 +6289,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-program-resume"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "proptest",
@@ -6300,7 +6300,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-relay"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -6337,7 +6337,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-relay-protocol"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -6352,7 +6352,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-resume"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "ctrlc",
  "interprocess",
@@ -6368,7 +6368,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-resume-handoff"
-version = "0.20.0"
+version = "0.21.0"
 
 [[package]]
 name = "paneflow-script"
@@ -6395,7 +6395,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-scroll"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6403,7 +6403,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-serve"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -6449,7 +6449,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-server"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "clap",
  "env_logger",
@@ -6485,7 +6485,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-shim"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "ctrlc",
  "libc",
@@ -6496,7 +6496,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-sound"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libloading",
  "log",
@@ -6505,7 +6505,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-telemetry"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "log",
  "paneflow-http",
@@ -6517,7 +6517,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-terminal-ghostty"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "libc",
  "paneflow-libghostty-sys",
@@ -6530,14 +6530,14 @@ dependencies = [
 
 [[package]]
 name = "paneflow-textdiff"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "imara-diff",
 ]
 
 [[package]]
 name = "paneflow-tray"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "arboard",
  "ksni",
@@ -6551,7 +6551,7 @@ dependencies = [
 
 [[package]]
 name = "paneflow-wire"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",

@@ -57,6 +57,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.21.0" date="2027-01-01">
+      <description>
+        <p>One server now holds your terminals, layout and agents. Close the window and everything keeps running; open your workspaces again from this computer or a paired one. Programs come back after a crash or a restart. Updating from 0.20.0 ends running sessions one last time.</p>
+        <ul>
+          <li>Remote hosts in the same sidebar, over SSH, Tailscale or a relay you run</li>
+          <li>Floating panes, tabs above, below, left or right, and a live preview while you drag a pane</li>
+          <li>An activity view, notifications and sounds for the agents that need you</li>
+          <li>Lua scripts, a documented API, and commands that work without a window</li>
+          <li>33 palettes, with a separate theme for light and for dark</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.20.0" date="2026-11-19">
       <description>
         <p>The dock becomes a place to work on files: a Files tab with a project search, a file finder, find and replace in the code editor, and viewers for images, tables, Markdown, archives and large files. The window opens in the new edge-to-edge Classic style, and the terminal engine moves to libghostty-vt 1.0.1.</p>
