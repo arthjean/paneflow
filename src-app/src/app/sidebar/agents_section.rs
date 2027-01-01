@@ -751,7 +751,6 @@ fn render_agents_header(
                 .debug_selector(|| "agents-toggle".into())
                 .role(Role::Button)
                 .aria_label("Agents")
-                .child(crate::ui_primitives::button_hover())
                 .aria_expanded(!collapsed)
                 .on_activate(move |_, window, cx| toggle_from_row(window, cx))
                 .animated_hover_element(move |row, reveal| {
@@ -3448,7 +3447,14 @@ mod tests {
         let header = cx.debug_bounds("agents-toggle").expect("header");
         assert!(cx.debug_bounds("agents-disclosure").is_none());
         cx.simulate_mouse_move(header.center(), None, Modifiers::default());
+        crate::ui_primitives::squircle::take_continuous_fills();
         redraw(cx);
+        assert!(
+            crate::ui_primitives::squircle::take_continuous_fills()
+                .iter()
+                .all(|(area, _, _)| area.center() != header.center()),
+            "the Agents heading stays unfilled on hover, like a workspace heading"
+        );
         let button = cx.debug_bounds("agents-disclosure").expect("chevron");
         assert_eq!(button.right(), header.right());
         cx.simulate_click(button.center(), Modifiers::default());

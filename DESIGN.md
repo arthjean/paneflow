@@ -1039,7 +1039,8 @@ Blended, whose translucent surface a color gradient cannot erase.
 Nothing fades while the list fits. The 30 px Agents header uses the workspace
 heading layout, with `Agents` on the left and the same fold chevron on the
 right. The chevron appears on heading hover in either fold state and shares
-the workspace button's hover and pressed styles.
+the workspace button's hover and pressed styles. The heading itself
+takes no hover fill, like a workspace heading.
 The header holds nothing else. `Customize sidebar › Agents › Rows` toggles
 the runtime logo, the workspace suffix and the
 working title's shimmer (`sidebar_show.agent_logo`, `agent_workspace`,
