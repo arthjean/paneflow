@@ -310,6 +310,11 @@ fn check_private_reconnect(outage: &Outage) {
         window.call("server.stop", json!({}), SETTLE).unwrap();
         near_child.ends_well();
         near_child = start_near(true);
+        await_fact("the window reaches the restarted server", || {
+            window
+                .call("surface.describe", json!({"surface_id": surface}), SETTLE)
+                .is_ok()
+        });
     }
     let count = |name| std::fs::read(bin.path().join(name)).map_or(0, |marks| marks.len());
     let mut previous = Value::Null;
