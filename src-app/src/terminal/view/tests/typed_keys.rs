@@ -257,13 +257,15 @@ impl<'a> TypedPane<'a> {
         let terminal = self.terminal.clone();
         if cfg!(unix) {
             terminal.read_with(self.cx, |view, _| {
-                let _ = view.terminal.write_to_pty(b"cat\rPF_CAT\r".to_vec());
+                let _ = view
+                    .terminal
+                    .write_to_pty(b"printf 'PF_%s\\n' RUNNING; cat\r".to_vec());
             });
             settle_until(self.cx, "a program without bracketed paste", |cx| {
                 terminal.read_with(cx, |view, _| {
                     let text = view.terminal.session_backend().select_all_text();
                     !view.bracketed_paste_enabled()
-                        && text.is_some_and(|text| text.matches("PF_CAT").count() == 2)
+                        && text.is_some_and(|text| text.contains("PF_RUNNING"))
                 })
             });
         }

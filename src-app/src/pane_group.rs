@@ -1706,6 +1706,14 @@ impl PaneGroup {
             .cloned()
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_tab_menu_row(&self, label: &str) -> Option<usize> {
+        self.new_tab_menu
+            .as_ref()?
+            .iter()
+            .position(|preset| preset.label == label)
+    }
+
     fn render_new_tab_menu(
         &self,
         pane_id: u64,

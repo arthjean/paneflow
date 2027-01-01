@@ -310,19 +310,7 @@ fn pin_the_window_creates_catalog_panes_and_keeps_refused_options(cx: &mut TestA
     rig.cx
         .simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::default());
     rig.act(|_, _, _| {});
-    let browser = rig.act(|app, _, cx| {
-        assert!(
-            active
-                .read(cx)
-                .new_tab_menu_preset("File Browser")
-                .is_some()
-        );
-        app.new_tab_presets(0).len()
-            + app
-                .catalog_presets()
-                .position(|preset| preset.label == "File Browser")
-                .unwrap()
-    });
+    let browser = rig.act(|_, _, cx| active.read(cx).new_tab_menu_row("File Browser").unwrap());
     let row = Box::leak(format!("pane-{pane}-new-tab-{browser}").into_boxed_str());
     let item = rig.cx.debug_bounds(row).unwrap().center();
     rig.cx.simulate_click(item, gpui::Modifiers::default());

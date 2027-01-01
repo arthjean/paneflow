@@ -3538,7 +3538,7 @@ mod tests {
         #[cfg(windows)]
         let line = b"prompt $E[?1049h$G\r".to_vec();
         #[cfg(unix)]
-        let line = b"printf '\\033[?1049h'\r".to_vec();
+        let line = b"set +o emacs +o vi; printf '\\033[?1049h'\r".to_vec();
         terminal.update(cx, |view, _| {
             assert!(matches!(
                 view.terminal.write_to_pty(line),
