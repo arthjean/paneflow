@@ -168,6 +168,7 @@ jobs:
 
   smoke-linux:
     name: Smoke test - ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch'
     needs: linux
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -215,6 +216,7 @@ jobs:
 
   smoke-linux-server:
     name: Smoke test - server and relay on ${{ matrix.name }} (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch'
     needs: linux
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 15
@@ -280,7 +282,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, ci-verdict, linux, macos, windows, smoke-linux, smoke-linux-server]
+    needs: [preflight, ci-verdict, linux, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release

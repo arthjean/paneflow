@@ -30,7 +30,7 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 | Missing or invalid signing secret | Read the matching `references/*-signing.md` and `references/signing-keys.md`. Restoring a secret is blocker 1 unless you can do it through `gh secret set` with a value you already hold. Never print a secret value. |
 | Runner stays queued | Check GitHub status and runner availability. A queue alone is no reason to cancel. |
 | Builds green, release stuck as draft | The asset verification step refused it. Compare expected names, sidecars, and uploads in its log; the fix is a source change, so re-tag. |
-| Smoke test or `Auto-update e2e` red after the release was published | Smoke tests run beside the publish job, so the release may be public while the run is red, which keeps `repo_publish` and `update_cask` from firing. An infrastructure cause: `gh run rerun <id> --failed`, and a green rerun fires the downstream chain. A real packaging defect: after publication. The e2e job only informs, but read why it went red before accepting it. |
+| Smoke test or `Auto-update e2e` red on a dry run | A tag push skips these jobs, so they never block a publication. Read why the job went red before you tag. An infrastructure cause: `gh run rerun <id> --failed`. A real packaging defect: fix the source first. |
 | Signing, lintian, or GPG `::warning::` | Read it and the verification output. `ENOENT` from the rust-cache post step is noise; a signature or artifact warning is an open row. |
 
 ## Distribution workflows

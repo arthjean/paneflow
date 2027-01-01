@@ -262,7 +262,15 @@ after the release run ended that is not `skipped`: watch it with
 `gh run watch --exit-status <databaseId>`. If both runs conclude `skipped`,
 the guard refused the release run: read its `if:` in the workflow.
 
-`Dry-run artifact summary` is skipped on a tag push; that is expected.
+A tag push only builds, signs and publishes. The install and update tests
+(`Smoke test - ...`, `Auto-update e2e`) and `Dry-run artifact summary` are
+skipped there; that is expected. They run on a dry run, so start one on
+`main` before you tag and read its result:
+
+```bash
+gh workflow run release.yml --ref main -f version="$VERSION" -f target_ref=main
+```
+
 Read the annotations of a green `release` run. On a tag push a missing
 signing secret fails its leg (the Windows leg through
 `scripts/check-staged-assets.sh`, after a warning), so the warnings a green

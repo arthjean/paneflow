@@ -257,7 +257,7 @@ jobs:
 
   smoke-test-windows-msi:
     name: Smoke test - Windows MSI install + relay
-    if: inputs.signed
+    if: inputs.signed && inputs.mode == 'dry-run'
     needs: build
     runs-on: windows-2022
     timeout-minutes: 10
@@ -326,7 +326,7 @@ jobs:
 
   smoke-test-windows-msi-live-host:
     name: Smoke test - Windows MSI upgrade over a live host
-    if: inputs.signed
+    if: inputs.signed && inputs.mode == 'dry-run'
     needs: build
     runs-on: windows-2022
     timeout-minutes: 10
