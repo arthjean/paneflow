@@ -2770,7 +2770,11 @@ fn a_terminal_of_another_server_is_listed_in_its_folder_there() {
     let moves = line_that_reports(&resolved, &inside);
     let mut client = Client::of(&near);
     let created = client.open_a_terminal_there(&near, &far.address(), &resolved);
-    let listed = || near.sessions()[0]["cwd"].clone();
+    let listed = || {
+        let rows = near.sessions();
+        let there = rows.iter().find(|row| row["session"] == created["session"]);
+        there.expect("the terminal is listed")["cwd"].clone()
+    };
     assert_eq!(listed(), json!(resolved));
 
     shows(&mut client.follow(&created["session"]), ">");
