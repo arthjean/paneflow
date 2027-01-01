@@ -911,9 +911,9 @@ fn title(machine: &Machine, session: &Value) -> Value {
 
 fn ends_there_during_a_cut_and_keeps_its_pane(restarts: bool, titled: bool) {
     let (near, mut far) = (Machine::start(&[]), Machine::listening());
-    let listen = format!("tcp://{}", far.address());
+    let far_address = Arc::new(Mutex::new(far.address()));
     let offline = Arc::new(AtomicBool::new(false));
-    let (address, _, open) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let (address, _, open) = relayed_to(Arc::clone(&far_address), None, Arc::clone(&offline));
     let mut client = Client::of(&near);
     let host = client.save_host("lab", &format!("ws://{address}"));
     client.open_workspace(near.home.path());
@@ -957,8 +957,9 @@ fn ends_there_during_a_cut_and_keeps_its_pane(restarts: bool, titled: bool) {
             ended.title = None;
             write_manifest(far.home.path(), &ended).unwrap();
         }
-        let flags = ["--allow-anonymous", "--extra-listen", &listen];
+        let flags = ["--allow-anonymous", "--extra-listen", "tcp://127.0.0.1:0"];
         far.server = serve(far.home.path(), &server_executable(), &flags);
+        *far_address.lock().unwrap() = far.address();
     }
     offline.store(false, Ordering::Release);
     wait_for("the pane to show the end of its program", || {

@@ -190,6 +190,14 @@ fn relayed_while(
     newest: Option<u32>,
     offline: Arc<AtomicBool>,
 ) -> (String, Heard, Cut) {
+    relayed_to(Arc::new(Mutex::new(address)), newest, offline)
+}
+
+fn relayed_to(
+    current_address: Arc<Mutex<String>>,
+    newest: Option<u32>,
+    offline: Arc<AtomicBool>,
+) -> (String, Heard, Cut) {
     let open = Cut::default();
     let kept = Arc::clone(&open);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -203,12 +211,13 @@ fn relayed_while(
             if offline.load(Ordering::Acquire) {
                 continue;
             }
+            let address = current_address.lock().unwrap().clone();
             let Ok(far) = TcpStream::connect(&address) else {
                 continue;
             };
             active.push(near.try_clone().unwrap());
             drop(active);
-            let names = (named.clone(), address.clone());
+            let names = (named.clone(), address);
             relay(near, far, names, newest, Some(Arc::clone(&answers)));
         }
     });
