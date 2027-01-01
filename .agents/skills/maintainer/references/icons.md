@@ -73,7 +73,7 @@ the macOS icon grid, with a drop shadow.
 |---|---|
 | `<name>-<size>.png`, sizes 16, 24, 32, 40, 48, 64, 96, 128 | Every Windows bitmap and icon file entry, the X11 window icon, the title bar and the Settings preview. The tile is cropped to its edges and its shadow removed, so it reads as large as its neighbors in the taskbar. |
 | `<name>-macos-512.png` | The Dock image: the whole master, margin and shadow included. |
-| `<name>-linux-256.png` | The Linux desktop entry icon: the cropped tile at 224 px, the 87.5% keyline of the installed hicolor icon. |
+| `<name>-linux-<size>.png`, sizes 16, 32, 48, 128, 256, 512 | The Linux desktop icon, one per size the packages install: the cropped tile at the 87.5% keyline of the installed hicolor icon. |
 | `default-<size>.png`, sizes 40, 64, 96, 128 | The Settings preview of Default, from the Windows master. |
 
 Regenerate these files, `assets/PaneFlow.ico`, the runtime icon and the two
@@ -81,22 +81,38 @@ SVG glyphs with `python scripts/build-app-icon-variants.py`, which needs
 Pillow. A test in `src-app/src/app_icon.rs` checks that every PNG is embedded
 at its named size.
 
-### Linux desktop entry icons
+### Linux desktop icons
 
 A Wayland compositor draws the icon of the desktop entry that matches the
-window's app id, never one the window sends, and GNOME offers no protocol for a
-window icon at all. So on Linux Paneflow writes the chosen icon to
-`icons/paneflow-<name>-<hash>.png` in the Paneflow home and points the
-`paneflow.desktop` entry at that file. An entry installed by a package is copied
-to `$XDG_DATA_HOME/applications`, which the desktop prefers, with an
+window's app id, and GNOME offers no protocol for a window icon at all.
+
+On GNOME the entry keeps `Icon=paneflow`, and `src-app/src/app_icon/theme_icon.rs`
+places the chosen icon at `icons/hicolor/<size>/apps/paneflow.png` in the user's
+data folder, which wins over the package's. Each is a symlink to
+`icons/paneflow-<name>-<size>-<hash>.png` in the Paneflow home, so Paneflow
+recognizes its own files and leaves an icon the user placed alone. All six
+sizes are needed: the shell prefers the exact size over the user's folder.
+Default removes the links, or puts the installer's files back for a `.tar.gz`
+install, which keeps its icons in that same folder.
+
+Editing the entry instead does not work on GNOME Shell 51. It rereads entries
+5 seconds after a change, then treats the edited one as a new app: the open
+window keeps the old icon and loses its pinned one. The shell redraws every
+themed icon in place when the `icon-theme` setting changes, so after a change
+Paneflow respells that setting (`./Adwaita`, the same folder) for 250 ms, then
+puts it back. Without the `gsettings` command the icon follows at the next
+theme reload.
+
+On other desktops Paneflow points the `paneflow.desktop` entry at the 256 px
+file. An entry installed by a package is copied to
+`$XDG_DATA_HOME/applications`, which the desktop prefers, with an
 `X-Paneflow-Mirror-Of` key naming its source and a `TryExec` on this Paneflow;
 the copy is refreshed from the source at each launch and deleted when Default
 comes back or the source goes. The entry a `.tar.gz` install writes there gets
 its `Icon` line rewritten instead. `src-app/src/app_icon/desktop_entry.rs` holds
 those rules.
 
-Every variant ships one `<name>-linux-256.png` for this, because the desktop
-scales a single file to the dock, the app grid and the window switcher.
+A debug build changes neither: it would repaint the installed app.
 
 ### macOS Dock tile plug-in
 

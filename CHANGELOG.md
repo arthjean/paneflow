@@ -114,6 +114,7 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Fixed
 
+- **On GNOME, the app icon now changes as soon as you pick it.** The dock, the app grid and the window switcher show the new icon at once, and the open window stays with its pinned icon. Before, GNOME took at least 5 seconds and kept the old icon on the open window. To redraw its icons, Paneflow briefly rewrites GNOME's icon theme setting with the same theme, then puts it back.
 - **The Paneflow logo no longer has jagged edges** in the title bar, the About and System info dialogs and the onboarding.
 - **Reopening Paneflow no longer warns about lost panes and folders.** A terminal the server has lost starts again in its folder, or in your home folder if that one is gone, instead of ending on "Session ended" with a "could not be resumed" message. A terminal whose shell cannot start is tried again at once with the default shell, then closed. One that has still not started after three waits of 5 seconds is closed too. The server log says why. A project whose folder is gone no longer shows a message.
 - **Quitting no longer shows "Session ended" in every pane.** When a quit also stops the server, the window closes first and the server stops after it. The next start brings back the same panes and what they can resume. If the server cannot stop, `server-stop.log` in the Paneflow home says why.

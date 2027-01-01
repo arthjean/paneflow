@@ -88,7 +88,8 @@ if [ -d "$APP/share/icons/hicolor" ]; then
         if [ -f "$src" ]; then
             dest="$ICONS/${size}x${size}/apps"
             mkdir -p "$dest"
-            cp -f "$src" "$dest/paneflow.png"
+            rm -f "$dest/paneflow.png"
+            cp "$src" "$dest/paneflow.png"
         fi
     done
 fi

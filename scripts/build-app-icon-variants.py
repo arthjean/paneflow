@@ -14,8 +14,8 @@ BITMAP_SIZES = (16, 24, 32, 40, 48, 64, 96, 128)
 PREVIEW_SIZES = (40, 64, 96, 128)
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 MACOS_SIZE = 512
-LINUX_SIZE = 256
-LINUX_BODY = 224
+LINUX_SIZES = (16, 32, 48, 128, 256, 512)
+LINUX_BODY_EIGHTHS = 7
 TILE_BOX = (100, 100, 924, 924)
 SHADOW_ALPHA = 80
 RUNTIME_SIZE = 128
@@ -115,9 +115,11 @@ def main():
         (out / f"{name}-macos-{MACOS_SIZE}.png").write_bytes(
             png_bytes(resize(master, MACOS_SIZE))
         )
-        (out / f"{name}-linux-{LINUX_SIZE}.png").write_bytes(
-            png_bytes(centered(tile, LINUX_BODY, LINUX_SIZE))
-        )
+        for size in LINUX_SIZES:
+            body = size * LINUX_BODY_EIGHTHS // 8
+            (out / f"{name}-linux-{size}.png").write_bytes(
+                png_bytes(centered(tile, body, size))
+            )
 
 
 if __name__ == "__main__":

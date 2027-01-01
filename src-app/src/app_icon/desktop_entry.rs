@@ -131,6 +131,21 @@ pub(super) fn sync(
     Ok(Change::Mirrored)
 }
 
+pub(super) fn shows_the_installed_icon(
+    applications: &Applications,
+    launcher: &Launcher<'_>,
+) -> bool {
+    std::iter::once(&applications.user)
+        .chain(&applications.system)
+        .map(|directory| directory.join(DESKTOP_FILE))
+        .find(|path| path.is_file())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|entry| {
+            launcher.program_of(&entry).is_some()
+                && value(&entry, ICON_KEY).is_some_and(|icon| unescape(icon) == INSTALLED_ICON)
+        })
+}
+
 fn sync_mirror(
     user_entry: &Path,
     mirror: &str,
@@ -664,6 +679,31 @@ mod tests {
             std::fs::read_to_string(desktop.user_entry()).unwrap(),
             foreign
         );
+    }
+
+    #[test]
+    fn only_an_entry_of_this_paneflow_with_its_own_icon_shows_the_installed_icon() {
+        let desktop = Desktop::new();
+        let shows = || {
+            let launcher = Launcher {
+                executable: &desktop.executable,
+                search_path: Some(desktop.bin.as_os_str()),
+            };
+            shows_the_installed_icon(&desktop.applications, &launcher)
+        };
+        assert!(!shows());
+        desktop.install_package_entry(PACKAGE_ENTRY);
+        assert!(shows());
+
+        assert_eq!(desktop.sync(Some(&desktop.icon)), Change::Mirrored);
+        assert!(!shows());
+        assert_eq!(desktop.sync(None), Change::Removed);
+        assert!(shows());
+
+        desktop.write_user_entry(&PACKAGE_ENTRY.replace("Icon=paneflow", "Icon=/home/me/mine.png"));
+        assert!(!shows());
+        desktop.write_user_entry(&PACKAGE_ENTRY.replace("Exec=paneflow %U", "Exec=missing"));
+        assert!(!shows());
     }
 
     #[test]

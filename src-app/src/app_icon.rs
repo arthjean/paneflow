@@ -11,6 +11,8 @@ mod ico;
 mod resources;
 #[cfg(target_os = "windows")]
 mod shortcut;
+#[cfg(target_os = "linux")]
+mod theme_icon;
 
 const INSTALLED_PREVIEW_SIZES: [u32; 4] = [40, 64, 96, 128];
 const TILE_SIZES: [u32; 8] = [16, 24, 32, 40, 48, 64, 96, 128];
@@ -23,7 +25,9 @@ const ICON_FILE_SCALED_SIZES: [u32; 5] = [32, 40, 48, 64, 96];
 #[cfg(any(target_os = "macos", test))]
 const MACOS_ICON_SIZE: u32 = 512;
 #[cfg(any(target_os = "linux", test))]
-const LINUX_ICON_SIZE: u32 = 256;
+const LINUX_ENTRY_ICON_SIZE: u32 = 256;
+#[cfg(any(target_os = "linux", test))]
+const LINUX_ICON_SIZES: [u32; 6] = [16, 32, 48, 128, 256, 512];
 
 static APPLIED: AtomicU8 = AtomicU8::new(0);
 static SHORTCUTS_SYNCED: AtomicBool = AtomicBool::new(false);
@@ -71,8 +75,8 @@ fn macos_asset(slug: &str) -> String {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_asset(slug: &str) -> String {
-    format!("icons/app/{slug}-linux-{LINUX_ICON_SIZE}.png")
+fn linux_asset(slug: &str, size: u32) -> String {
+    format!("icons/app/{slug}-linux-{size}.png")
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -453,6 +457,9 @@ mod linux {
     use sha2::Digest;
 
     use super::desktop_entry::{self, Applications, Change, Launcher};
+    use super::theme_icon::{self, Picture, UserTheme};
+    use super::{LINUX_ENTRY_ICON_SIZE, LINUX_ICON_SIZES};
+    use crate::update::install_method::{self, InstallMethod};
 
     const ICON_FILE_HASH_BYTES: usize = 4;
 
@@ -462,18 +469,21 @@ mod linux {
         Some(crate::runtime_paths::data_dir()?.join("icons"))
     }
 
-    fn ensure_icon_file(directory: &Path, slug: &str) -> Option<PathBuf> {
-        let file = crate::assets::Assets::get(&super::linux_asset(slug))?;
+    fn ensure_icon_file(directory: &Path, slug: &str, size: u32) -> Option<PathBuf> {
+        let file = crate::assets::Assets::get(&super::linux_asset(slug, size))?;
         let hash: String = sha2::Sha256::digest(&file.data)
             .iter()
             .take(ICON_FILE_HASH_BYTES)
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let path = directory.join(format!("paneflow-{slug}-{hash}.png"));
+        let path = directory.join(format!("paneflow-{slug}-{size}-{hash}.png"));
         if std::fs::read(&path).is_ok_and(|existing| existing == file.data.as_ref()) {
             return Some(path);
         }
-        let staging = directory.join(format!(".paneflow-{slug}-{hash}.{}", std::process::id()));
+        let staging = directory.join(format!(
+            ".paneflow-{slug}-{size}-{hash}.{}",
+            std::process::id()
+        ));
         let written = std::fs::create_dir_all(directory)
             .and_then(|()| std::fs::write(&staging, &file.data))
             .and_then(|()| std::fs::rename(&staging, &path));
@@ -496,13 +506,6 @@ mod linux {
         let Ok(executable) = std::env::current_exe() else {
             return;
         };
-        let picture = match super::asset_slug(icon) {
-            None => None,
-            Some(slug) => match ensure_icon_file(&directory, slug) {
-                Some(path) => Some(path),
-                None => return,
-            },
-        };
         let Some(applications) = Applications::from_environment() else {
             return;
         };
@@ -511,8 +514,82 @@ mod linux {
             executable: &executable,
             search_path: search_path.as_deref(),
         };
+        let slug = super::asset_slug(icon);
+        let gnome = theme_icon::is_gnome(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref());
+        let picture = match slug {
+            Some(slug) if !gnome => {
+                match ensure_icon_file(&directory, slug, LINUX_ENTRY_ICON_SIZE) {
+                    Some(path) => Some(path),
+                    None => return,
+                }
+            }
+            _ => None,
+        };
+        point_entry(&applications, &launcher, picture.as_deref(), &directory);
+        let themed = slug
+            .filter(|_| gnome && desktop_entry::shows_the_installed_icon(&applications, &launcher));
+        show_in_theme(&applications, &executable, themed, &directory);
+    }
+
+    fn show_in_theme(
+        applications: &Applications,
+        executable: &Path,
+        slug: Option<&str>,
+        directory: &Path,
+    ) {
+        let Some(data) = applications.user.parent() else {
+            return;
+        };
+        let installer_copies = matches!(install_method::detect(), InstallMethod::TarGz { .. })
+            .then(|| executable.parent()?.parent().map(hicolor_of_prefix))
+            .flatten();
+        let theme = UserTheme {
+            directory: data.join("icons").join("hicolor"),
+            installer_copies,
+        };
+        let shown = match slug {
+            Some(slug) => {
+                let pictures: Option<Vec<Picture>> = LINUX_ICON_SIZES
+                    .into_iter()
+                    .map(|size| {
+                        let path = ensure_icon_file(directory, slug, size)?;
+                        Some(Picture { size, path })
+                    })
+                    .collect();
+                let Some(pictures) = pictures else {
+                    return;
+                };
+                theme.show(&pictures)
+            }
+            None => theme.show_installed(&LINUX_ICON_SIZES),
+        };
+        match shown {
+            Ok(false) => {}
+            Ok(true) => {
+                log::info!("Changed the app icon in {}", theme.directory.display());
+                if let Err(err) = theme_icon::reload_desktop_icons(&theme_icon::GSettings) {
+                    log::warn!("Could not ask the desktop to reload its icons: {err}");
+                }
+            }
+            Err(err) => log::warn!(
+                "Could not change the app icon in {}: {err}",
+                theme.directory.display()
+            ),
+        }
+    }
+
+    fn hicolor_of_prefix(prefix: &Path) -> PathBuf {
+        prefix.join("share").join("icons").join("hicolor")
+    }
+
+    fn point_entry(
+        applications: &Applications,
+        launcher: &Launcher<'_>,
+        picture: Option<&Path>,
+        directory: &Path,
+    ) {
         let entry = applications.user.join(desktop_entry::DESKTOP_FILE);
-        match desktop_entry::sync(&applications, &launcher, picture.as_deref(), &directory) {
+        match desktop_entry::sync(applications, launcher, picture, directory) {
             Ok(Change::Unchanged) => {}
             Ok(Change::Mirrored) => log::info!(
                 "Copied the installed desktop entry to {} with the chosen app icon",
@@ -568,7 +645,9 @@ mod tests {
                 assert_eq!(png_side(&bitmap_asset(slug, size)), size);
             }
             assert_eq!(png_side(&macos_asset(slug)), MACOS_ICON_SIZE);
-            assert_eq!(png_side(&linux_asset(slug)), LINUX_ICON_SIZE);
+            for size in LINUX_ICON_SIZES {
+                assert_eq!(png_side(&linux_asset(slug, size)), size);
+            }
         }
     }
 
