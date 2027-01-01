@@ -932,6 +932,12 @@ fn ctrl_c_drops_the_incomplete_line_and_typing_goes_on_at_once(cx: &mut gpui::Te
         })
     });
     assert!(!pane.screen().contains("pf-b"));
+    settle_until(pane.cx, "the notice that typing is back", |_| {
+        let notices = notices.lock().unwrap();
+        notices
+            .last()
+            .is_some_and(|last| last.starts_with("You can type again"))
+    });
     let mut notices = notices.lock().unwrap().clone();
     let last = notices.pop().unwrap();
     assert!(last.starts_with("You can type again"), "{last}");
