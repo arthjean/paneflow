@@ -5,9 +5,12 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ## [Unreleased]
 
+## [0.21.1] - 2027-01-01
+
 ### Fixed
 
-- **Paneflow starts after an update from 0.20.0 or earlier.** A background worker that the earlier version left running kept the state folder, so 0.21.0 opened an empty window with "cannot start the Paneflow server", and **Retry** failed the same way. The server now asks that worker to stop, waits for it to end, and starts. The worker runs no terminal, so nothing else ends. If it refuses, the message names its process and says what to do.
+- **Paneflow starts after an update from 0.17.0 to 0.20.0.** A background worker that the earlier version left running kept the state folder, so 0.21.0 opened an empty window with "cannot start the Paneflow server", and **Retry** failed the same way. The server now asks that worker to stop, waits for it to end, and starts. The worker runs no terminal, so nothing else ends. If it refuses, the message names its process and says what to do.
+- **The Windows installer removes the programs of retired agents.** An update from 0.17.6 or earlier left `codebuddy.exe`, `cursor-agent.exe`, `dsh.exe`, `kiro-cli.exe`, and `qodercli.exe` in the `bin` folder of the install folder, even after an uninstall. Paneflow no longer runs them. Installing this version or uninstalling it deletes them.
 
 ## [0.21.0] - 2027-01-01
 
