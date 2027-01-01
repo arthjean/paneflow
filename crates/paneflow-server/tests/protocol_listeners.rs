@@ -22,8 +22,10 @@ const PLUGIN_CHANNELS: &[&str] = &[
 
 const LOOPBACK_ONLY: &str = "TcpListener::bind((Ipv4Addr::LOCALHOST, 0))";
 
-const FORWARDS_A_USER_OPENS: &[&str] =
-    &["crates/paneflow-serve/src/surface_types/tunnel/socket.rs"];
+const FORWARDS_A_USER_OPENS: &[&str] = &[
+    "crates/paneflow-serve/src/surface_types/tunnel/socket.rs",
+    "src-app/src/port_forward/listener.rs",
+];
 
 const PORT_PROBES: &[&str] = &["crates/paneflow-cli/src/up_cmd.rs"];
 
@@ -34,6 +36,8 @@ const TEST_PROGRAMS: &[&str] = &[
 
 const TEST_FIXTURES: &[&str] = &[
     "crates/paneflow-git/src/fixture/watched_share.rs",
+    "src-app/src/app/layout_bridge/sync/remote/view/cuts/forwards.rs",
+    "src-app/src/app/layout_bridge/sync/remote/view/cuts/pages.rs",
     "src-app/src/app/layout_pins/update_failures.rs",
 ];
 

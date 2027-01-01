@@ -2,7 +2,6 @@ use gpui::Context;
 use paneflow_api::methods::config::{OpenUrlParams, OpenedUrl, ReturnPort};
 use paneflow_host::pages::SHOWS_PAGES;
 use paneflow_host::transfers::without_the_slash_of_a_url;
-use paneflow_terminal_ghostty::osc7::path_of_a_file_url;
 use serde_json::{Value, json};
 
 use crate::PaneFlowApp;
@@ -13,6 +12,7 @@ use crate::app::remote_files::{FAILED_MS, FileSource, RemoteFile, opener};
 use crate::app::workspace_links::names_a_workspace;
 use crate::port_forward::Address;
 use crate::remote_file::last_part;
+use crate::terminal::path_of_a_file_url;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AskedPage {
