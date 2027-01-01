@@ -304,7 +304,7 @@ fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
     });
     await_the_end_of_the_quit(&mut rig);
     rig.act(|app, _, _| assert!(!app.asks_before_it_quits(), "the icon's Quit asks"));
-    rig.cx.quit();
+    rig.shut_the_app_down();
     assert_eq!(server_stops(), 1, "the server is never stopped");
     server.shut();
 }
@@ -340,7 +340,7 @@ fn pin_a_waiting_window_with_a_live_session_quits_without_asking_or_stopping_it(
     });
     server.shut();
     await_the_end_of_the_wait(&mut rig);
-    rig.cx.quit();
+    rig.shut_the_app_down();
     assert_eq!(server_stops(), 0, "the session is stopped");
 }
 

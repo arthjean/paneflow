@@ -386,6 +386,10 @@ impl<'a> Rig<'a> {
         result
     }
 
+    pub(super) fn shut_the_app_down(&mut self) {
+        TestAppContext::update(self.cx, gpui::App::shutdown);
+    }
+
     pub(super) fn emit(&mut self, pane: &str, event: PaneEvent) {
         let pane = self.pane(pane);
         self.cx

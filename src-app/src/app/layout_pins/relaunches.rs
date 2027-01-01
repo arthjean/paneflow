@@ -1766,7 +1766,7 @@ fn a_quit_that_stops_everything_closes_the_window_before_any_program_ends(cx: &m
     let stops = || crate::tray::SERVER_STOPS_FOR_TEST.load(Ordering::Acquire);
     assert!(bench.runs(&session), "the program ends before the window");
     assert_eq!(stops(), 0, "the server stops before the window closes");
-    bench.rig.cx.quit();
+    bench.rig.shut_the_app_down();
     assert_eq!(stops(), 1);
     let _ = bench.server().host().request_shutdown(true);
     bench.server.take().expect("the server").stop();
