@@ -27,11 +27,21 @@ Paneflow is GPL-3.0-or-later in all copy; no em dash glyph.
 
 ## Publish (step 8, after the streams are verified)
 
-Add the `src/lib/releases.ts` `FALLBACK_PUBLISHED_AT` row keyed `"vX.Y.Z"`, holding `gh release view vX.Y.Z --json publishedAt --jq .publishedAt`. Then:
+The changelog is built from `data/releases.json`, the site's copy of the GitHub release notes. Sync it once the release is published with its final title and notes (step 6), never by hand:
+
+```bash
+bun run sync:releases
+git diff --stat data/releases.json
+```
+
+The command reads through `gh` and prints what it added and updated: `vX.Y.Z` must be under `added`. Versions under `updated` had their notes corrected on GitHub since the last sync; they ship in the same commit. It refuses to drop a version GitHub no longer lists: stop and ask Arthur, since that removes a public page.
+
+Until the sync, `bun run build` and the tests fail on purpose, because `LATEST_VERSION` names a version the copy lacks. Then:
 
 ```bash
 bun run check
 bun run build
+git add data/releases.json <the other files of this change>
 git commit -m "chore(release): publish Paneflow vX.Y.Z"
 git push origin main
 ```
@@ -42,8 +52,16 @@ Vercel deploys `main`. Wait for the deployment of that exact commit to be ready:
 curl -fsSL https://paneflow.dev/download | grep -o "paneflow-X.Y.Z[^\"<]*" | sort -u
 ```
 
+Then confirm the changelog carries the notes, not "No detailed notes":
+
+```bash
+curl -fsSL https://paneflow.dev/changelog.md | sed -n '/^## vX\.Y\.Z\b/,/^## v/p' | head -40
+```
+
+If the GitHub notes change after this point, sync, commit `data/releases.json`, and push again: editing them on GitHub alone no longer updates the site.
+
 The release stops there. Do not run `bun run check:seo` against production or `scripts/post-deploy-i18n-check.sh`, and do not change the site's SEO tooling during a release: Arthur owns those checks and runs them himself.
 
 Run `bun run indexnow` only when public URLs were added or removed.
 
-**Criterion:** `bun run check` and `bun run build` passed, the commit is on `origin/main`, its Vercel deployment is ready, and `/download` links `X.Y.Z` artifacts.
+**Criterion:** `bun run check` and `bun run build` passed, the commit is on `origin/main`, its Vercel deployment is ready, `/download` links `X.Y.Z` artifacts, and `/changelog.md` carries the notes of `vX.Y.Z`.
