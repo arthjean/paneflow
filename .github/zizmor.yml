@@ -1,9 +1,8 @@
 rules:
-  dangerous-triggers:
+  cache-poisoning:
     ignore:
-      - publish-linux-packages.yml
-      - publish-homebrew.yml
+      - test.yml
 
   unpinned-images:
     ignore:
-      - release.yml
+      - test-packages.yml

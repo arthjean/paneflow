@@ -1,0 +1,158 @@
+name: Audit
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "7 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || 'newest' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  audit-workflows:
+    name: Audit Workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint the workflows (action pins, no xtrace, cache policy)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_WORKFLOWS_REMOTE: required
+        run: scripts/check-workflows.sh
+
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: zizmor@1.32.0
+
+      - name: zizmor, high severity fails
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --config .github/zizmor.yml --format github --min-severity high .github
+
+  test-scripts:
+    name: Test CI Scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install minisign for the signature check tests
+        run: bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
+
+      - name: Run the CI script tests
+        run: scripts/test-ci-scripts.sh
+
+  audit-sources:
+    name: Audit Sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Source hygiene
+        run: scripts/check-source-hygiene.sh
+
+      - name: The path filter of Test covers every build input
+        run: scripts/check-ci-filter-coverage.sh
+
+  audit-dependencies:
+    name: Audit Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install cargo-deny (prebuilt, pinned digest)
+        run: scripts/install-cargo-deny.sh
+
+      - name: Fetch crates and the advisory database
+        run: |
+          scripts/ci-retry-network.sh cargo fetch --locked
+          scripts/ci-retry-network.sh cargo deny fetch db
+
+      - name: cargo deny check advisories licenses sources
+        run: cargo deny --frozen check --disable-fetch advisories licenses sources
+
+      - name: Check the advisories of the vendored crates
+        run: scripts/ci-retry-network.sh scripts/check-vendored-advisories.sh
+
+      - name: Generate the crate licenses of every shipping target
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            scripts/generate-crate-licenses.sh "$target" "$RUNNER_TEMP/crate-licenses/$target.md"
+          done
+
+  audit-packaging:
+    name: Audit Packaging Metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install appstreamcli
+        run: |
+          scripts/ci-retry-network.sh sudo apt-get update
+          scripts/ci-retry-network.sh sudo apt-get install -y --no-install-recommends appstream
+
+      - name: Validate the AppStream metainfo
+        run: appstreamcli validate --no-net --pedantic assets/io.github.arthurdev44.paneflow.metainfo.xml
+
+      - name: The AppStream metainfo names the workspace version
+        run: scripts/check-appstream-version.sh
+
+      - name: The WiX sources keep a per-machine MSI valid
+        shell: pwsh
+        run: ./scripts/check-wix-per-machine.ps1
+
+  required:
+    name: "Required Checks: Audit"
+    needs:
+      - audit-workflows
+      - test-scripts
+      - audit-sources
+      - audit-dependencies
+      - audit-packaging
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Every job succeeded
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: scripts/require-jobs-success.sh
