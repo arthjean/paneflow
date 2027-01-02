@@ -5,6 +5,10 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ## [Unreleased]
 
+### Fixed
+
+- **Canceling the migration during onboarding no longer quits Paneflow.** Without another workspace open, **Cancel Migration** closed the app before your previous `init.lua` was restored.
+
 ## [0.21.1] - 2027-01-01
 
 ### Fixed

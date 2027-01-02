@@ -304,6 +304,10 @@ impl PaneFlowApp {
         }
     }
 
+    pub(crate) fn shows_the_walkthrough(&self) -> bool {
+        self.onboarding.walkthrough.is_some()
+    }
+
     pub(crate) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remote_hosts.local();
         self.dismiss_transient_surfaces();

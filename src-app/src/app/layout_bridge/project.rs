@@ -178,7 +178,7 @@ impl PaneFlowApp {
                 self.renaming_tab = None;
             }
         }
-        if had_workspaces && self.workspaces.is_empty() {
+        if had_workspaces && self.workspaces.is_empty() && !self.shows_the_walkthrough() {
             let app = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = app.update(cx, |app, cx| app.request_quit(cx));
