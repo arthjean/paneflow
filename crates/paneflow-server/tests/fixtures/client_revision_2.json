@@ -1,6 +1,7 @@
 {
  "client":{"name":"paneflow","version":"0.20.0","api_revision":2},
  "varies":{
+  "usage.snapshot/ledger/days/*/*/turns":"a day that only saw the end of a turn begun the day before counts no turn",
   "session/facts":"null until the program sets a title or a directory, so a fast client reads the session before it",
   "events.follow/terminal.started/workspace_id":"a session that no workspace shows yet, or no longer shows, has no surface to name",
   "events.follow/terminal.started/surface_id":"a session that no workspace shows yet, or no longer shows, has no surface to name",
