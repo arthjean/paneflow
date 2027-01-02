@@ -1,4 +1,4 @@
-name: run_tests
+name: Test
 
 on:
   push:
@@ -27,8 +27,8 @@ env:
   FULL_RUN: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
 
 jobs:
-  orchestrate:
-    name: Detect changed paths
+  detect-changes:
+    name: Detect Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -86,7 +86,7 @@ jobs:
               - 'Cargo.lock'
               - 'deny.toml'
               - 'deny-vendored.toml'
-              - '.github/workflows/run_tests.yml'
+              - '.github/workflows/test.yml'
             build_inputs:
               - 'native/**'
               - 'vendor/**'
@@ -95,8 +95,8 @@ jobs:
             release_packaging:
               - '.github/workflows/release.yml'
               - '.github/workflows/release-*.yml'
-              - '.github/workflows/repo_publish.yml'
-              - '.github/workflows/update_cask.yml'
+              - '.github/workflows/publish-linux-packages.yml'
+              - '.github/workflows/publish-homebrew.yml'
               - 'packaging/**'
               - 'native/paneflow-net-tailscale/**'
               - 'assets/**'
@@ -113,13 +113,13 @@ jobs:
               - 'src-app/src/pane_group.rs'
               - 'src-app/src/layout/render.rs'
 
-  check_style:
-    name: Style (fmt + clippy)
-    needs: orchestrate
+  lint-linux:
+    name: Lint Linux
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -171,14 +171,14 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  source_hygiene:
-    name: Source and guidance checks
-    needs: orchestrate
+  source-hygiene:
+    name: Source Hygiene
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true' ||
-      needs.orchestrate.outputs.guidance == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true' ||
+      needs.detect-changes.outputs.guidance == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -187,13 +187,13 @@ jobs:
           persist-credentials: false
       - run: scripts/check-source-hygiene.sh
 
-  linux_x86_64_test_build:
-    name: Linux x86_64 test build
-    needs: orchestrate
+  build-tests-linux:
+    name: Build Tests (Linux x86_64)
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -230,9 +230,9 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  linux_x86_64_tests:
-    name: "Linux x86_64 tests (${{ matrix.slice }}/${{ strategy.job-total }})"
-    needs: linux_x86_64_test_build
+  run-tests-linux:
+    name: "Run Tests (Linux x86_64, ${{ matrix.slice }}/${{ strategy.job-total }})"
+    needs: build-tests-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -259,14 +259,14 @@ jobs:
           slice: ${{ matrix.slice }}
           slices: ${{ strategy.job-total }}
 
-  run_tests_linux:
-    name: Tests (Linux x86_64)
-    needs: [orchestrate, linux_x86_64_test_build, linux_x86_64_tests]
+  test-linux:
+    name: Test Linux x86_64
+    needs: [detect-changes, build-tests-linux, run-tests-linux]
     if: >-
       ${{ !cancelled() && (
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true') }}
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -283,13 +283,13 @@ jobs:
           name: linux-x86_64-tests
           results: test-results-linux-x86_64
 
-  security_audit:
-    name: Security Audit (cargo-deny)
-    needs: orchestrate
+  audit-dependencies:
+    name: Audit Dependencies
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.security == 'true' ||
-      needs.orchestrate.outputs.ci == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.security == 'true' ||
+      needs.detect-changes.outputs.ci == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -323,10 +323,10 @@ jobs:
             scripts/generate-crate-licenses.sh "$target" "$RUNNER_TEMP/crate-licenses/$target.md"
           done
 
-  workflow_audit:
-    name: Workflow audit (zizmor)
-    needs: orchestrate
-    if: needs.orchestrate.outputs.workflows == 'true'
+  audit-workflows:
+    name: Audit Workflows
+    needs: detect-changes
+    if: needs.detect-changes.outputs.workflows == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -343,14 +343,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: zizmor --config .github/zizmor.yml --format github --min-severity high .github
 
-  macos_lint:
-    name: macOS aarch64 style (fmt + clippy)
-    needs: orchestrate
+  lint-macos:
+    name: Lint macOS
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -391,10 +391,10 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  macos_release:
-    name: macOS aarch64 release build
-    needs: orchestrate
-    if: needs.orchestrate.outputs.release_builds == 'true'
+  build-macos:
+    name: Build macOS
+    needs: detect-changes
+    if: needs.detect-changes.outputs.release_builds == 'true'
     runs-on: macos-15
     outputs:
       binary: ${{ steps.binary.outputs.artifact-id }}
@@ -500,14 +500,14 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  macos_test_build:
-    name: macOS aarch64 test build
-    needs: orchestrate
+  build-tests-macos:
+    name: Build Tests (macOS)
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -544,9 +544,9 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  macos_tests:
-    name: "macOS aarch64 tests (${{ matrix.slice }}/${{ strategy.job-total }})"
-    needs: macos_test_build
+  run-tests-macos:
+    name: "Run Tests (macOS, ${{ matrix.slice }}/${{ strategy.job-total }})"
+    needs: build-tests-macos
     runs-on: macos-15
     timeout-minutes: 35
     strategy:
@@ -584,15 +584,15 @@ jobs:
               printf '::endgroup::\n'
             done
 
-  macos_check:
-    name: macOS aarch64 smoke build
-    needs: [orchestrate, macos_lint, macos_test_build, macos_tests]
+  test-macos:
+    name: Test macOS
+    needs: [detect-changes, lint-macos, build-tests-macos, run-tests-macos]
     if: >-
       ${{ !cancelled() && (
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true') }}
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -609,13 +609,13 @@ jobs:
           name: macos-tests
           results: test-results-macos-aarch64
 
-  macos_net_provider:
-    name: macOS aarch64 Tailscale provider (built on Linux)
-    needs: orchestrate
+  build-net-provider-macos:
+    name: Build Tailscale Provider (macOS)
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -644,14 +644,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  macos_render_smoke:
-    name: macOS aarch64 render smoke (visual)
-    needs: [orchestrate, macos_release, macos_net_provider]
+  test-render-macos:
+    name: Test Rendering (macOS)
+    needs: [detect-changes, build-macos, build-net-provider-macos]
     if: >-
-      ${{ !cancelled() && needs.macos_release.outputs.binary != '' && needs.macos_net_provider.outputs.binary != '' && (
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true') }}
+      ${{ !cancelled() && needs.build-macos.outputs.binary != '' && needs.build-net-provider-macos.outputs.binary != '' && (
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true') }}
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -805,7 +805,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos_render_smoke
+          name: test-render-macos
           path: |
             screenshot.png
             paneflow.log
@@ -816,14 +816,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  windows_lint:
-    name: Windows x86_64 style (fmt + clippy)
-    needs: orchestrate
+  lint-windows:
+    name: Lint Windows
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: windows-2022
     defaults:
       run:
@@ -876,10 +876,10 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  windows_release:
-    name: Windows x86_64 release build
-    needs: orchestrate
-    if: needs.orchestrate.outputs.release_builds == 'true'
+  build-windows:
+    name: Build Windows
+    needs: detect-changes
+    if: needs.detect-changes.outputs.release_builds == 'true'
     runs-on: windows-2022
     defaults:
       run:
@@ -976,14 +976,14 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  windows_test_build:
-    name: Windows x86_64 test build
-    needs: orchestrate
+  build-tests-windows:
+    name: Build Tests (Windows)
+    needs: detect-changes
     if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true'
     runs-on: windows-2022
     defaults:
       run:
@@ -1063,9 +1063,9 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  windows_tests:
-    name: "Windows x86_64 tests (${{ matrix.slice }}/${{ strategy.job-total }})"
-    needs: windows_test_build
+  run-tests-windows:
+    name: "Run Tests (Windows, ${{ matrix.slice }}/${{ strategy.job-total }})"
+    needs: build-tests-windows
     runs-on: windows-2022
     defaults:
       run:
@@ -1127,15 +1127,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-  windows_check:
-    name: Windows x86_64 libghostty check
-    needs: [orchestrate, windows_lint, windows_test_build, windows_tests]
+  test-windows:
+    name: Test Windows
+    needs: [detect-changes, lint-windows, build-tests-windows, run-tests-windows]
     if: >-
       ${{ !cancelled() && (
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true') }}
+      needs.detect-changes.outputs.rust == 'true' ||
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1152,14 +1152,14 @@ jobs:
           name: windows-tests
           results: test-results-windows-x86_64
 
-  windows_render_smoke:
-    name: Windows x86_64 render smoke (visual)
-    needs: [orchestrate, windows_release]
+  test-render-windows:
+    name: Test Rendering (Windows)
+    needs: [detect-changes, build-windows]
     if: >-
-      ${{ !cancelled() && needs.windows_release.outputs.binary != '' && (
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true') }}
+      ${{ !cancelled() && needs.build-windows.outputs.binary != '' && (
+      needs.detect-changes.outputs.rendering == 'true' ||
+      needs.detect-changes.outputs.ci == 'true' ||
+      needs.detect-changes.outputs.release_packaging == 'true') }}
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1338,7 +1338,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows_render_smoke
+          name: test-render-windows
           path: |
             screenshot.png
             paneflow.log
@@ -1350,10 +1350,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  linux_aarch64_release:
-    name: Linux aarch64 style and release build
-    needs: orchestrate
-    if: needs.orchestrate.outputs.full == 'true'
+  build-linux-aarch64:
+    name: Build Linux aarch64
+    needs: detect-changes
+    if: needs.detect-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 55
     permissions:
@@ -1397,10 +1397,10 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  linux_aarch64_test_build:
-    name: Linux aarch64 test build
-    needs: orchestrate
-    if: needs.orchestrate.outputs.full == 'true'
+  build-tests-linux-aarch64:
+    name: Build Tests (Linux aarch64)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     permissions:
@@ -1439,9 +1439,9 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  linux_aarch64_tests:
-    name: "Linux aarch64 tests (${{ matrix.slice }}/${{ strategy.job-total }})"
-    needs: linux_aarch64_test_build
+  run-tests-linux-aarch64:
+    name: "Run Tests (Linux aarch64, ${{ matrix.slice }}/${{ strategy.job-total }})"
+    needs: build-tests-linux-aarch64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     strategy:
@@ -1470,10 +1470,10 @@ jobs:
           slices: ${{ strategy.job-total }}
           target: aarch64-unknown-linux-gnu
 
-  linux_aarch64_check:
-    name: Linux aarch64 (aarch64-unknown-linux-gnu)
-    needs: [orchestrate, linux_aarch64_release, linux_aarch64_test_build, linux_aarch64_tests]
-    if: ${{ !cancelled() && needs.orchestrate.outputs.full == 'true' }}
+  test-linux-aarch64:
+    name: Test Linux aarch64
+    needs: [detect-changes, build-linux-aarch64, build-tests-linux-aarch64, run-tests-linux-aarch64]
+    if: ${{ !cancelled() && needs.detect-changes.outputs.full == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1490,19 +1490,19 @@ jobs:
           name: linux-aarch64-tests
           results: test-results-linux-aarch64
 
-  cache_budget:
-    name: Actions cache budget
+  check-cache-budget:
+    name: Check Cache Budget
     needs:
-      - check_style
-      - macos_lint
-      - windows_lint
-      - linux_x86_64_test_build
-      - linux_aarch64_release
-      - linux_aarch64_test_build
-      - macos_release
-      - macos_test_build
-      - windows_release
-      - windows_test_build
+      - lint-linux
+      - lint-macos
+      - lint-windows
+      - build-tests-linux
+      - build-linux-aarch64
+      - build-tests-linux-aarch64
+      - build-macos
+      - build-tests-macos
+      - build-windows
+      - build-tests-windows
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1521,77 +1521,44 @@ jobs:
           ACTIONS_CACHE_LIMIT_GB: 20
         run: >-
           scripts/check-actions-cache.sh
-          v1-rust-x86_64-unknown-linux-gnu-check_style-
-          v1-rust-aarch64-apple-darwin-macos_lint-
-          v1-rust-x86_64-pc-windows-msvc-windows_lint-
-          v1-rust-x86_64-unknown-linux-gnu-linux_x86_64_test_build-
-          v1-rust-aarch64-unknown-linux-gnu-linux_aarch64_release-
-          v1-rust-aarch64-unknown-linux-gnu-linux_aarch64_test_build-
-          v1-rust-aarch64-apple-darwin-macos_release-
-          v1-rust-aarch64-apple-darwin-macos_test_build-
-          v1-rust-x86_64-pc-windows-msvc-windows_release-
-          v1-rust-x86_64-pc-windows-msvc-windows_test_build-
+          v1-rust-x86_64-unknown-linux-gnu-lint-linux-
+          v1-rust-aarch64-apple-darwin-lint-macos-
+          v1-rust-x86_64-pc-windows-msvc-lint-windows-
+          v1-rust-x86_64-unknown-linux-gnu-build-tests-linux-
+          v1-rust-aarch64-unknown-linux-gnu-build-linux-aarch64-
+          v1-rust-aarch64-unknown-linux-gnu-build-tests-linux-aarch64-
+          v1-rust-aarch64-apple-darwin-build-macos-
+          v1-rust-aarch64-apple-darwin-build-tests-macos-
+          v1-rust-x86_64-pc-windows-msvc-build-windows-
+          v1-rust-x86_64-pc-windows-msvc-build-tests-windows-
 
-  tests_pass:
-    name: tests_pass
+  required:
+    name: "Required Checks: Test"
     needs:
-      - orchestrate
-      - check_style
-      - source_hygiene
-      - run_tests_linux
-      - security_audit
-      - workflow_audit
-      - macos_check
-      - macos_release
-      - macos_net_provider
-      - macos_render_smoke
-      - windows_check
-      - windows_release
-      - windows_render_smoke
-      - linux_aarch64_check
+      - detect-changes
+      - lint-linux
+      - source-hygiene
+      - test-linux
+      - audit-dependencies
+      - audit-workflows
+      - test-macos
+      - build-macos
+      - build-net-provider-macos
+      - test-render-macos
+      - test-windows
+      - build-windows
+      - test-render-windows
+      - test-linux-aarch64
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Aggregate upstream results
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Every job succeeded or had nothing to check
         env:
-          RESULT_ORCHESTRATE: ${{ needs.orchestrate.result }}
-          RESULT_CHECK_STYLE: ${{ needs.check_style.result }}
-          RESULT_SOURCE_HYGIENE: ${{ needs.source_hygiene.result }}
-          RESULT_RUN_TESTS_LINUX: ${{ needs.run_tests_linux.result }}
-          RESULT_SECURITY_AUDIT: ${{ needs.security_audit.result }}
-          RESULT_WORKFLOW_AUDIT: ${{ needs.workflow_audit.result }}
-          RESULT_MACOS_CHECK: ${{ needs.macos_check.result }}
-          RESULT_MACOS_RELEASE: ${{ needs.macos_release.result }}
-          RESULT_MACOS_NET_PROVIDER: ${{ needs.macos_net_provider.result }}
-          RESULT_MACOS_RENDER_SMOKE: ${{ needs.macos_render_smoke.result }}
-          RESULT_WINDOWS_CHECK: ${{ needs.windows_check.result }}
-          RESULT_WINDOWS_RELEASE: ${{ needs.windows_release.result }}
-          RESULT_WINDOWS_RENDER_SMOKE: ${{ needs.windows_render_smoke.result }}
-          RESULT_LINUX_AARCH64_CHECK: ${{ needs.linux_aarch64_check.result }}
-        run: |
-          EXIT_CODE=0
-
-          check_result() {
-            echo "* $1: $2"
-            if [[ "$2" != "skipped" && "$2" != "success" ]]; then
-              EXIT_CODE=1
-            fi
-          }
-
-          check_result "orchestrate"          "$RESULT_ORCHESTRATE"
-          check_result "check_style"          "$RESULT_CHECK_STYLE"
-          check_result "source_hygiene"       "$RESULT_SOURCE_HYGIENE"
-          check_result "run_tests_linux"      "$RESULT_RUN_TESTS_LINUX"
-          check_result "security_audit"       "$RESULT_SECURITY_AUDIT"
-          check_result "workflow_audit"       "$RESULT_WORKFLOW_AUDIT"
-          check_result "macos_check"          "$RESULT_MACOS_CHECK"
-          check_result "macos_release"        "$RESULT_MACOS_RELEASE"
-          check_result "macos_net_provider"   "$RESULT_MACOS_NET_PROVIDER"
-          check_result "macos_render_smoke"   "$RESULT_MACOS_RENDER_SMOKE"
-          check_result "windows_check"        "$RESULT_WINDOWS_CHECK"
-          check_result "windows_release"      "$RESULT_WINDOWS_RELEASE"
-          check_result "windows_render_smoke" "$RESULT_WINDOWS_RENDER_SMOKE"
-          check_result "linux_aarch64_check"  "$RESULT_LINUX_AARCH64_CHECK"
-
-          exit $EXIT_CODE
+          JOBS: ${{ toJSON(needs) }}
+        run: scripts/require-jobs-success.sh --allow-skipped

@@ -78,5 +78,5 @@ done <<< "$listing"
 
 echo "pruned $deleted superseded entry(ies) of $prefix ($((deleted_bytes / 1048576)) MiB)"
 if ((failed > 0)); then
-  warn "$failed superseded entry(ies) of $prefix survived; the Actions cache budget job of run_tests names them"
+  warn "$failed superseded entry(ies) of $prefix survived; the Check Cache Budget job of test.yml names them"
 fi

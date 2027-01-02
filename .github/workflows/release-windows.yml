@@ -1,4 +1,4 @@
-name: release-windows
+name: Release Windows
 
 on:
   workflow_call:

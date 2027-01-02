@@ -1,4 +1,4 @@
-name: release-linux
+name: Release Linux
 
 on:
   workflow_call:

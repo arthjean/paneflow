@@ -1,4 +1,4 @@
-name: libghostty bump
+name: Update libghostty
 
 on:
   workflow_dispatch:
@@ -259,7 +259,7 @@ jobs:
   recipe:
     name: Reproducible rebuild
     needs: [resolve, bindings]
-    uses: ./.github/workflows/libghostty-recipe.yml
+    uses: ./.github/workflows/build-libghostty.yml
     with:
       allow_hash_drift: true
       manifest_artifact: libghostty-bump-staged

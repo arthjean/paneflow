@@ -42,7 +42,7 @@ if [ -z "$declared_gib" ]; then
 elif limit_gib="$(gh api "repos/$repository/actions/cache/storage-limit" --jq .max_cache_size_gb 2>&1)"; then
   limit_gib="${limit_gib//$'\r'/}"
   if [ "$limit_gib" != "$declared_gib" ]; then
-    echo "::warning::the Actions settings of $repository set a cache limit of $limit_gib GiB, but ACTIONS_CACHE_LIMIT_GB declares $declared_gib: update the declaration in run_tests.yml"
+    echo "::warning::the Actions settings of $repository set a cache limit of $limit_gib GiB, but ACTIONS_CACHE_LIMIT_GB declares $declared_gib: update the declaration in test.yml"
   fi
 else
   limit_source="ACTIONS_CACHE_LIMIT_GB, since gh api cannot read the Actions settings of the repository with this token: ${limit_gib//$'\n'/ }"

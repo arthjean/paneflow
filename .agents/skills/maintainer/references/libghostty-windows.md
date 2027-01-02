@@ -11,14 +11,14 @@ shell at all.
 
 ## Automated evidence
 
-`run_tests.yml` builds and tests Paneflow against the published archive on
+`test.yml` builds and tests Paneflow against the published archive on
 every push. No workflow inspects the PE imports outside a release:
 `scripts/qualify-libghostty-windows.ps1` does it by hand after a change to the
 archive or its linking.
 
 There is no rebuild-and-compare lane on Windows. Clean upstream builds are not
 bit-for-bit reproducible on this target, so the archive is built once by
-`libghostty-bump.yml`, published as a `libghostty-vt-<sha>` pre-release, and
+`update-libghostty.yml`, published as a `libghostty-vt-<sha>` pre-release, and
 attested there; `paneflow-libghostty-sys` asserts that published archive
 against `manifest.archive_sha256` on every cargo invocation, and
 `gh attestation verify` proves which workflow run built it.
@@ -34,7 +34,7 @@ pwsh -NoProfile -File .\scripts\qualify-libghostty-windows.ps1
 Evidence is written below
 `target/libghostty-windows-qualification/<commit>/`.
 
-Publication is gated automatically by the `run_tests` verdict on the release
+Publication is gated automatically by the `Test` verdict on the release
 commit (`ci-verdict` in `release.yml`) and by the three platform legs, which
 include the MSI smoke below. The desktop matrix is a manual review: no
 workflow reads its result files. Do not publish until the automated artifacts

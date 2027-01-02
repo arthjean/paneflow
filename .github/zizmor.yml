@@ -1,8 +1,8 @@
 rules:
   dangerous-triggers:
     ignore:
-      - repo_publish.yml
-      - update_cask.yml
+      - publish-linux-packages.yml
+      - publish-homebrew.yml
 
   unpinned-images:
     ignore:

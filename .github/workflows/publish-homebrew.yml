@@ -1,8 +1,8 @@
-name: update_cask
+name: Publish Homebrew Cask
 
 on:
   workflow_run:
-    workflows: ["release"]
+    workflows: ["Release"]
     types: [completed]
   workflow_dispatch:
     inputs:

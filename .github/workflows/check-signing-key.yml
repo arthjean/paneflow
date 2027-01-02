@@ -1,4 +1,4 @@
-name: Signing key expiry
+name: Check Signing Key
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  signing_key_expiry:
+  check-signing-key:
     name: Repository signing key expiry
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -47,7 +47,7 @@ jobs:
             echo
             echo "## Workflow"
             echo
-            echo "- File: \`.github/workflows/signing-key-expiry.yml\`"
+            echo "- File: \`.github/workflows/check-signing-key.yml\`"
             echo "- Run: https://github.com/${REPO_SLUG}/actions/runs/${RUN_ID}"
           } > key-body.md
           bash scripts/file-security-alert.sh \

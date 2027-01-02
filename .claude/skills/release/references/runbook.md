@@ -40,8 +40,8 @@ may deploy to. The jobs that consume them declare the environment:
 
 - `build` in each of `release-linux.yml`, `release-macos.yml` and
   `release-windows.yml`, and `auto-update-e2e` in `release-linux.yml`.
-- `release` in `release.yml`, `publish` in `repo_publish.yml`, and
-  `update-cask` in `update_cask.yml`.
+- `release` in `release.yml`, `publish` in `publish-linux-packages.yml`, and
+  `update-cask` in `publish-homebrew.yml`.
 
 `build` declares it
 only for a `v*` tag push, or for a dispatch from `main` whose `target_ref` is
@@ -84,14 +84,14 @@ To check the policy after a change:
    `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun.1`, and
    check that the build legs warn `Signing secrets unavailable on <ref>` and
    that no job fails on the deployment policy.
-3. Dispatch `repo_publish.yml` from that branch and check that GitHub refuses
+3. Dispatch `publish-linux-packages.yml` from that branch and check that GitHub refuses
    the `release` deployment. Run it only after `policy`: without the policy,
    this dispatch publishes.
 
 `MINISIGN_SECRET_KEY` is read on every signed run, by `auto-update-e2e`,
 which signs the new tarball before the publish job does. `R2_*`,
-`CLOUDFLARE_*` and `HOMEBREW_TAP_DEPLOY_KEY` are read only by `repo_publish`
-and `update_cask`.
+`CLOUDFLARE_*` and `HOMEBREW_TAP_DEPLOY_KEY` are read only by `Publish Linux Packages`
+and `Publish Homebrew Cask`.
 
 ## Draft, digests, attestation, and immutable releases
 
@@ -199,21 +199,20 @@ test.
 
 ## Step 2 - Tag and push
 
-`release.yml` publishes only a commit on which every required `run_tests`
-job is `success`: Style, Tests (Linux x86_64), Linux aarch64, macOS aarch64
-smoke build and release build, Windows x86_64 libghostty check and release
-build, and the cargo-deny audit (the `ci-verdict` job,
+`release.yml` publishes only a commit on which every required `Test`
+job is `success`: Lint Linux, Test Linux x86_64, Test Linux aarch64, Test and Build
+macOS, Test and Build Windows, and Audit Dependencies (the `ci-verdict` job,
 `scripts/require-ci-verdict.sh`). A push leaves out Linux aarch64, and most
 pushes leave out the release builds. Only a manual or nightly run plays every
 job, so start one on the commit you are about to tag, while it is the head of
 `main`, and wait for it before tagging:
 
 ```bash
-gh workflow run run_tests.yml --ref main
+gh workflow run test.yml --ref main
 ```
 
 ```bash
-gh run watch --exit-status "$(gh run list --workflow run_tests.yml --event workflow_dispatch --commit "$(git rev-parse HEAD)" \
+gh run watch --exit-status "$(gh run list --workflow test.yml --event workflow_dispatch --commit "$(git rev-parse HEAD)" \
   --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
@@ -223,20 +222,20 @@ git push origin "v$VERSION"
 ```
 
 A tag with `-rc.N`, `-alpha.N`, or `-beta.N` publishes as a prerelease and
-skips `repo_publish` and `update_cask` by design.
+skips `Publish Linux Packages` and `Publish Homebrew Cask` by design.
 
 ## Step 3 - Watch the chain
 
 The release resolves the tagged commit once, in `preflight`, and fails there
 within a minute when the tag is not `v` followed by the `Cargo.toml` version.
 `ci-verdict` runs beside the builds and waits, polling every 60 s for up to
-60 min, while `run_tests` is still running on that commit, a full run
+60 min, while `Test` is still running on that commit, a full run
 included. It fails with the
 job name, its URL and the command to run when a required job is red, canceled
 or skipped, which happens when no full run played the commit:
 
 ```bash
-gh workflow run run_tests.yml --ref "v$VERSION"
+gh workflow run test.yml --ref "v$VERSION"
 ```
 
 Once that run is green, re-run the failed jobs of the release run. The
@@ -248,14 +247,14 @@ RELEASE_RUN="$(gh run list --workflow=release.yml --branch "v$VERSION" --event=p
   --limit=1 --json databaseId --jq '.[0].databaseId')"
 gh run watch --exit-status "$RELEASE_RUN"
 SINCE="$(gh run view "$RELEASE_RUN" --json createdAt --jq .createdAt)"
-for wf in repo_publish.yml update_cask.yml; do
+for wf in publish-linux-packages.yml publish-homebrew.yml; do
   gh run list --workflow="$wf" --event=workflow_run --created ">=$SINCE" \
     --json databaseId,status,conclusion,createdAt \
     --jq ".[] | \"$wf \(.databaseId) \(.status) \(.conclusion) \(.createdAt)\""
 done
 ```
 
-`repo_publish.yml` and `update_cask.yml` start after every `release` run,
+`publish-linux-packages.yml` and `publish-homebrew.yml` start after every `release` run,
 dry-runs included. Each gates its only job behind an `if:` guard, and a run whose job the
 guard skipped concludes `skipped`. The run of this release is the one created
 after the release run ended that is not `skipped`: watch it with
@@ -347,8 +346,8 @@ would pass it. The count and the sorted list here are that check.
 bash scripts/verify-published-streams.sh "$VERSION"
 ```
 
-This is the script that `repo_publish.yml` (apt and rpm) and
-`update_cask.yml` (cask) run after they publish. It reads every file with a
+This is the script that `publish-linux-packages.yml` (apt and rpm) and
+`publish-homebrew.yml` (cask) run after they publish. It reads every file with a
 cache-busting query, so the Cloudflare edge cache cannot hide a stale stream,
 and checks:
 
@@ -367,7 +366,7 @@ A stream still stale after 5 attempts 60 s apart fails with its name. Pass
 `--stream apt`, `--stream rpm` or `--stream cask` to check a single stream;
 `PANEFLOW_VERIFY_ATTEMPTS` and `PANEFLOW_VERIFY_INTERVAL_SECONDS` change the
 retry budget. The script refuses a prerelease version: the chained runs never
-publish one, and a prerelease dispatched to `repo_publish.yml` by hand is
+publish one, and a prerelease dispatched to `publish-linux-packages.yml` by hand is
 checked by hand.
 
 ## Step 6 - Install from a user's position
@@ -568,7 +567,7 @@ installed.
 
 | Script | Arguments | Environment | What it does |
 |---|---|---|---|
-| `require-ci-verdict.sh` | `<sha> <ref>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails unless every required `run_tests` job is green on the commit |
+| `require-ci-verdict.sh` | `<sha> <ref>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails unless every required `Test` job is green on the commit |
 | `require-unpublished-release.sh` | `<tag>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails when the tag's release is already published |
 | `verify-release-digests.sh` | `<release-id> <asset-dir>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails when an asset of the draft differs from the file this run built, or is missing or extra |
 | `check-staged-assets.sh` (fixtures) | none | `RELEASE_MODE` | Fails when `release-assets/` is empty, except in a dry-run, where an unsigned leg stages nothing |

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd -P)"
-WORKFLOW="$ROOT/.github/workflows/run_tests.yml"
+WORKFLOW="$ROOT/.github/workflows/test.yml"
 FILTER_NAME=rust
 EXTRACT_RE='(include_str|include_bytes|include)![[:space:]]*\([[:space:]]*"([^"]*)"|#\[[[:space:]]*folder[[:space:]]*=[[:space:]]*"([^"]*)"|cargo::?rerun-if-changed=([^"{}]*)"'
 
@@ -30,7 +30,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$WORKFLOW"
 
 if [ "${#patterns[@]}" -eq 0 ]; then
-  echo "::error::no '$FILTER_NAME' path filter found in .github/workflows/run_tests.yml"
+  echo "::error::no '$FILTER_NAME' path filter found in .github/workflows/test.yml"
   exit 1
 fi
 
@@ -154,7 +154,7 @@ for source in "${sources[@]}"; do
       continue
     fi
     if ! covered "$resolved"; then
-      echo "::error file=$source,line=${line_number:-1}::$source:${line_number:-1}: build input '$resolved' (cited as '$cited') is not covered by the '$FILTER_NAME' path filter of .github/workflows/run_tests.yml"
+      echo "::error file=$source,line=${line_number:-1}::$source:${line_number:-1}: build input '$resolved' (cited as '$cited') is not covered by the '$FILTER_NAME' path filter of .github/workflows/test.yml"
       status=1
     fi
   done

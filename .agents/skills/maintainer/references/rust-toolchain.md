@@ -14,12 +14,12 @@ mid-release (the failure mode that broke CI on v0.2.11).
 
 Two steps are deliberately exempt:
 
-- The `llvm-tools` install in `libghostty-recipe.yml`. It is not a workspace
+- The `llvm-tools` install in `build-libghostty.yml`. It is not a workspace
   toolchain, it is the LLVM that normalized the committed macOS archive,
   recorded as `macos_llvm_version` in `native/libghostty/manifest.toml`. It
   moves only with a fresh `archive_sha256`, never with a workspace bump. See
   [macos-libghostty.md](libghostty-macos.md).
-- The `fuzz` job in `libghostty-bump.yml`, which installs
+- The `fuzz` job in `update-libghostty.yml`, which installs
   `nightly-2026-11-20` because `cargo-fuzz` needs a nightly compiler. It
   moves with `cargo-fuzz`, not with the workspace pin.
 
@@ -42,7 +42,7 @@ forces a sooner bump).
    ```
 
    `cargo fmt --all` also formats the path dependencies outside the
-   workspace, which the `Windows x86_64 libghostty check` job checks with
+   workspace, which the `Lint Windows` job checks with
    `cargo fmt --all --check`.
 3. If `cargo fmt` produced any diff, commit it as a single
    `style: apply rustfmt for stable <new-version> / rustfmt <fmt-version>`

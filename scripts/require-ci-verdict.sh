@@ -2,20 +2,20 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-WORKFLOW="$ROOT/.github/workflows/run_tests.yml"
-REQUIRED_JOBS=(check_style run_tests_linux linux_aarch64_check macos_check macos_release windows_check windows_release security_audit)
+WORKFLOW="$ROOT/.github/workflows/test.yml"
+REQUIRED_JOBS=(lint-linux test-linux test-linux-aarch64 test-macos build-macos test-windows build-windows audit-dependencies)
 POLL_SECONDS="${CI_VERDICT_POLL_SECONDS:-60}"
 TIMEOUT_SECONDS="${CI_VERDICT_TIMEOUT_SECONDS:-3600}"
 
 if [ "$#" -ne 2 ]; then
-  echo "usage: require-ci-verdict.sh <full commit sha> <ref to re-run run_tests on>" >&2
+  echo "usage: require-ci-verdict.sh <full commit sha> <ref to re-run test.yml on>" >&2
   exit 2
 fi
 SHA="$1"
 RESUME_REF="$2"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::'$SHA' is not a full commit SHA"; exit 2; }
-RESUME="gh workflow run run_tests.yml --ref $RESUME_REF"
+RESUME="gh workflow run test.yml --ref $RESUME_REF"
 
 job_name() {
   local id="$1" line in_job=0
@@ -51,7 +51,7 @@ being_replaced() {
 
 full_run_is_unfinished() {
   local unfinished
-  unfinished="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/run_tests.yml/runs?head_sha=$SHA&per_page=100" \
+  unfinished="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$SHA&per_page=100" \
     --jq '[.workflow_runs[] | select((.event == "workflow_dispatch" or .event == "schedule") and .status != "completed")] | length')" || return 1
   [ "${unfinished//$'\r'/}" -gt 0 ]
 }
@@ -59,12 +59,12 @@ full_run_is_unfinished() {
 names=()
 for id in "${REQUIRED_JOBS[@]}"; do
   if ! name="$(job_name "$id")"; then
-    echo "::error::run_tests.yml has no job '$id' with a name; the required job list in scripts/require-ci-verdict.sh is stale"
+    echo "::error::test.yml has no job '$id' with a name; the required job list in scripts/require-ci-verdict.sh is stale"
     exit 1
   fi
   names+=("$name")
 done
-echo "required run_tests jobs on $SHA:"
+echo "required Test jobs on $SHA:"
 printf '  %s\n' "${names[@]}"
 
 deadline=$((SECONDS + TIMEOUT_SECONDS))
@@ -97,10 +97,10 @@ while :; do
       done_count=$((done_count + 1))
     done
     if [ "$done_count" -eq "${#names[@]}" ]; then
-      echo "every required run_tests job is success on $SHA"
+      echo "every required Test job is success on $SHA"
       exit 0
     fi
-    echo "Waiting for run_tests on $SHA: $done_count of ${#names[@]} required jobs done"
+    echo "Waiting for Test on $SHA: $done_count of ${#names[@]} required jobs done"
   else
     last_error="$runs"
     echo "::warning::Could not read check runs for $SHA: $last_error"
@@ -109,7 +109,7 @@ while :; do
     if [ -n "$last_error" ]; then
       echo "::error::Could not read check runs for $SHA: $last_error"
     else
-      echo "::error::run_tests did not finish every required job on $SHA within $((TIMEOUT_SECONDS / 60)) min. Run: $RESUME, then re-run this release"
+      echo "::error::Test did not finish every required job on $SHA within $((TIMEOUT_SECONDS / 60)) min. Run: $RESUME, then re-run this release"
     fi
     exit 1
   fi

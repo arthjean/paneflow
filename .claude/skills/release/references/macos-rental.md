@@ -22,14 +22,14 @@ Rent only when every item holds at one candidate SHA:
    `git diff --stat <sha> origin/main` touches no path of the
    [candidate change table](persistent-qualification.md#candidate-change-during-qualification).
    Otherwise pick a newer candidate before renting.
-2. `run_tests.yml` is green at the candidate SHA in a manual dispatch run,
-   which forces every leg including `macOS aarch64 smoke build` and
-   `macOS aarch64 render smoke (visual)`. A dispatch runs at the tip of the
+2. `test.yml` is green at the candidate SHA in a manual dispatch run,
+   which forces every leg including `Test macOS` and
+   `Test Rendering (macOS)`. A dispatch runs at the tip of the
    ref it names, so dispatch it on a branch whose tip is the candidate:
-   `gh workflow run run_tests.yml --ref <branch>`, then check that the run's
+   `gh workflow run test.yml --ref <branch>`, then check that the run's
    head SHA is the candidate SHA.
-3. `macos_qualification_package.yml` is green for the same SHA:
-   `gh workflow run macos_qualification_package.yml -f candidate_ref=<sha>`.
+3. `qualify-macos.yml` is green for the same SHA:
+   `gh workflow run qualify-macos.yml -f candidate_ref=<sha>`.
    Its artifact is kept 30 days; a package older than that must be rebuilt.
    The job summary shows the package SHA-256 and the preflight ledger.
 4. The current quote below has been re-read on the day of provisioning.

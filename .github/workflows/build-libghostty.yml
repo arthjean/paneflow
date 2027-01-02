@@ -1,4 +1,4 @@
-name: libghostty recipe
+name: Build libghostty
 
 on:
   workflow_dispatch: {}

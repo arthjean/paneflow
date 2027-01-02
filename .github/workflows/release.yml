@@ -1,4 +1,4 @@
-name: release
+name: Release
 
 on:
   push:
@@ -90,7 +90,7 @@ jobs:
           retention-days: 7
 
   ci-verdict:
-    name: run_tests verdict on the release commit
+    name: Test verdict on the release commit
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -107,7 +107,7 @@ jobs:
             .github/workflows
             scripts
 
-      - name: Require every run_tests job to be success
+      - name: Require every Test job to be success
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.preflight.outputs.sha }}

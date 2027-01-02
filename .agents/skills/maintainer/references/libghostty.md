@@ -173,7 +173,7 @@ upstream change to `src/terminal/formatter.zig`. The Windows recipe cannot
 take the same pin: on Windows, the Zig `getCpuCount()` implementation reads
 `NumberOfProcessors` from the PEB and ignores the process affinity mask, so
 `start /affinity` would leave the compiler thread pool untouched. The Windows
-archive is therefore still built once, by `libghostty-bump.yml`, and its
+archive is therefore still built once, by `update-libghostty.yml`, and its
 provenance is the build-provenance attestation that run publishes with the
 release asset rather than a second matching build.
 The recipe still fixes every input it can (seed, jobs, paths, toolchain
@@ -226,7 +226,7 @@ static plus reviewed system link directives.
 
 ## Bumping the pinned source
 
-`.github/workflows/libghostty-bump.yml` performs the re-pin. It runs on demand
+`.github/workflows/update-libghostty.yml` performs the re-pin. It runs on demand
 only, since `ae27f5ed` removed its weekly schedule (`workflow_dispatch`
 accepts an explicit `source_sha`; `dry_run`
 builds everything without publishing; `recipe_repin` rebuilds and republishes
@@ -252,7 +252,7 @@ bump resolves the version once, writes it to `lib_version` (and its
 unless the linked library reports exactly these two values.
 
 The Linux and macOS rebuilds exist once, in
-`.github/workflows/libghostty-recipe.yml`. The bump calls it with its staged
+`.github/workflows/build-libghostty.yml`. The bump calls it with its staged
 manifest and `allow_hash_drift`. A manual dispatch of the recipe workflow
 checks the archives of the current pin instead. Each target is
 built twice from clean trees. Without `allow_hash_drift` the job fails,
@@ -263,9 +263,9 @@ naming the target and both hashes, when the archive differs from
 system `ar` and `eu-strip`, and the published archives were normalized by
 the Ubuntu 22.04 ones.
 
-No workflow validates libghostty on a schedule or on a push. `run_tests.yml`
+No workflow validates libghostty on a schedule or on a push. `test.yml`
 builds and tests Paneflow against the published archives on every target, and
-the ruleset `main: required CI` requires only its `tests_pass` context. To
+the ruleset `main: required CI` requires only its `Required Checks: Test` context. To
 check it:
 
 ```bash
@@ -303,7 +303,7 @@ procedure is:
    throwaway worktree.
 4. Push the branch and dispatch the bump from it, first as a dry run, then
    for real:
-   `gh workflow run libghostty-bump.yml --ref <branch> -f source_sha=<sha> -f dry_run=true`.
+   `gh workflow run update-libghostty.yml --ref <branch> -f source_sha=<sha> -f dry_run=true`.
    The bot branch then sits on top of the feature branch, so the feature
    branch fast-forwards onto it.
 

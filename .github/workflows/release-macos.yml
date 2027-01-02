@@ -1,4 +1,4 @@
-name: release-macos
+name: Release macOS
 
 on:
   workflow_call:

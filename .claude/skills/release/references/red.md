@@ -4,7 +4,7 @@ Read the failed job's log (`gh run view <id> --log-failed`) before choosing a mo
 
 ## Where the failure sits decides the move
 
-**Before publication.** Confirm the release is absent or still a draft and neither `repo_publish` nor `update_cask` has run for the tag. Only then can you fix and re-tag the same version (R8.3).
+**Before publication.** Confirm the release is absent or still a draft and neither `Publish Linux Packages` nor `Publish Homebrew Cask` has run for the tag. Only then can you fix and re-tag the same version (R8.3).
 
 ```bash
 git tag -d "v$VERSION"
@@ -21,8 +21,8 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 
 | Evidence | Move |
 |---|---|
-| `ci-verdict` names a required `run_tests` job as `failure` | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches. Fix the source and re-tag only before publication. |
-| `ci-verdict` names a required job as `skipped` or `cancelled`, or times out | Run the command it prints, `gh workflow run run_tests.yml --ref <tag>`, wait for it to go green, then `gh run rerun <id> --failed` on the release run. |
+| `ci-verdict` names a required `Test` job as `failure` | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches. Fix the source and re-tag only before publication. |
+| `ci-verdict` names a required job as `skipped` or `cancelled`, or times out | Run the command it prints, `gh workflow run test.yml --ref <tag>`, wait for it to go green, then `gh run rerun <id> --failed` on the release run. |
 | `preflight` fails on the tag or `target_ref` | Its message names the rule: a tag that is not `v` plus the `Cargo.toml` version, an abbreviated `target_ref`, or an MSI version that does not upgrade the latest release. Fix the input; no build ran. |
 | Compile failure in a build leg | Reproduce locally with the exact `AGENTS.md` gate, fix the source, re-tag (before publication). |
 | Failure with no source cause: network fetch, runner crash, a known flaky test | `gh run rerun <id> --failed` once. A second identical failure needs diagnosis. Ignoring or deleting a test is never the fix. |
@@ -39,8 +39,8 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 |---|---|
 | Prerelease tag | Expected skip. |
 | Parent `release` run red | Repair the parent first. |
-| Parent green, downstream missing or its job skipped | Read the parent event and the downstream `if:` guard, then `gh workflow run repo_publish.yml -f tag=vX.Y.Z` or `gh workflow run update_cask.yml -f tag=vX.Y.Z`, and confirm the job ran with that resolved tag. |
-| `update_cask` 401 | Known transient: dispatch once with `-f tag=`. A second 401 is a deploy key problem, blocker 1. |
+| Parent green, downstream missing or its job skipped | Read the parent event and the downstream `if:` guard, then `gh workflow run publish-linux-packages.yml -f tag=vX.Y.Z` or `gh workflow run publish-homebrew.yml -f tag=vX.Y.Z`, and confirm the job ran with that resolved tag. |
+| `Publish Homebrew Cask` 401 | Known transient: dispatch once with `-f tag=`. A second 401 is a deploy key problem, blocker 1. |
 | R2 sync 403 | A credential problem, blocker 1. An empty staging directory must never replace the public repository. |
 
 ## Published streams or site
@@ -48,7 +48,7 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 | Evidence | Move |
 |---|---|
 | apt `InRelease` stale | Cloudflare edge TTL: wait a few minutes and query again. Still stale after about 10 minutes: read the publish and purge logs. |
-| `Hash Sum mismatch` or dnf metadata failure | Compare published metadata with package hashes and the publish logs, then dispatch `repo_publish` again. Keep signature and freshness checks on. |
+| `Hash Sum mismatch` or dnf metadata failure | Compare published metadata with package hashes and the publish logs, then dispatch `Publish Linux Packages` again. Keep signature and freshness checks on. |
 | Container installs an older version | Caches or a concurrent publish. Check the resolved package version, then retry in a fresh container. |
 | A prerelease became latest | Restore the prerelease flag and mark the stable latest (`gh release edit`), then check `releases/latest`. |
 | Site post-deploy check fails on production | Promote the previous known-good Vercel deployment first, confirm the site recovered, then fix forward on `main`. |

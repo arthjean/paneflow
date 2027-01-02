@@ -210,7 +210,7 @@ does.
 
 Because of that cost the two pins are decoupled: bumping
 `rust-toolchain.toml` does **not** move `macos_llvm_version`. The `llvm-tools`
-step in `.github/workflows/libghostty-recipe.yml` installs the toolchain that
+step in `.github/workflows/build-libghostty.yml` installs the toolchain that
 `scripts/libghostty-manifest.sh macos_rust_toolchain` derives from
 `macos_llvm_version` (the `1.96.1` in `22.1.2-rust-1.96.1-stable`), so the
 manifest key is the only pin, and it sets `RUSTUP_TOOLCHAIN` so the root
@@ -344,7 +344,7 @@ A Ghostty bump, a Zig bump, or a change to `macos_llvm_version` or to the
 build recipe invalidates `archive_sha256`. A `rust-toolchain.toml` bump does
 not: the macOS LLVM follows `macos_llvm_version` alone. Every case goes
 through the `libghostty bump` workflow
-(`.github/workflows/libghostty-bump.yml`), which re-pins all four targets
+(`.github/workflows/update-libghostty.yml`), which re-pins all four targets
 together, because the Linux, macOS, and Windows trees share `source_sha`,
 `header_sha256`, and `bindings_sha256`.
 
@@ -370,7 +370,7 @@ together, because the Linux, macOS, and Windows trees share `source_sha`,
    writes `bindings_sha256`. This order matters: the build scripts refuse a
    header or bindings file that does not match the manifest, so the hashes
    must be staged before any build.
-3. **Rebuild.** The `recipe` job calls `libghostty-recipe.yml` with
+3. **Rebuild.** The `recipe` job calls `build-libghostty.yml` with
    `allow_hash_drift`, which builds each Linux target and the macOS target
    twice from clean caches and requires the two builds to match. The
    `windows` job builds the Windows archive once.
@@ -383,7 +383,7 @@ together, because the Linux, macOS, and Windows trees share `source_sha`,
 5. **Publish.** The `publish` job attests the four archives, publishes them as
    the `libghostty-vt-<sha>` pre-release, and opens a pull request against
    `main` with the re-pinned tree. That pull request goes through
-   `run_tests.yml` like any other.
+   `test.yml` like any other.
 
 The workflow does not touch `native/libghostty/THIRD_PARTY_NOTICES.md`, which
 lists every target's archive fingerprint, or `notice_sha256`. Update both in
@@ -441,7 +441,7 @@ lib/libghostty-vt.a
 The script's output directory is the full Zig install prefix, so it also holds
 the `libghostty-vt` dylibs, `share/`, and the rest of the installed headers.
 Only those four paths belong in the tree, and the `assemble` job of
-`libghostty-bump.yml` copies exactly them; the extra install output is not
+`update-libghostty.yml` copies exactly them; the extra install output is not
 reviewed. `bindings.rs` and
 `include/ghostty/vt.h` are byte-identical to the Linux trees' copies, which is
 why the manifest keeps `header_sha256` and `bindings_sha256` as global keys

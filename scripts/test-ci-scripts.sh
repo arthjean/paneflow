@@ -734,7 +734,7 @@ linux_leg() {
 filter_coverage_repo() {
   local dir="$WORK/filter-coverage/$1"
   mkdir -p "$dir/.github/workflows" "$dir/app/src" "$dir/app/assets" "$dir/other"
-  cat > "$dir/.github/workflows/run_tests.yml" <<'EOF'
+  cat > "$dir/.github/workflows/test.yml" <<'EOF'
 jobs:
   changes:
     steps:
@@ -2147,6 +2147,12 @@ required_jobs_cases() {
     expect "a platform check with a $result job fails" 1 "::error::macos_tests is $result, so this check is incomplete" \
       env JOBS="{\"macos_tests\":{\"result\":\"$result\"},\"macos_release\":{\"result\":\"success\"}}" "$check"
   done
+  expect "a final check accepts a job that had nothing to do" 0 "\* test-macos: skipped" \
+    env JOBS='{"detect-changes":{"result":"success"},"test-macos":{"result":"skipped"}}' "$check" --allow-skipped
+  for result in failure cancelled; do
+    expect "a final check with a $result job fails" 1 "::error::test-macos is $result, so this check is incomplete" \
+      env JOBS="{\"detect-changes\":{\"result\":\"success\"},\"test-macos\":{\"result\":\"$result\"}}" "$check" --allow-skipped
+  done
   expect "a platform check that names no job fails" 2 "JOBS must hold the needs context" env JOBS='{}' "$check"
   expect "a platform check without its jobs fails" 2 "JOBS must hold the needs context" env JOBS= "$check"
 }
@@ -2165,11 +2171,11 @@ bwrap_cases() {
 
 ci_verdict_checks() {
   local windows="$1" arm="${2:-success}" id name conclusion
-  for id in check_style run_tests_linux linux_aarch64_check macos_check macos_release windows_check windows_release security_audit; do
-    name="$(awk -v id="  $id:" '{ sub(/\r$/, "") } $0 == id { found = 1 } found && /^    name: / { sub(/^    name: /, ""); print; exit }' "$ROOT/.github/workflows/run_tests.yml")"
+  for id in lint-linux test-linux test-linux-aarch64 test-macos build-macos test-windows build-windows audit-dependencies; do
+    name="$(awk -v id="  $id:" '{ sub(/\r$/, "") } $0 == id { found = 1 } found && /^    name: / { sub(/^    name: /, ""); print; exit }' "$ROOT/.github/workflows/test.yml")"
     case "$id" in
-      windows_check) conclusion="$windows" ;;
-      linux_aarch64_check) conclusion="$arm" ;;
+      test-windows) conclusion="$windows" ;;
+      test-linux-aarch64) conclusion="$arm" ;;
       *) conclusion=success ;;
     esac
     jq -n --arg name "$name" --arg conclusion "$conclusion" \
@@ -2189,7 +2195,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --jq) filter="$2"; shift ;;
     */actions/runs/*) document="$FAKE_RUN" ;;
-    */workflows/run_tests.yml/runs*) document="$FAKE_FULL_RUNS" ;;
+    */workflows/test.yml/runs*) document="$FAKE_FULL_RUNS" ;;
   esac
   shift
 done
@@ -2199,10 +2205,10 @@ EOF
   chmod +x "$bin/gh"
   local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow FAKE_CHECKS="$checks" FAKE_RUN="$run" FAKE_FULL_RUNS="$full_runs"
     CI_VERDICT_TIMEOUT_SECONDS=0 "$ROOT/scripts/require-ci-verdict.sh" "$FAKE_COMMIT" main)
-  local failed="Required job Windows x86_64 libghostty check was failure"
+  local failed="Required job Test Windows was failure"
 
   ci_verdict_checks success > "$checks"
-  expect "a commit with every required job green passes" 0 "every required run_tests job is success" "${call[@]}"
+  expect "a commit with every required job green passes" 0 "every required Test job is success" "${call[@]}"
   ci_verdict_checks failure > "$checks"
   expect "a failed job fails when its run cannot be read" 1 "$failed" "${call[@]}"
   printf '{"status":"completed","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
@@ -2210,19 +2216,19 @@ EOF
   printf '{"status":"in_progress","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
   expect "a failure of the attempt still running fails at once" 1 "$failed" "${call[@]}"
   printf '{"status":"in_progress","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
-  expect "a failure that a new attempt is replacing is waited for" 1 "Waiting for run_tests on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
+  expect "a failure that a new attempt is replacing is waited for" 1 "Waiting for Test on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
 
-  local skipped="Required job Linux aarch64 \(aarch64-unknown-linux-gnu\) was skipped"
+  local skipped="Required job Test Linux aarch64 was skipped"
   printf '{"status":"completed","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
   ci_verdict_checks success skipped > "$checks"
   expect "a job that no full run covers fails" 1 "$skipped" "${call[@]}"
   printf '{"workflow_runs":[{"event":"push","status":"in_progress"},{"event":"workflow_dispatch","status":"completed"}]}\n' > "$full_runs"
   expect "a skipped job is not waited for without an unfinished full run" 1 "$skipped" "${call[@]}"
   printf '{"workflow_runs":[{"event":"workflow_dispatch","status":"queued"}]}\n' > "$full_runs"
-  expect "a skipped job waits for the full run that includes it" 1 "Waiting for run_tests on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
+  expect "a skipped job waits for the full run that includes it" 1 "Waiting for Test on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
   { ci_verdict_checks success; ci_verdict_checks success skipped | jq '.check_runs[].completed_at = "2026-12-08T15:00:00Z"'; } |
     jq -s '{check_runs: (map(.check_runs) | add)}' > "$checks"
-  expect "a job skipped after a full run ran it keeps its result" 0 "every required run_tests job is success" "${call[@]}"
+  expect "a job skipped after a full run ran it keeps its result" 0 "every required Test job is success" "${call[@]}"
 }
 
 check_workflows_cases

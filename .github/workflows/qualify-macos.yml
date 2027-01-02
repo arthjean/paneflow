@@ -1,4 +1,4 @@
-name: macos_qualification_package
+name: Qualify macOS
 
 on:
   workflow_dispatch:

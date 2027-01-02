@@ -1,8 +1,8 @@
-name: repo_publish
+name: Publish Linux Packages
 
 on:
   workflow_run:
-    workflows: ["release"]
+    workflows: ["Release"]
     types: [completed]
   workflow_dispatch:
     inputs:

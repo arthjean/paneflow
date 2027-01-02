@@ -33,15 +33,15 @@ manifest pins the reviewed archive hash for each target.
 
 ## CI and release
 
-- `run_tests.yml` links the published archive that
+- `test.yml` links the published archive that
   `.github/actions/fetch-libghostty` places and runs the whole suite, native
   engine tests included, on x86_64 and ARM64.
 - `release-linux.yml` builds the four package formats and checks static linkage
   and the shipped notices with `scripts/verify-libghostty-package.sh`.
   `release.yml` then installs the packages on each distribution. Nothing builds
   the packages between two releases, so dispatch a release dry run before a tag.
-- `libghostty-bump.yml` regenerates the bindings, rebuilds the archives through
-  `libghostty-recipe.yml`, and fuzzes the result.
+- `update-libghostty.yml` regenerates the bindings, rebuilds the archives through
+  `build-libghostty.yml`, and fuzzes the result.
 
 The notice check compares the packaged third-party notice with the manifest's
 reviewed SHA-256 and requires every statically bundled component marker.
@@ -50,7 +50,7 @@ reviewed SHA-256 and requires every statically bundled component marker.
 
 `scripts/build-libghostty-linux.sh --verify-reproducible` builds the archive
 twice from clean caches and compares the two. A manual dispatch of
-`libghostty-recipe.yml` also requires the result to match `archive_sha256` and
+`build-libghostty.yml` also requires the result to match `archive_sha256` and
 the published release asset byte for byte. The
 release pipeline does not rebuild the archive: it links the published asset,
 which `scripts/fetch-libghostty.sh` checks against the same `archive_sha256`.
@@ -84,7 +84,7 @@ linkage, and package it. None of them needs a Ghostty checkout.
 ## Updating the pinned native input
 
 Move the pin by dispatching the `libghostty bump` workflow
-(`.github/workflows/libghostty-bump.yml`), not by editing the manifest by hand.
+(`.github/workflows/update-libghostty.yml`), not by editing the manifest by hand.
 The Ghostty commit is not stored in one place: `source_sha` is repeated in
 `archive_release_tag`, `ghostty_app_version`, both canonical source paths and
 the `libghostty-vt` license version, and every prebuilt `build-info.txt`

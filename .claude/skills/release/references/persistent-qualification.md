@@ -93,7 +93,7 @@ artifacts stay archived under their own SHA and are not merged.
 | WIN10 | Windows 10 x64 | x86_64 | MSI | no: assumed equivalent to WIN11 and recorded as untested in the report |
 | WIN11 | Windows 11 x64 | x86_64 | MSI | yes |
 | LIN-X64 | Fedora x86_64 natively (GNOME Wayland, and X11 through XWayland); Ubuntu, Debian, Arch, and openSUSE as host-only containers | x86_64 | tarball built like `release.yml` (ubuntu-22.04) | yes; per-distribution Wayland and X11 smokes and a native Xorg session are recorded `unavailable` |
-| LIN-ARM64 | Linux aarch64 | aarch64 | none exercised | yes, through the native `Linux aarch64` job of `run_tests.yml` (clippy, workspace tests, release build) at the candidate SHA; render smoke is recorded `unavailable` |
+| LIN-ARM64 | Linux aarch64 | aarch64 | none exercised | yes, through the native `Test Linux aarch64` job of `test.yml` (clippy, workspace tests, release build) at the candidate SHA; render smoke is recorded `unavailable` |
 | MAC-ARM | macOS Apple Silicon | aarch64 | DMG/app bundle | yes |
 | MAC-X64 | macOS Intel | x86_64 | none | no: not a shipping target. `src-app/build.rs` refuses to build for macOS on any architecture but aarch64, and `native/libghostty/manifest.toml` pins no `x86_64-apple-darwin` archive; recorded as `unavailable`, never as passed |
 
@@ -159,18 +159,17 @@ again after installing the runtime libraries the `.deb` and `.rpm` declare in
 
 The `MAC-ARM` cell is qualified on the hosted `macos-15` runner, an Apple
 Silicon virtual machine with a console graphical session. Two runs at the
-candidate SHA make the evidence. `run_tests.yml` takes no inputs and runs the
+candidate SHA make the evidence. `test.yml` takes no inputs and runs the
 head of the ref it is given, so the first command qualifies the candidate only
 while the candidate is the head of `main`:
 
 ```bash
-gh workflow run run_tests.yml --ref main
-gh workflow run macos_qualification_package.yml -f candidate_ref=<sha>
+gh workflow run test.yml --ref main
+gh workflow run qualify-macos.yml -f candidate_ref=<sha>
 ```
 
-The first forces every leg, including `macOS aarch64 smoke build` (fmt,
-clippy, workspace tests), `macOS aarch64 release build` and `macOS aarch64
-render smoke (visual)`. The second builds the qualification package described in
+The first forces every leg, including `Test macOS` (fmt,
+clippy, workspace tests), `Build macOS` and `Test Rendering (macOS)`. The second builds the qualification package described in
 [macos-rental.md](macos-rental.md#package-contents),
 extracts it on the same runner, and runs `scripts/qualify-macos-preflight.sh`
 from it, without Cargo. The job fails when M07, M12, M13, or M14 does not
@@ -297,7 +296,7 @@ Remove-Item Env:PANEFLOW_TEST_IDLE_SECS
 | FR-09 | `a_natural_exit_keeps_a_cold_record_releases_the_runtime_and_removal_drops_the_text`, `final_text_keeps_its_tail_on_a_char_boundary`, `eviction_drops_the_oldest_final_output_first_and_keeps_identities` | D-06, D-07 |
 | FR-10 | `the_allocation_never_exceeds_the_physical_budget_while_filling`, `a_child_that_stops_reading_its_input_never_starves_the_control_path`, `checkpoint_staging_admits_two_captures_and_the_third_waits_for_a_release`, `streaming_followers_leave_reserved_slots_for_control_requests`, `an_output_flood_reaches_every_follower_and_a_paused_follower_never_stalls_control`, `metadata_admission_respects_the_byte_budget_and_reservations` | none required |
 | FR-11 | `a_session_finished_yesterday_is_forgotten_and_a_fresh_one_is_kept`, `a_session_the_machine_rebooted_under_is_kept_for_a_month`, `a_live_session_is_never_forgotten_however_old_it_is` | none required |
-| FR-12 | `cargo nextest run --workspace --locked --profile ci` on all four triples in `run_tests.yml` | every matrix cell |
+| FR-12 | `cargo nextest run --workspace --locked --profile ci` on all four triples in `test.yml` | every matrix cell |
 | FR-13 | `a_new_host_instance_marks_inherited_running_records_lost_and_never_signals_them`, `an_explicit_restart_starts_a_new_generation_as_an_ordinary_shell` | D-01 |
 | FR-14 | `host_status_reports_queue_capacities_and_reserved_control_slots`, `a_stop_all_outcome_separates_unresolved_ownership_from_durability_failures` | none required |
 | FR-15 | `every_retained_end_state_restores_without_creating_a_process`, `restoration_and_stale_restart_do_not_launch_through_host_ipc` | D-01, D-04, D-07 |

@@ -4,7 +4,7 @@
 # Emits:       dists/stable/{Release,Release.gpg,InRelease} + pool entries
 #
 # The `SignWith:` line uses a placeholder `REPLACE_WITH_GPG_KEY_ID` that
-# the repo-publish.yml workflow sed-substitutes at runtime with the
+# the publish-linux-packages.yml workflow sed-substitutes at runtime with the
 # 40-character fingerprint from the `GPG_KEY_ID` secret (US-017). We do
 # NOT commit the real fingerprint to git - it would be mildly sensitive
 # cross-reference to the signing key, and keeping the placeholder forces
