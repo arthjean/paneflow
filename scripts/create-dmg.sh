@@ -4,10 +4,11 @@ set -euo pipefail
 VERSION=""
 ARCH=""
 APP="dist/PaneFlow.app"
+TRUST="signed"
 
 usage() {
     cat >&2 <<EOF
-Usage: $0 --version <ver> --arch {aarch64|x86_64} [--app <path>]
+Usage: $0 --version <ver> --arch {aarch64|x86_64} [--app <path>] [--trust {signed|unsigned}]
 EOF
 }
 
@@ -21,6 +22,7 @@ while [ "$#" -gt 0 ]; do
         --version)  [ "$#" -ge 2 ] || die "--version requires an argument"; VERSION="$2"; shift 2 ;;
         --arch)     [ "$#" -ge 2 ] || die "--arch requires an argument";    ARCH="$2";    shift 2 ;;
         --app)      [ "$#" -ge 2 ] || die "--app requires an argument";     APP="$2";     shift 2 ;;
+        --trust)    [ "$#" -ge 2 ] || die "--trust requires an argument";   TRUST="$2";   shift 2 ;;
         -h|--help)  usage; exit 0 ;;
         *)          usage; die "unknown argument: $1" ;;
     esac
@@ -31,6 +33,10 @@ done
 case "$ARCH" in
     aarch64|x86_64) ;;
     *) die "--arch must be 'aarch64' or 'x86_64' (got '$ARCH')" ;;
+esac
+case "$TRUST" in
+    signed|unsigned) ;;
+    *) die "--trust must be 'signed' or 'unsigned' (got '$TRUST')" ;;
 esac
 [ -d "$APP" ] || die "bundle not found: $APP"
 
@@ -68,15 +74,15 @@ echo "Creating $FINAL_DMG (source: ${SOURCE_MB}M, image: ${IMAGE_MB}M)..."
 VERIFY_MOUNT="$("$SCRIPT_DIR/retry-with-backoff.sh" hdiutil attach -nobrowse -readonly -noautoopen "$FINAL_DMG")"
 VERIFY_DEV="$(echo "$VERIFY_MOUNT" | awk 'NR==1 {print $1}')"
 VERIFY_PT="/Volumes/$VOLNAME"
-if ! codesign --verify --deep --strict "$VERIFY_PT/$BUNDLE_NAME"; then
+if [ "$TRUST" = signed ] && ! codesign --verify --deep --strict "$VERIFY_PT/$BUNDLE_NAME"; then
     hdiutil detach "$VERIFY_DEV" -force 2>/dev/null || true
     die "codesign verification failed on enclosed bundle"
 fi
-if ! xcrun stapler validate "$VERIFY_PT/$BUNDLE_NAME"; then
+if [ "$TRUST" = signed ] && ! xcrun stapler validate "$VERIFY_PT/$BUNDLE_NAME"; then
     hdiutil detach "$VERIFY_DEV" -force 2>/dev/null || true
     die "stapled notarization ticket validation failed on enclosed bundle"
 fi
-if ! spctl --assess --type exec --verbose "$VERIFY_PT/$BUNDLE_NAME"; then
+if [ "$TRUST" = signed ] && ! spctl --assess --type exec --verbose "$VERIFY_PT/$BUNDLE_NAME"; then
     hdiutil detach "$VERIFY_DEV" -force 2>/dev/null || true
     die "Gatekeeper assessment failed on enclosed bundle"
 fi

@@ -1,9 +1,6 @@
 name: Publish Homebrew Cask
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -23,48 +20,26 @@ defaults:
     shell: bash -euo pipefail {0}
 
 jobs:
-  update-cask:
+  publish:
+    name: Publish the Cask
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
-    if: >-
-      github.event_name == 'workflow_dispatch'
-      || (
-        github.event.workflow_run.conclusion == 'success'
-        && github.event.workflow_run.event == 'push'
-        && !contains(github.event.workflow_run.head_branch, 'rc')
-        && !contains(github.event.workflow_run.head_branch, 'alpha')
-        && !contains(github.event.workflow_run.head_branch, 'beta')
-      )
     steps:
-      - name: Resolve tag
+      - name: Resolve the version
         id: tag
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
-          DISPATCH_TAG: ${{ github.event.inputs.tag }}
+          TAG: ${{ inputs.tag }}
         run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            tag="$RUN_TAG"
-          else
-            tag="$DISPATCH_TAG"
-          fi
-          if [ -z "$tag" ]; then
-            echo "::error::could not resolve tag from event payload"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::tag '$TAG' does not match expected format vMAJOR.MINOR.PATCH[-PRERELEASE]"
             exit 1
           fi
-          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "::error::tag '$tag' does not match expected format vMAJOR.MINOR.PATCH[-PRERELEASE]"
-            exit 1
-          fi
-          version="${tag#v}"
-          echo "tag=$tag"      | tee -a "$GITHUB_OUTPUT"
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || format('refs/tags/{0}', steps.tag.outputs.tag) }}
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
       - name: Install minisign
@@ -73,11 +48,11 @@ jobs:
       - name: Download the .dmg and its signature from the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p dmg-staging
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir dmg-staging \

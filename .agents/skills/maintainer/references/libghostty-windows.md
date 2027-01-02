@@ -34,9 +34,8 @@ pwsh -NoProfile -File .\scripts\qualify-libghostty-windows.ps1
 Evidence is written below
 `target/libghostty-windows-qualification/<commit>/`.
 
-Publication is gated automatically by the `Test` verdict on the release
-commit (`ci-verdict` in `release.yml`) and by the three platform legs, which
-include the MSI smoke below. The desktop matrix is a manual review: no
+`publish-release.yml` publishes only a draft whose commit has green `Test`,
+`Audit` and `Test Packages` runs; the last one includes the MSI smoke below. The desktop matrix is a manual review: no
 workflow reads its result files. Do not publish until the automated artifacts
 and both desktop result files identify the same full candidate commit.
 
@@ -51,15 +50,13 @@ sources: `LICENSE.txt`, `APP_THIRD_PARTY_NOTICES.md`,
 `libghostty-manifest.toml`, and `libghostty-build-info.txt`. It must not
 contain or import a Ghostty DLL.
 
-A dry-run's MSI ProductVersion must be greater than both the pinned upgrade
-baseline (`MSI_SMOKE_BASELINE` in `scripts/release-preflight.sh`) and the
-latest published release, or the preflight refuses it. When the checked-out
-source still reports the latest released version, dispatch the dry-run with
-`version` set to that version and `msi_upgrade_version` set to the next patch
-version. The override changes only the non-published MSI ProductVersion so
-Windows performs a real major upgrade; the binary and every
-other dry-run artifact continue to report the checked-out source version. A
-tag-triggered release rejects any MSI ProductVersion that differs from its tag.
+An MSI under test must upgrade both the pinned v0.8.0 baseline and the latest
+published release. `scripts/plan-package-tests.sh` therefore gives an unsigned
+MSI the next patch version after the latest release when the checked-out
+source is not ahead of it. The override changes only the MSI ProductVersion,
+so Windows performs a real major upgrade; the binary and every other package
+continue to report the checked-out source version. The MSI of a release must
+carry the version of its tag.
 
 ## Evidence privacy
 

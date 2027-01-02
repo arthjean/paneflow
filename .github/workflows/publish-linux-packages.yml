@@ -1,9 +1,6 @@
 name: Publish Linux Packages
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -24,41 +21,20 @@ defaults:
 
 jobs:
   publish:
+    name: Publish to apt and rpm
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     environment: release
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success'
-        && github.event.workflow_run.event == 'push'
-        && !contains(github.event.workflow_run.head_branch, 'rc')
-        && !contains(github.event.workflow_run.head_branch, 'alpha')
-        && !contains(github.event.workflow_run.head_branch, 'beta'))
     env:
-      TAG: ${{ github.event.workflow_run.head_branch || github.event.inputs.tag }}
+      TAG: ${{ inputs.tag }}
       RCLONE_CONFIG_R2_TYPE: s3
       RCLONE_CONFIG_R2_PROVIDER: Cloudflare
       RCLONE_CONFIG_R2_REGION: auto
       RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
 
     steps:
-      - name: Sanity-check resolved TAG (US-003 defensive)
-        env:
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event }}
-          WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      - name: Require a release tag
         run: |
-          set -euo pipefail
-          echo "Trigger: event=${GITHUB_EVENT_NAME}"
-          echo "  workflow_run.head_branch='${WORKFLOW_RUN_HEAD_BRANCH:-<unset>}'"
-          echo "  workflow_run.event='${WORKFLOW_RUN_EVENT:-<unset>}'"
-          echo "  workflow_run.conclusion='${WORKFLOW_RUN_CONCLUSION:-<unset>}'"
-          echo "  resolved TAG='${TAG:-<unset>}'"
-          if [ -z "${TAG:-}" ]; then
-            echo "::error::TAG is empty. Probable cause: workflow_run.head_branch did not populate."
-            exit 1
-          fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
             echo "::error::TAG='${TAG}' does not look like a semver tag (expected vX.Y.Z[-qualifier])."
             exit 1
@@ -68,13 +44,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify GitHub Release exists for tag
+      - name: Require the GitHub Release to be published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::GitHub Release '$TAG' does not exist. The parent workflow's Publish GitHub Release job must have failed. Fix the upstream failure and re-dispatch repo-publish manually."
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent; then
+            echo "::error::GitHub Release '$TAG' is missing or still a draft. Publish it with publish-release.yml first."
             exit 1
           fi
           echo "→ GitHub Release $TAG confirmed - proceeding with R2 sync."

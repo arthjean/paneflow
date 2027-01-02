@@ -7,13 +7,13 @@ argument-hint: "[version, e.g. 0.17.0]"
 
 # Release Paneflow $ARGUMENTS
 
-Take `$ARGUMENTS` from a clean `main` to a release every user can install, and run until the contract below is fully green. Arthur invokes this and walks away: the run is his hands on the keyboard for the whole release.
+Take `$ARGUMENTS` from a clean `main` to a signed and tested draft, wait for Arthur to approve it, then publish it and run until the contract below is fully green. Arthur invokes this and walks away: the run is his hands on the keyboard up to the draft, and again after his approval.
 
 ## Mandate
 
-Invoking `/release` authorizes, for this version only: the bump commit and its push to `main`, the annotated tag and its push, CI reruns and `workflow_dispatch` recovery runs, source fixes committed to `main` when a gate or leg is red, editing the GitHub Release title and body, and the release-sync commit pushed to `paneflow-web` `main` (which deploys paneflow.dev). The site's `AGENTS.md` line "Preparation does not authorize publication" is satisfied by this invocation. Anything Arthur writes alongside the version overrides this skill.
+Invoking `/release` authorizes, for this version only: the bump commit and its push to `main`, the annotated tag and its push, CI reruns and recovery runs of every workflow except `publish-release.yml`, source fixes committed to `main` when a gate or leg is red, editing the GitHub Release title and body, and the release-sync commit pushed to `paneflow-web` `main` (which deploys paneflow.dev). It does not authorize publication: `publish-release.yml` runs only after Arthur approves the draft in this conversation, or he starts it himself. The site's `AGENTS.md` line "Preparation does not authorize publication" is satisfied by that approval. Anything Arthur writes alongside the version overrides this skill.
 
-Keep going between steps. Put status in one line beside the next tool call. A summary that names the next step, an offer to continue, and a menu of options are all still mid-run while any contract row is unmet. Stop only for one of the four blockers:
+Keep going between steps. Put status in one line beside the next tool call. A summary that names the next step, an offer to continue, and a menu of options are all still mid-run while any contract row is unmet. Stop only at the draft, in step 7, or for one of the four blockers:
 
 1. A credential or external service you cannot restore yourself (secret, runner outage, GitHub or Vercel down past a retry).
 2. A source fix needed after the GitHub Release is published: the next version number is Arthur's call. Prepare and gate the fix first, so his answer is the only missing input.
@@ -26,8 +26,8 @@ If a line of this skill is what makes you pause, quote it in the report and say 
 
 | Channel | Every row must hold, each with evidence |
 |---|---|
-| Stable `X.Y.Z` | Tag-push `release` run succeeded; the GitHub Release is published, marked latest, carries the full signed asset set and the final notes; `Publish Linux Packages` and `Publish Homebrew Cask` each ran their job (not skipped) for this tag and succeeded; apt metadata and the cask report `X.Y.Z`; the Ubuntu and Fedora container installs print `paneflow X.Y.Z`; paneflow.dev serves `X.Y.Z` and its release notes from a ready deployment of the release-sync commit. |
-| `-rc.N`, `-alpha.N`, `-beta.N` | Tag-push `release` run succeeded; the GitHub Release is a published prerelease with the full signed asset set and the final notes. Streams, cask, and site stay on the last stable. |
+| Stable `X.Y.Z` | `Release`, `Test`, `Audit` and `Test Packages` succeeded for the tag; `Publish Release` succeeded; the GitHub Release is published, marked latest, carries the full signed asset set and the final notes; `Publish Linux Packages` and `Publish Homebrew Cask` each succeeded for this tag; apt metadata and the cask report `X.Y.Z`; the Ubuntu and Fedora container installs print `paneflow X.Y.Z`; paneflow.dev serves `X.Y.Z` and its release notes from a ready deployment of the release-sync commit. |
+| `-rc.N`, `-alpha.N`, `-beta.N` | `Release`, `Test`, `Audit`, `Test Packages` and `Publish Release` succeeded for the tag; the GitHub Release is a published prerelease with the full signed asset set and the final notes. Streams, cask, and site stay on the last stable. |
 
 A red, skipped, or unverified row is an open row. Keep the run going until the contract holds or one of the four blockers applies.
 
@@ -35,7 +35,7 @@ A red, skipped, or unverified row is an open row. Keep the run going until the c
 
 Keep the run's state in `tasks/release/vX.Y.Z/` (local, gitignored): `state.md` is a checklist of the steps below plus the facts as they land (previous tag, release commit SHA, run IDs and URLs, asset count, site commit, deployment URL); `notes.md` is the release notes. Tick each item as its criterion holds. The ledger survives context compaction and a second session: on start, if `state.md` exists, resume from the first unticked item after re-verifying the last ticked one against live state.
 
-Commands live in [the runbook](references/runbook.md), Steps 1 to 6. `AGENTS.md` owns the gates and their exact flags. When the runbook and a live workflow disagree, trust the workflow, and name the discrepancy in the report.
+Commands live in [the runbook](references/runbook.md), Steps 1 to 7. `AGENTS.md` owns the gates and their exact flags. When the runbook and a live workflow disagree, trust the workflow, and name the discrepancy in the report.
 
 ## Steps
 
@@ -60,12 +60,12 @@ Commands live in [the runbook](references/runbook.md), Steps 1 to 6. `AGENTS.md`
 
 4. **Tag.** Run `cargo fmt --check` once more on the exact commit, then runbook Step 2. *Criterion:* `git ls-remote --tags origin 'vX.Y.Z^{}'` resolves to the bump commit.
 
-5. **Follow the chain to green.** Find the tag-push `release` run whose `headSha` is the bump commit, and follow it with `gh run watch --exit-status <id>` in a background Bash call; the harness wakes you when it exits. The run takes 25 minutes or more. On each wake, read the real state with `gh run view <id> --json status,conclusion,jobs`; if the watcher ended without a conclusion, arm it again. Any red job goes through [recovery](references/red.md), and the loop continues from there. While the release builds, prepare the site change from [site sync](references/site.md) without pushing it. For a stable tag, then follow `Publish Linux Packages` and `Publish Homebrew Cask` the same way, matched to this tag, and confirm their job actually ran. *Criterion:* every run in the channel's contract is `success` with its publishing job executed, and the annotations show no signing, lintian, or GPG warning.
+5. **Follow the builds and the tests to green.** The tag push starts `Release`, `Test` and `Audit`; once `Release` has left its draft, it starts `Test Packages` on the files of that draft. Find each run by the tag and the bump commit, and follow it with `gh run watch --exit-status <id>` in a background Bash call; the harness wakes you when it exits. On each wake, read the real state with `gh run view <id> --json status,conclusion,jobs`; if the watcher ended without a conclusion, arm it again. Any red job goes through [recovery](references/red.md), and the loop continues from there. Meanwhile, prepare the site change from [site sync](references/site.md) without pushing it. *Criterion:* the four runs are `success` on the bump commit, and the annotations show no signing, lintian, or GPG warning.
 
-6. **Assets and notes.** Runbook Step 4: draft and prerelease flags, `releases/latest` for a stable tag, and the sorted asset list against the expected set. Fill the placeholders in `notes.md` with the verified run URL, legs, and asset count, then publish them with `gh release edit vX.Y.Z --title "<title>" --notes-file tasks/release/vX.Y.Z/notes.md`. *Criterion:* `gh release view vX.Y.Z --json name,body` returns the final title and notes with no placeholder left, and the asset count matches the expected set.
+6. **Draft and notes.** Runbook Step 4: the release is still a draft, its prerelease flag fits the channel, and the sorted asset list equals the expected set. Fill the placeholders in `notes.md` with the verified run URL, legs, and asset count, then write them on the draft with `gh release edit vX.Y.Z --title "<title>" --notes-file tasks/release/vX.Y.Z/notes.md`. *Criterion:* `gh release view vX.Y.Z --json isDraft,name,body` returns a draft with the final title and notes and no placeholder left.
 
-7. **Streams.** Stable only. Runbook Steps 5 and 6: apt `InRelease` date and `Packages` version, rpm `repomd.xml` revision, cask version, then both container installs from `pkg.paneflow.dev`. *Criterion:* both containers print `paneflow X.Y.Z`.
+7. **Approval, then publication.** Stop and give Arthur the draft URL, the four green runs, the notes, and the installer for his platform, which he can install over his current version before he decides. Nothing is visible to users yet. On his approval, run runbook Step 5: it starts `publish-release.yml`, and, for a stable tag, follows the two package channels it starts. If he published it himself, resume from the same step. *Criterion:* `Publish Release` is `success`, the release is no longer a draft, and for a stable tag `releases/latest` is `vX.Y.Z` and both channel runs are `success`.
 
-8. **Site.** Stable only. Finish and publish the change prepared in step 5, per [site sync](references/site.md). *Criterion:* the site sync criterion holds.
+8. **Streams and site.** Stable only. Runbook Steps 6 and 7: apt `InRelease` date and `Packages` version, rpm `repomd.xml` revision, cask version, then both container installs from `pkg.paneflow.dev`. Then finish and publish the site change prepared in step 5, per [site sync](references/site.md). *Criterion:* both containers print `paneflow X.Y.Z`, and the site sync criterion holds.
 
 9. **Report.** Remove the release worktree if you made one, then report under three headings. **Blocked on me**: open decisions or `None`. **Shipped**: version, tag and commit, run URLs with conclusions, release URL and asset count, stream and install evidence, site commit and deployment URL. **Found**: recoveries applied, discrepancies between docs and workflows, warnings accepted and why. Call the release done only when every row of the channel's contract holds.

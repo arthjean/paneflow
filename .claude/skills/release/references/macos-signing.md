@@ -4,9 +4,9 @@ One-time setup, secret rotation, and expiration tracking for the PaneFlow
 macOS release pipeline. The macOS leg (`release-macos.yml`, called by
 `release.yml`) signs and notarizes every `aarch64-apple-darwin` `.app`
 produced by `scripts/bundle-macos.sh` with the five `APPLE_*` secrets of the
-`release` environment. When a secret is missing, `detect-macos-signing.sh`
-fails a tag-push release outright. Only a `workflow_dispatch` dry-run
-continues, builds an unsigned `.app`, and records it in the job summary.
+`release` environment. When a secret is missing, `require-secrets.sh`
+fails the release. `test-packages.yml` calls the same workflow unsigned, and
+its `.dmg` stays a workflow artifact.
 
 This document is operator-only. Application code never reads from any of
 the files described here.

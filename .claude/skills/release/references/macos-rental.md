@@ -61,7 +61,7 @@ Developer ID signed or notarized, so a qualification from it says nothing
 about Gatekeeper or notarized distribution; the `M09-signature` preflight
 cell records that state. No signing secret, GitHub token, or other credential
 is ever copied to the rental. A signed and notarized DMG from a `release.yml`
-dry run of the same SHA may be used for the installed-app cell when one
+draft of the same SHA may be used for the installed-app cell when one
 exists; record which route each cell used.
 
 ## Current quote

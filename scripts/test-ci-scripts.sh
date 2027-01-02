@@ -1036,7 +1036,6 @@ release_staging_cases() {
   local stage="$ROOT/scripts/stage-linux-assets.sh"
   local staged="$ROOT/scripts/check-staged-assets.sh"
   local windows="$ROOT/scripts/stage-windows-assets.sh"
-  local summary="$ROOT/scripts/release-dry-run-summary.sh"
   local dir names
 
   dir="$(linux_leg complete)"
@@ -1046,7 +1045,7 @@ release_staging_cases() {
     "^paneflow-1\.2\.3-x86_64\.AppImage paneflow-1\.2\.3-x86_64\.AppImage\.sha256 paneflow-1\.2\.3-x86_64\.AppImage\.zsync paneflow-1\.2\.3-x86_64\.deb paneflow-1\.2\.3-x86_64\.deb\.sha256 paneflow-1\.2\.3-x86_64\.rpm paneflow-1\.2\.3-x86_64\.rpm\.sha256 paneflow-1\.2\.3-x86_64\.tar\.gz paneflow-1\.2\.3-x86_64\.tar\.gz\.sha256 paneflow-relay-1\.2\.3-linux-amd64\.deb paneflow-relay-1\.2\.3-linux-amd64\.deb\.sha256 paneflow-relay-1\.2\.3-linux-amd64\.rpm paneflow-relay-1\.2\.3-linux-amd64\.rpm\.sha256 paneflow-relay-1\.2\.3-linux-amd64\.tar\.gz paneflow-relay-1\.2\.3-linux-amd64\.tar\.gz\.sha256 paneflow-server-1\.2\.3-linux-amd64\.deb paneflow-server-1\.2\.3-linux-amd64\.deb\.sha256 paneflow-server-1\.2\.3-linux-amd64\.rpm paneflow-server-1\.2\.3-linux-amd64\.rpm\.sha256 paneflow-server-1\.2\.3-linux-amd64\.tar\.gz paneflow-server-1\.2\.3-linux-amd64\.tar\.gz\.sha256 $" \
     echo "$names"
   expect "a staged checksum verifies next to its asset" 0 "paneflow-1\.2\.3-x86_64\.deb: OK" in_dir "$dir/release-assets" sha256sum -c paneflow-1.2.3-x86_64.deb.sha256
-  expect "staged assets pass the staging check" 0 "" in_dir "$dir" env RELEASE_MODE=release "$staged"
+  expect "staged assets pass the staging check" 0 "" in_dir "$dir" "$staged"
 
   dir="$(linux_leg no-rpm)"
   rm "$dir"/target/x86_64-unknown-linux-gnu/generate-rpm/paneflow-1.2.3-1.x86_64.rpm
@@ -1063,8 +1062,7 @@ release_staging_cases() {
 
   dir="$WORK/release-legs/nothing"
   mkdir -p "$dir"
-  expect "a release leg that staged nothing fails" 1 "No release artifacts were staged" in_dir "$dir" env RELEASE_MODE=release RUNNER_OS=Windows "$staged"
-  expect "a dry-run leg that staged nothing warns and passes" 0 "::warning::No release artifacts were staged for Windows" in_dir "$dir" env RELEASE_MODE=dry-run RUNNER_OS=Windows "$staged"
+  expect "a release leg that staged nothing fails" 1 "No release artifacts were staged" in_dir "$dir" env RUNNER_OS=Windows "$staged"
 
   dir="$WORK/release-legs/windows"
   mkdir -p "$dir/target/wix" "$dir/target/libghostty-windows-release"
@@ -1077,15 +1075,6 @@ release_staging_cases() {
   rm "$dir/target/wix/paneflow-1.2.3.1-x86_64.msi" "$dir/target/libghostty-windows-release/provenance.json"
   expect "a missing provenance report is refused" 1 "Missing Windows libghostty provenance report" in_dir "$dir" "$windows" 1.2.3
 
-  dir="$(linux_leg complete)"
-  expect "the dry-run summary lists every asset with its size and hash, without the checksum files" 0 \
-    '\| `paneflow-1\.2\.3-x86_64\.deb` \| 4 \| `[0-9a-f]{64}` \|' \
-    env GITHUB_STEP_SUMMARY=/dev/stdout "$summary" v1.2.3 "main at abc" "$dir/release-assets"
-  if env GITHUB_STEP_SUMMARY=/dev/stdout "$summary" v1.2.3 "main at abc" "$dir/release-assets" | grep -q '\.sha256` |'; then
-    echo "FAIL the dry-run summary lists a .sha256 file as an asset"
-    failures=$((failures + 1))
-  fi
-  cases=$((cases + 1))
 }
 
 asset_the_updater_of_0_20_installs() {
@@ -1266,28 +1255,14 @@ server_install_cases() {
   expect "the server is not installed beside the full archive" 1 "the Paneflow application is installed in" "${run[@]}" "$key"
 }
 
-signing_detection_cases() {
-  local macos="$ROOT/scripts/detect-macos-signing.sh"
-  local windows="$ROOT/scripts/detect-windows-signing.sh"
-  local sign="$ROOT/scripts/sign-linux-packages.sh"
-  local apple=(APPLE_DEVELOPER_CERT_P12=p12 APPLE_DEVELOPER_CERT_PASSWORD=pw APPLE_ID=id APPLE_APP_SPECIFIC_PASSWORD=app APPLE_TEAM_ID=team)
-  local azure=(AZURE_TENANT_ID=t AZURE_CLIENT_ID=c AZURE_CLIENT_SECRET=s AZURE_TRUSTED_SIGNING_ENDPOINT=e AZURE_TRUSTED_SIGNING_ACCOUNT=a AZURE_TRUSTED_SIGNING_CERT_PROFILE=p)
-  local clean=(env -u APPLE_DEVELOPER_CERT_P12 -u APPLE_DEVELOPER_CERT_PASSWORD -u APPLE_ID -u APPLE_APP_SPECIFIC_PASSWORD -u APPLE_TEAM_ID
-    -u AZURE_TENANT_ID -u AZURE_CLIENT_ID -u AZURE_CLIENT_SECRET -u AZURE_TRUSTED_SIGNING_ENDPOINT -u AZURE_TRUSTED_SIGNING_ACCOUNT -u AZURE_TRUSTED_SIGNING_CERT_PROFILE
-    -u GPG_PRIVATE_KEY -u GPG_KEY_ID -u GPG_PASSPHRASE GITHUB_OUTPUT=/dev/stdout GITHUB_REF=refs/heads/feature)
+signing_secret_cases() {
+  local require="$ROOT/scripts/require-secrets.sh" sign="$ROOT/scripts/sign-linux-packages.sh"
+  local clean=(env -u GPG_PRIVATE_KEY -u GPG_KEY_ID -u GPG_PASSPHRASE -u FAKE_SECRET_A -u FAKE_SECRET_B)
 
-  expect "five Apple secrets enable macOS signing" 0 "^signing_available=true$" "${clean[@]}" "${apple[@]}" RELEASE_MODE=release "$macos"
-  expect "a dry-run without Apple secrets builds unsigned" 0 "^signing_available=false$" "${clean[@]}" RELEASE_MODE=dry-run "$macos"
-  expect "the unsigned dry-run names the ref" 0 "Signing secrets unavailable on refs/heads/feature: building unsigned dry-run artifacts" "${clean[@]}" RELEASE_MODE=dry-run "$macos"
-  expect "a release without Apple secrets fails" 1 "macOS signing required" "${clean[@]}" RELEASE_MODE=release "$macos"
-  expect "one missing Apple secret is enough to fail a release" 1 "macOS signing required" "${clean[@]}" "${apple[@]}" APPLE_TEAM_ID= RELEASE_MODE=release "$macos"
-
-  expect "six Azure secrets enable Windows signing" 0 "^signing_available=true$" "${clean[@]}" "${azure[@]}" "$windows"
-  expect "a missing Azure secret skips the MSI chain" 0 "^signing_available=false$" "${clean[@]}" "${azure[@]}" AZURE_CLIENT_SECRET= "$windows"
-
-  expect "a dry-run without the GPG key skips the package signature" 0 "GPG signing skipped::Signing secrets unavailable on refs/heads/feature" "${clean[@]}" RELEASE_MODE=dry-run "$sign" x86_64-unknown-linux-gnu
-  expect "a release without the GPG key fails with the contract message" 1 "GPG signing failed: key not loaded" "${clean[@]}" RELEASE_MODE=release "$sign" x86_64-unknown-linux-gnu
-  expect "a short GPG key id is refused" 1 "GPG_KEY_ID must be the 40-char hex fingerprint \(got 16 chars\)" "${clean[@]}" GPG_PRIVATE_KEY=armor GPG_KEY_ID=0123456789ABCDEF RELEASE_MODE=release "$sign" x86_64-unknown-linux-gnu
+  expect "a release with every signing secret goes on" 0 "every one of the 2 signing secrets is present" "${clean[@]}" FAKE_SECRET_A=a FAKE_SECRET_B=b "$require" FAKE_SECRET_A FAKE_SECRET_B
+  expect "a release names the signing secret it misses" 1 "these secrets are missing: FAKE_SECRET_B$" "${clean[@]}" FAKE_SECRET_A=a FAKE_SECRET_B= "$require" FAKE_SECRET_A FAKE_SECRET_B
+  expect "a release without the GPG key fails with the contract message" 1 "GPG signing failed: key not loaded" "${clean[@]}" "$sign" x86_64-unknown-linux-gnu
+  expect "a short GPG key id is refused" 1 "GPG_KEY_ID must be the 40-char hex fingerprint \(got 16 chars\)" "${clean[@]}" GPG_PRIVATE_KEY=armor GPG_KEY_ID=0123456789ABCDEF "$sign" x86_64-unknown-linux-gnu
   expect "package signing without a target is a usage error" 2 "usage: sign-linux-packages\.sh <rust-target-triple>" "$sign"
 }
 
@@ -1670,6 +1645,9 @@ release_publication_cases() {
     echo "FAIL the digest check did not read the assets of the draft release"
     failures=$((failures + 1))
   fi
+
+  (cd "$dir" && sha256sum -- *) > "$WORK/tested-assets.sha256"
+  expect "a draft that holds exactly the tested files passes" 0 "every one of the 2 uploaded assets matches" "${run[@]}" "$digests" 4242 "$WORK/tested-assets.sha256"
 
   printf 'paneflow-1.2.3-x86_64-pc-windows-msvc.msi\tsha256:%064d\npaneflow-1.2.3-x86_64-pc-windows-msvc.msi.minisig\tsha256:%s\n' 0 "$sig_sha" > "$answer"
   expect "a digest gap fails and leaves the draft for inspection" 1 \
@@ -2169,66 +2147,61 @@ bwrap_cases() {
     env PATH="$bin:$PATH" FAKE_RESTRICTION=0 FAKE_REFUSAL="bwrap: setting up uid map: Permission denied" "$ROOT/scripts/allow-bwrap.sh"
 }
 
-ci_verdict_checks() {
-  local windows="$1" arm="${2:-success}" id name conclusion
-  for id in lint-linux test-linux test-linux-aarch64 test-macos build-macos test-windows build-windows audit-dependencies; do
-    name="$(awk -v id="  $id:" '{ sub(/\r$/, "") } $0 == id { found = 1 } found && /^    name: / { sub(/^    name: /, ""); print; exit }' "$ROOT/.github/workflows/test.yml")"
-    case "$id" in
-      test-windows) conclusion="$windows" ;;
-      test-linux-aarch64) conclusion="$arm" ;;
-      *) conclusion=success ;;
-    esac
-    jq -n --arg name "$name" --arg conclusion "$conclusion" \
-      '{name: $name, status: "completed", conclusion: $conclusion, completed_at: "2026-12-08T13:00:00Z",
-        html_url: "https://github.com/owner/paneflow/actions/runs/78/job/5"}'
-  done | jq -s '{check_runs: .}'
-}
+publish_gate_cases() {
+  local green="$ROOT/scripts/require-green-run.sh" draft="$ROOT/scripts/resolve-draft-release.sh" plan="$ROOT/scripts/plan-package-tests.sh"
+  local bin answer="$WORK/gate-answer" log="$WORK/gate.log" remote listing="$WORK/gate-refs" dir="$WORK/gate-checkout"
+  bin="$(canned_gh)"
+  remote="$(fake_git_remote gate-remote)"
+  local run=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow GITHUB_OUTPUT=/dev/stdout CANNED_GH_OUTPUT="$answer" CANNED_GH_LOG="$log")
+  local test_run=("${run[@]}" "$green" test.yml "$FAKE_COMMIT" push:v1.2.3 workflow_dispatch schedule)
+  gate_run() {
+    printf '2027-01-02T%s:00Z\t%s\t%s\t%s\t%s\t%s\thttps://github.com/owner/paneflow/actions/runs/%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$2"
+  }
 
-ci_verdict_cases() {
-  local bin="$WORK/ci-verdict-bin" checks="$WORK/ci-verdict-checks.json" run="$WORK/ci-verdict-run.json"
-  local full_runs="$WORK/ci-verdict-full-runs.json"
-  mkdir -p "$bin"
-  cat > "$bin/gh" <<'EOF'
-#!/usr/bin/env bash
-document="$FAKE_CHECKS"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --jq) filter="$2"; shift ;;
-    */actions/runs/*) document="$FAKE_RUN" ;;
-    */workflows/test.yml/runs*) document="$FAKE_FULL_RUNS" ;;
-  esac
-  shift
-done
-[ -f "$document" ] || { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
-jq -r "$filter" "$document"
-EOF
-  chmod +x "$bin/gh"
-  local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow FAKE_CHECKS="$checks" FAKE_RUN="$run" FAKE_FULL_RUNS="$full_runs"
-    CI_VERDICT_TIMEOUT_SECONDS=0 "$ROOT/scripts/require-ci-verdict.sh" "$FAKE_COMMIT" main)
-  local failed="Required job Test Windows was failure"
+  gate_run 10:00 71 push v1.2.3 completed success > "$answer"
+  expect "a green run of the tag allows the publication and names its run" 0 "^run_id=71$" "${test_run[@]}"
+  gate_run 10:00 71 push main completed success > "$answer"
+  expect "a push to main tests only what changed, so it does not count" 1 "test\.yml has no run on $FAKE_COMMIT started by: push:v1\.2\.3 workflow_dispatch schedule" "${test_run[@]}"
+  { gate_run 10:00 71 push v1.2.3 completed success; gate_run 11:00 72 workflow_dispatch main completed failure; } > "$answer"
+  expect "the newest run decides" 1 "test\.yml ended in failure on $FAKE_COMMIT: .*/runs/72" "${test_run[@]}"
+  { gate_run 11:00 72 push v1.2.3 in_progress none; gate_run 10:00 71 schedule main completed success; } > "$answer"
+  expect "an unfinished run refuses the publication" 1 "test\.yml is still in_progress on $FAKE_COMMIT: .*/runs/72" "${test_run[@]}"
+  : > "$answer"
+  expect "a commit without any run refuses the publication" 1 "has no run on $FAKE_COMMIT" "${test_run[@]}"
+  printf 'gh: HTTP 502: Bad Gateway\n' > "$answer"
+  expect "unreadable runs refuse the publication" 1 "could not read the runs of test\.yml on $FAKE_COMMIT: gh: HTTP 502" \
+    env CANNED_GH_EXIT=1 "${test_run[@]}"
 
-  ci_verdict_checks success > "$checks"
-  expect "a commit with every required job green passes" 0 "every required Test job is success" "${call[@]}"
-  ci_verdict_checks failure > "$checks"
-  expect "a failed job fails when its run cannot be read" 1 "$failed" "${call[@]}"
-  printf '{"status":"completed","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
-  expect "a failure that the next attempt left in place fails" 1 "$failed" "${call[@]}"
-  printf '{"status":"in_progress","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
-  expect "a failure of the attempt still running fails at once" 1 "$failed" "${call[@]}"
-  printf '{"status":"in_progress","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
-  expect "a failure that a new attempt is replacing is waited for" 1 "Waiting for Test on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
+  local resolve=(env PATH="$remote:$bin:$PATH" FAKE_LS_REMOTE="$listing" GITHUB_REPOSITORY=owner/paneflow GITHUB_OUTPUT=/dev/null
+    CANNED_GH_OUTPUT="$answer" CANNED_GH_LOG="$log" "$draft" v1.2.3)
+  printf '%s\trefs/tags/v1.2.3\n%s\trefs/tags/v1.2.3^{}\n' "$FAKE_TAG_OBJECT" "$FAKE_TAGGED_COMMIT" > "$listing"
+  printf 'v1.2.2\tfalse\tfalse\t40\nv1.2.3\ttrue\tfalse\t41\n' > "$answer"
+  expect "the draft of a tag is found by its id" 0 "^release_id=41$" "${resolve[@]}"
+  expect "an annotated tag resolves to its commit" 0 "^sha=$FAKE_TAGGED_COMMIT$" "${resolve[@]}"
+  printf 'v1.2.3\tfalse\tfalse\t41\n' > "$answer"
+  expect "a published release is not published again" 1 "v1\.2\.3 is already published" "${resolve[@]}"
+  printf 'v1.2.3\ttrue\tfalse\t41\nv1.2.3\ttrue\tfalse\t42\n' > "$answer"
+  expect "two drafts of one tag are refused" 1 "v1\.2\.3 has several releases" "${resolve[@]}"
+  printf 'v1.2.2\tfalse\tfalse\t40\n' > "$answer"
+  expect "a tag without a draft is refused" 1 "v1\.2\.3 has no draft release" "${resolve[@]}"
 
-  local skipped="Required job Test Linux aarch64 was skipped"
-  printf '{"status":"completed","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
-  ci_verdict_checks success skipped > "$checks"
-  expect "a job that no full run covers fails" 1 "$skipped" "${call[@]}"
-  printf '{"workflow_runs":[{"event":"push","status":"in_progress"},{"event":"workflow_dispatch","status":"completed"}]}\n' > "$full_runs"
-  expect "a skipped job is not waited for without an unfinished full run" 1 "$skipped" "${call[@]}"
-  printf '{"workflow_runs":[{"event":"workflow_dispatch","status":"queued"}]}\n' > "$full_runs"
-  expect "a skipped job waits for the full run that includes it" 1 "Waiting for Test on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
-  { ci_verdict_checks success; ci_verdict_checks success skipped | jq '.check_runs[].completed_at = "2026-12-08T15:00:00Z"'; } |
-    jq -s '{check_runs: (map(.check_runs) | add)}' > "$checks"
-  expect "a job skipped after a full run ran it keeps its result" 0 "every required Test job is success" "${call[@]}"
+  mkdir -p "$dir"
+  printf '[workspace.package]\nversion = "1.2.3"\n' > "$dir/Cargo.toml"
+  printf 'v1.2.3\n' > "$answer"
+  expect "an unsigned MSI of the released version gets the next patch version" 0 "^msi_version=1\.2\.4$" in_dir "$dir" "${run[@]}" "$plan"
+  printf 'v1.2.9\n' > "$answer"
+  expect "an unsigned MSI of an older version still upgrades the latest release" 0 "^msi_version=1\.2\.10$" in_dir "$dir" "${run[@]}" "$plan"
+  printf 'v1.1.9\n' > "$answer"
+  expect "an unsigned MSI of a newer version keeps it" 0 "^msi_version=1\.2\.3$" in_dir "$dir" "${run[@]}" "$plan"
+  expect "the MSI of a release carries the release version" 0 "^msi_version=1\.2\.3$" \
+    in_dir "$dir" "${run[@]}" SOURCE_RUN_ID=71 GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3 "$plan"
+  expect "the files of a release are not tested from a branch" 1 "dispatch on v1\.2\.3, not on 'main'" \
+    in_dir "$dir" "${run[@]}" SOURCE_RUN_ID=71 GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main "$plan"
+
+  local preflight="$ROOT/scripts/release-preflight.sh"
+  base64 < "$dir/Cargo.toml" > "$answer"
+  expect "a tag that matches Cargo.toml starts a release" 0 "tag v1\.2\.3 matches Cargo\.toml version 1\.2\.3" "${run[@]}" "$preflight" v1.2.3 "$FAKE_COMMIT"
+  expect "a tag of another version is refused" 1 "tag 'v1\.2\.4' does not match Cargo\.toml version 1\.2\.3" "${run[@]}" "$preflight" v1.2.4 "$FAKE_COMMIT"
 }
 
 check_workflows_cases
@@ -2244,7 +2217,7 @@ glibc_floor_cases
 release_staging_cases
 updater_asset_cases
 server_install_cases
-signing_detection_cases
+signing_secret_cases
 release_tag_cases
 libghostty_archive_cases
 retry_cases
@@ -2256,7 +2229,7 @@ vendored_advisories_cases
 test_slices_cases
 required_jobs_cases
 bwrap_cases
-ci_verdict_cases
+publish_gate_cases
 
 if [ "$failures" -ne 0 ]; then
   echo "::error::$failures of $cases CI script case(s) failed"

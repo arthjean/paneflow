@@ -150,11 +150,13 @@ labels, so leave it off and a maintainer adds it during review.
 ## CI checks
 
 CI runs on every push to a pull request. A result counts only for the exact
-commit it ran on. This check must pass before a pull request merges:
+commit it ran on. These checks must pass before a pull request merges:
 
 | Check | What it covers |
 |---|---|
-| `Required Checks: Test` | Style (fmt and clippy), the Linux x86_64 tests, the cargo-deny and zizmor audits, the macOS and Windows builds and render smokes, and the Linux aarch64 build |
+| `Required Checks: Test` | Style (fmt and clippy), the Linux x86_64 tests, the macOS and Windows builds and render smokes, and the Linux aarch64 build |
+| `Required Checks: Audit` | The workflows, the CI scripts, source hygiene, the licenses and known vulnerabilities of the dependencies, and the packaging metadata |
+| `Required Checks: Test Packages` | When the change touches the packaging: builds the packages unsigned, then installs and updates them on Linux, macOS and Windows |
 
 If CI does not start on your first pull request, a maintainer needs to
 approve the workflow run. If a check fails, push the smallest fix to the same

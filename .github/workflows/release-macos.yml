@@ -11,12 +11,8 @@ on:
         description: "Release tag, v followed by the version"
         required: true
         type: string
-      mode:
-        description: "release for a tag push, dry-run for a dispatch"
-        required: true
-        type: string
       signed:
-        description: "True when the run may use the release environment and its signing secrets"
+        description: "True for a release, which signs with the secrets of the release environment; false builds unsigned packages to test"
         required: true
         type: boolean
     secrets:
@@ -45,7 +41,6 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.tag }}
-  RELEASE_MODE: ${{ inputs.mode }}
 
 jobs:
   build:
@@ -112,18 +107,21 @@ jobs:
           TAG: ${{ env.RELEASE_TAG }}
         run: bash scripts/bundle-macos.sh --version "${TAG#v}" --arch "$ARCH"
 
-      - name: Detect macOS signing secrets
-        id: macos_signing
+      - name: Require the Apple signing secrets
+        if: inputs.signed
         env:
           APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
           APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/detect-macos-signing.sh
+        run: >-
+          scripts/require-secrets.sh
+          APPLE_DEVELOPER_CERT_P12 APPLE_DEVELOPER_CERT_PASSWORD
+          APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
 
       - name: Sign macOS .app bundle
-        if: steps.macos_signing.outputs.signing_available == 'true'
+        if: inputs.signed
         env:
           APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
           APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
@@ -131,20 +129,12 @@ jobs:
         run: bash scripts/sign-macos.sh dist/PaneFlow.app
 
       - name: Notarize + staple macOS .app bundle
-        if: steps.macos_signing.outputs.signing_available == 'true'
-        continue-on-error: ${{ env.RELEASE_MODE == 'dry-run' }}
+        if: inputs.signed
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash scripts/notarize-macos.sh dist/PaneFlow.app
-
-      - name: Record unsigned macOS build in job summary
-        if: steps.macos_signing.outputs.signing_available != 'true'
-        env:
-          ARCH: aarch64
-          TAG: ${{ env.RELEASE_TAG }}
-        run: scripts/summarize-unsigned-macos.sh "$ARCH" "$TAG"
 
       - name: Free disk space before .dmg packaging
         run: |
@@ -159,14 +149,13 @@ jobs:
           echo "::endgroup::"
 
       - name: Produce .dmg
-        if: steps.macos_signing.outputs.signing_available == 'true'
         env:
           TAG: ${{ env.RELEASE_TAG }}
           ARCH: aarch64
-        run: bash scripts/create-dmg.sh --version "${TAG#v}" --arch "$ARCH"
+          TRUST: ${{ inputs.signed && 'signed' || 'unsigned' }}
+        run: bash scripts/create-dmg.sh --version "${TAG#v}" --arch "$ARCH" --trust "$TRUST"
 
       - name: Stage macOS .dmg
-        if: steps.macos_signing.outputs.signing_available == 'true'
         env:
           TAG: ${{ env.RELEASE_TAG }}
           ARCH: aarch64
@@ -175,7 +164,7 @@ jobs:
       - name: Verify release artifacts staged
         run: scripts/check-staged-assets.sh
 
-      - name: Upload release artifacts (for smoke-test jobs)
+      - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-aarch64-macOS

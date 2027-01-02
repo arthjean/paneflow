@@ -10,7 +10,7 @@ Prerequisites, once: `gh auth status` reports `repo` scope, the signing and
 publishing secrets listed in `scripts/configure-release-environment.sh` are
 populated in the `release` environment, `POSTHOG_API_KEY` is a repository
 secret, and a container runtime (`podman` or `docker`) is installed for
-Step 6.
+Step 7.
 
 ## Supported release targets
 
@@ -27,7 +27,7 @@ Cross-reference `.github/workflows/release-linux.yml`,
 | `aarch64-pc-windows-msvc` | Closed | | Reopen only with GPUI DX11 ARM64 reliability, signing, and runner coverage |
 
 Hard-required means a failure blocks the release: the
-`Publish GitHub Release` job waits on every leg. Do not re-add a closed
+`Draft Release` job waits on every leg. Do not re-add a closed
 target as a best-effort leg; reopening one needs an artifact path, a signing
 path, a docs update, and a release-gate decision in the same change.
 
@@ -39,18 +39,14 @@ to the `release` environment, which only the branch `main` and the tags `v*`
 may deploy to. The jobs that consume them declare the environment:
 
 - `build` in each of `release-linux.yml`, `release-macos.yml` and
-  `release-windows.yml`, and `auto-update-e2e` in `release-linux.yml`.
-- `release` in `release.yml`, `publish` in `publish-linux-packages.yml`, and
-  `update-cask` in `publish-homebrew.yml`.
+  `release-windows.yml`, only when it is called with `signed: true`.
+- `draft` in `release.yml`, `publish` in `publish-release.yml`, and `publish`
+  in `publish-linux-packages.yml` and `publish-homebrew.yml`.
 
-`build` declares it
-only for a `v*` tag push, or for a dispatch from `main` whose `target_ref` is
-`main`. The deployment policy checks the dispatch ref, not the `target_ref`,
-so this second condition is what stops a dispatch from `main` from signing a
-branch. Any other `release.yml` run (a dispatch from another branch, from a
-tag, or with another `target_ref`) has no environment, gets no signing secret,
-builds unsigned dry-run artifacts, skips the Windows MSI smokes and the
-auto-update e2e, and never reaches publication.
+`release.yml` runs on a `v*` tag only and always signs: a missing secret
+fails its leg. `test-packages.yml` calls the same three build workflows with
+`signed: false`, so its builds declare no environment, receive no signing
+secret, and produce unsigned packages that no workflow publishes.
 
 The move to the environment is done: on 2026-12-07 the repository level
 held only `POSTHOG_API_KEY` and `SCREEN_CATALOG_MINISIGN_SECRET_KEY`.
@@ -69,33 +65,25 @@ environment, with `gh secret set NAME --repo ... --env release`, which reads
 the value from stdin (`< file` for the P12 and the armored GPG key). An
 environment secret overrides a repository secret of the same name, so a
 value written at the repository level never reaches a signing job, and a
-repository copy left behind would sign a branch dry-run that has no
+repository copy left behind would be readable by a job without the
 environment.
 
 To check the policy after a change:
 
-1. Dispatch `release.yml` from `main` with a version above the latest
-   release, for example
-   `gh workflow run release.yml --ref main -f version=<above latest>`, and
-   check that every leg signs. A signed dispatch runs the MSI smokes, and
-   `scripts/release-preflight.sh` refuses a `version` (or
-   `msi_upgrade_version`) that does not upgrade the latest release.
-2. Dispatch `release.yml` from a scratch branch, for example
-   `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun.1`, and
-   check that the build legs warn `Signing secrets unavailable on <ref>` and
-   that no job fails on the deployment policy.
-3. Dispatch `publish-linux-packages.yml` from that branch and check that GitHub refuses
+1. Push an `-rc.N` tag whose version `Cargo.toml` carries, and check that
+   every leg signs. The release stays a draft until `publish-release.yml`
+   runs: delete the draft and the tag if it was only a check.
+2. Dispatch `publish-linux-packages.yml` from a scratch branch and check that GitHub refuses
    the `release` deployment. Run it only after `policy`: without the policy,
    this dispatch publishes.
 
-`MINISIGN_SECRET_KEY` is read on every signed run, by `auto-update-e2e`,
-which signs the new tarball before the publish job does. `R2_*`,
+`MINISIGN_SECRET_KEY` is read only by the `draft` job of `release.yml`. `R2_*`,
 `CLOUDFLARE_*` and `HOMEBREW_TAP_DEPLOY_KEY` are read only by `Publish Linux Packages`
 and `Publish Homebrew Cask`.
 
 ## Draft, digests, attestation, and immutable releases
 
-`Publish GitHub Release` never exposes a release before it is complete:
+No user sees a release before its exact files are tested:
 
 1. `scripts/require-unpublished-release.sh` fails when the tag's release is
    already published, so a re-run never replaces a published asset. A draft
@@ -110,7 +98,12 @@ and `Publish Homebrew Cask`.
 4. `actions/attest-build-provenance` attests every asset. Users verify a
    download with `gh attestation verify <file> --repo arthjean/paneflow
    --signer-workflow arthjean/paneflow/.github/workflows/release.yml`.
-5. Only then is the draft published.
+5. `Release` ends there, on a draft, and starts `Test Packages` on its files.
+   When every test passes, that run records the SHA-256 of each file it
+   tested as the artifact `tested-assets`.
+6. `Publish Release`, started by hand, requires green `Test`, `Audit` and
+   `Test Packages` runs on the commit of the tag, and a draft that holds
+   exactly the files of `tested-assets`. Only then does it publish the draft.
 
 Immutable releases are not enabled yet: on 2026-12-07,
 `gh api repos/arthjean/paneflow/immutable-releases` returned
@@ -118,7 +111,7 @@ Immutable releases are not enabled yet: on 2026-12-07,
 Until they are, only `scripts/require-unpublished-release.sh` stops a re-run
 from replacing a published asset, and an assets or tag change made by hand
 on GitHub is not blocked. Once enabled, a release's assets and its tag can no
-longer be changed or deleted after step 5. Arthur enables it once:
+longer be changed or deleted after step 6. Arthur enables it once:
 
 ```bash
 gh api -X PUT repos/arthjean/paneflow/immutable-releases
@@ -126,8 +119,8 @@ gh api repos/arthjean/paneflow/immutable-releases
 ```
 
 The second command prints `{"enabled":true,...}`. The title and the notes of
-a published release stay editable, so the curated release note is still
-edited after publication. Either way, a tag is deleted and re-created at a fix
+a published release stay editable, so a mistake in the curated
+note can still be corrected after publication. Either way, a tag is deleted and re-created at a fix
 commit only while its release is still a draft or absent. A problem found
 after publication ships as a patch version.
 
@@ -176,9 +169,8 @@ Three edits the block does not make:
   open a fresh empty `## [Unreleased]` above it.
 - `assets/io.github.arthurdev44.paneflow.metainfo.xml`: prepend a
   `<release version="X.Y.Z" date="YYYY-MM-DD">` entry under `<releases>`,
-  with a one-paragraph summary and a short `<ul>`. The
-  `Validate AppStream metainfo` step of `release-linux.yml` runs
-  `appstreamcli validate` on every leg, so validate it locally first when
+  with a one-paragraph summary and a short `<ul>`. `audit.yml`
+  runs `appstreamcli validate` on it, so validate it locally first when
   `appstreamcli` is installed.
 - The GitHub release notes, written by the skill outside the repository.
 
@@ -199,92 +191,57 @@ test.
 
 ## Step 2 - Tag and push
 
-`release.yml` publishes only a commit on which every required `Test`
-job is `success`: Lint Linux, Test Linux x86_64, Test Linux aarch64, Test and Build
-macOS, Test and Build Windows, and Audit Dependencies (the `ci-verdict` job,
-`scripts/require-ci-verdict.sh`). A push leaves out Linux aarch64, and most
-pushes leave out the release builds. Only a manual or nightly run plays every
-job, so start one on the commit you are about to tag, while it is the head of
-`main`, and wait for it before tagging:
-
-```bash
-gh workflow run test.yml --ref main
-```
-
-```bash
-gh run watch --exit-status "$(gh run list --workflow test.yml --event workflow_dispatch --commit "$(git rev-parse HEAD)" \
-  --limit 1 --json databaseId --jq '.[0].databaseId')"
-```
-
 ```bash
 git tag -a "v$VERSION" -m "Release v$VERSION"
 git push origin "v$VERSION"
 ```
 
-A tag with `-rc.N`, `-alpha.N`, or `-beta.N` publishes as a prerelease and
-skips `Publish Linux Packages` and `Publish Homebrew Cask` by design.
+The tag push starts three workflows: `Release` builds, signs and leaves a
+draft; `Test` runs every job, whatever the commit changed; `Audit` checks the
+workflows, the scripts, the sources, the dependencies and the packaging
+metadata. A tag with `-rc.N`, `-alpha.N`, or `-beta.N` makes a prerelease,
+which never reaches apt, rpm or Homebrew.
 
-## Step 3 - Watch the chain
-
-The release resolves the tagged commit once, in `preflight`, and fails there
-within a minute when the tag is not `v` followed by the `Cargo.toml` version.
-`ci-verdict` runs beside the builds and waits, polling every 60 s for up to
-60 min, while `Test` is still running on that commit, a full run
-included. It fails with the
-job name, its URL and the command to run when a required job is red, canceled
-or skipped, which happens when no full run played the commit:
+`Test Packages` also runs every night, and on a pull request that touches the
+packaging, with unsigned packages built from that commit: a packaging defect
+shows before the tag. To run it on the head of `main` before tagging:
 
 ```bash
-gh workflow run test.yml --ref "v$VERSION"
+gh workflow run test-packages.yml --ref main
 ```
 
-Once that run is green, re-run the failed jobs of the release run. The
-publish job also refuses to run if the tag was moved to another commit while
-the release was in flight.
+## Step 3 - Watch the builds and the tests
+
+`Release` fails within a minute, in `preflight`, when the tag is not `v`
+followed by the `Cargo.toml` version. Its `draft` job refuses to run if the
+tag was moved to another commit while the builds were in flight.
 
 ```bash
-RELEASE_RUN="$(gh run list --workflow=release.yml --branch "v$VERSION" --event=push \
-  --limit=1 --json databaseId --jq '.[0].databaseId')"
-gh run watch --exit-status "$RELEASE_RUN"
-SINCE="$(gh run view "$RELEASE_RUN" --json createdAt --jq .createdAt)"
-for wf in publish-linux-packages.yml publish-homebrew.yml; do
-  gh run list --workflow="$wf" --event=workflow_run --created ">=$SINCE" \
-    --json databaseId,status,conclusion,createdAt \
-    --jq ".[] | \"$wf \(.databaseId) \(.status) \(.conclusion) \(.createdAt)\""
+SHA="$(git rev-parse "v$VERSION^{commit}")"
+for wf in release.yml test.yml audit.yml test-packages.yml; do
+  gh run list --workflow="$wf" --branch "v$VERSION" --commit "$SHA" --limit=1 \
+    --json databaseId,status,conclusion,url \
+    --jq ".[] | \"$wf \(.databaseId) \(.status) \(.conclusion) \(.url)\""
 done
 ```
 
-`publish-linux-packages.yml` and `publish-homebrew.yml` start after every `release` run,
-dry-runs included. Each gates its only job behind an `if:` guard, and a run whose job the
-guard skipped concludes `skipped`. The run of this release is the one created
-after the release run ended that is not `skipped`: watch it with
-`gh run watch --exit-status <databaseId>`. If both runs conclude `skipped`,
-the guard refused the release run: read its `if:` in the workflow.
+Watch each one with `gh run watch --exit-status <databaseId>`.
+`test-packages.yml` appears once `Release` has made its draft. It installs the
+signed files on five Linux distributions, macOS and Windows, installs the
+server on x86_64 and aarch64, and updates the latest release to the new one
+on Linux and Windows. Its build jobs read `skipped` there: it tests the files
+of the release instead of building its own.
 
-A tag push only builds, signs and publishes. The install and update tests
-(`Smoke test - ...`, `Auto-update e2e`) and `Dry-run artifact summary` are
-skipped there; that is expected. They run on a dry run, so start one on
-`main` before you tag and read its result:
+Read the annotations of a green `Release` run. A missing signing secret fails
+its leg, so the warnings a green release can carry come from the network
+retries of `scripts/ci-retry-network.sh`. The release declares
+`cache-mode: none`, so no cache step runs and none can annotate the run.
 
-```bash
-gh workflow run release.yml --ref main -f version="$VERSION" -f target_ref=main
-```
-
-Read the annotations of a green `release` run. On a tag push a missing
-signing secret fails its leg (the Windows leg through
-`scripts/check-staged-assets.sh`, after a warning), so the warnings a green
-release can carry come from the network retries of
-`scripts/ci-retry-network.sh` and `scripts/smoke-linux-package.sh`. A
-`ci-verdict` failure is not fixed by any re-run of the build legs. The
-release declares `cache-mode: none`, so no cache step runs and none can
-annotate the run.
-
-## Step 4 - Verify the asset set
+## Step 4 - Verify the draft
 
 ```bash
 gh release view "v$VERSION" --json isDraft,isPrerelease,assets \
   --jq '{draft:.isDraft, pre:.isPrerelease, assets:(.assets|length)}'
-gh api repos/arthjean/paneflow/releases/latest --jq .tag_name
 gh release view "v$VERSION" --json assets --jq '.assets[].name' | sort
 ```
 
@@ -336,11 +293,40 @@ rule to the full list.
 The in-app updater matches assets by their `-<arch>.<format>` suffix
 (`src-app/src/update/checker.rs`), so a renamed or missing asset breaks
 every user's upgrade. `scripts/verify-release-digests.sh` blocks publication
-when the draft differs from the files the run built, but it does not compare
+when the draft differs from the tested files, but it does not compare
 them with an expected list of names: a step that stopped staging an asset
 would pass it. The count and the sorted list here are that check.
 
-## Step 5 - Verify the published streams
+To try the release before publishing it, download the installer from the
+draft and install it over the current version:
+
+```bash
+gh release download "v$VERSION" --pattern '*.msi' --dir <folder>
+```
+
+## Step 5 - Publish
+
+Only after Arthur approves the draft:
+
+```bash
+gh workflow run publish-release.yml --ref main -f tag="v$VERSION"
+gh run list --workflow=publish-release.yml --limit=1 --json databaseId,status,url
+```
+
+It refuses, and publishes nothing, unless `Test`, `Audit` and `Test Packages`
+are green on the commit of the tag and the draft holds the tested files. For
+a stable tag it then starts the two package channels:
+
+```bash
+gh api repos/arthjean/paneflow/releases/latest --jq .tag_name
+for wf in publish-linux-packages.yml publish-homebrew.yml; do
+  gh run list --workflow="$wf" --event=workflow_dispatch --limit=1 \
+    --json databaseId,status,conclusion,createdAt \
+    --jq ".[] | \"$wf \(.databaseId) \(.status) \(.conclusion) \(.createdAt)\""
+done
+```
+
+## Step 6 - Verify the published streams
 
 ```bash
 bash scripts/verify-published-streams.sh "$VERSION"
@@ -369,9 +355,9 @@ retry budget. The script refuses a prerelease version: the chained runs never
 publish one, and a prerelease dispatched to `publish-linux-packages.yml` by hand is
 checked by hand.
 
-## Step 6 - Install from a user's position
+## Step 7 - Install from a user's position
 
-CI already smoke-tests the built artifacts. This step installs the
+`Test Packages` already installs the built files. This step installs the
 published packages off `pkg.paneflow.dev`. The `ubuntu:22.04` and
 `fedora:40` tags are mutable; pin by digest only when reproducing a
 failure against a specific base image.
@@ -415,23 +401,34 @@ it by hand. Both commands must exit 0 and print `paneflow X.Y.Z`.
 
 ## Workflow layout
 
-`release.yml` is the orchestrator and the only file that triggers. It holds
-`preflight`, `ci-verdict`, one call per platform, the Linux package and
-server smoke matrices, the dry-run summary and the publish job. The builds live in three
-reusable workflows, which nothing else calls:
+Each workflow has one job to do. A release builds, signs and drafts; the
+tests and the audits live in their own workflows, and publication reads
+their results.
 
-| File | Jobs | Secrets it receives |
+| File | Starts on | What it does |
 |---|---|---|
-| `release-linux.yml` | `build` (x86_64 and aarch64), `auto-update-e2e` | `POSTHOG_API_KEY`, `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID`, `MINISIGN_SECRET_KEY` |
-| `release-macos.yml` | `build` | `POSTHOG_API_KEY`, the five `APPLE_*` secrets |
-| `release-windows.yml` | `build`, `smoke-test-windows-msi`, `smoke-test-windows-msi-live-host` | `POSTHOG_API_KEY`, the six `AZURE_*` secrets |
+| `test.yml` | push, pull request, `v*` tag, nightly, by hand | Style, tests and rendering of the code. A tag, a nightly and a manual run play every job |
+| `audit.yml` | push, pull request, `v*` tag, nightly, by hand | Workflows, CI scripts, sources, dependencies, packaging metadata |
+| `test-packages.yml` | pull request that touches packaging, nightly, by hand, and `release.yml` | Installs and updates the packages: unsigned ones it builds, or the files of a release |
+| `release.yml` | `v*` tag | `preflight`, one call per platform, `draft`, then starts `test-packages.yml` |
+| `publish-release.yml` | by hand | Publishes a tested draft, then starts the two package channels |
+| `publish-linux-packages.yml`, `publish-homebrew.yml` | `publish-release.yml`, or by hand | apt and rpm, and the cask |
 
-The orchestrator maps each secret by name and never passes `secrets: inherit`,
+The builds live in three reusable workflows, which `release.yml` calls with
+`signed: true` and `test-packages.yml` with `signed: false`:
+
+| File | Secrets it receives for a release |
+|---|---|
+| `release-linux.yml` | `POSTHOG_API_KEY`, `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID` |
+| `release-macos.yml` | `POSTHOG_API_KEY`, the five `APPLE_*` secrets |
+| `release-windows.yml` | `POSTHOG_API_KEY`, the six `AZURE_*` secrets |
+
+`release.yml` maps each secret by name and never passes `secrets: inherit`,
 so a platform never sees the keys of another. The mapping only names the
 secret: the value a signing job reads is the one of the `release` environment
-it declares. A called workflow gets the tag, the mode, the commit and the
+it declares. A called workflow gets the tag, the commit and the
 `signed` flag as inputs (`release-windows.yml` also gets `msi_version`), because the `env` of the caller does not reach it,
-and it may not ask for more permissions than the orchestrator grants: GitHub
+and it may not ask for more permissions than its caller grants: GitHub
 refuses to start such a run.
 
 In the run view a called job reads `Windows / Build x86_64-pc-windows-msvc`.
@@ -445,19 +442,17 @@ at 400 lines or fewer, no call inherits secrets, no platform workflow tests
 
 Most steps of the release workflows call a script under `scripts/`, so a
 step can be run and debugged from a checkout. A few short steps stay inline
-in the YAML (the draft upload and the publication in `release.yml`, the
+in the YAML (the draft upload in `release.yml`, the
 `.deb` and `.rpm` packaging in `release-linux.yml`, for example). Run every
 script from the repository root. A bash script that takes arguments prints
 its usage when called with the wrong ones; the PowerShell scripts need
 PowerShell 7 and take named parameters. A secret is always read from the
-environment, never from an argument. The workflows set `RELEASE_MODE` to
-`release` on a tag push and to `dry-run` on a dispatch; run by hand, each
-script decides what an unset value means, and `smoke-msi.ps1` treats it as
-not a release.
+environment, never from an argument.
 
 | Script | Arguments | Environment | What it does |
 |---|---|---|---|
-| `release-preflight.sh` | none | `GITHUB_REPOSITORY`, `EVENT_NAME`, and `PUSH_SHA` and `TAG` for a push, or `VERSION`, `TARGET_REF`, `MSI_UPGRADE_VERSION` and `MSI_SMOKES` for a dispatch | Resolves the commit to build and fails on a tag that does not match the `Cargo.toml` version, or on a dispatch version that cannot run the MSI smokes |
+| `release-preflight.sh` (fixtures) | `<tag> <sha>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails on a tag that does not match the `Cargo.toml` version of the commit |
+| `require-secrets.sh` (fixtures) | `<name>...` | the named variables | Fails, and names them, when a signing secret is missing |
 | `check-minisign-pubkeys.sh` | none | `PANEFLOW_MINISIGN_PUBKEY`, `PANEFLOW_MINISIGN_PUBKEY_NEXT` | Fails when the update public key every binary embeds is empty or malformed; the `_NEXT` rotation slot may be empty |
 | `build-icons.sh` | none | | Regenerates the icons from the masters, on every leg before packaging |
 | `generate-crate-licenses.sh` | `<target> <out-file> [--metadata <json>] [--relay]` | | Writes `CRATE_LICENSES.md`, the license texts of the crates the target's binaries link, which every package must ship. `--relay` covers the relay alone |
@@ -494,14 +489,13 @@ the MCP helper was removed).
 | `bundle-tarball.sh` | `[version]` | `ARCH`, `TARGET` | Builds the `.tar.gz`; the version defaults to the one in `Cargo.toml` |
 | `bundle-appimage.sh` | `<version>` | `ARCH`, `TARGET` | Builds the `.AppImage` and its `.zsync` with the pinned `linuxdeploy` and `appimagetool` |
 | `bundle-server.sh` | `<version> <arch> <triple>` | | Builds the server and the relay `.tar.gz` in `target/server-bundle/` |
-| `sign-linux-packages.sh` (fixtures, unsigned paths) | `<triple>` | `GPG_PRIVATE_KEY`, `GPG_KEY_ID`, `GPG_PASSPHRASE`, `RELEASE_MODE` | Signs the `.deb` with `dpkg-sig` and the `.rpm` with `rpmsign`, then verifies both |
+| `sign-linux-packages.sh` (fixtures, refusals) | `<triple>` | `GPG_PRIVATE_KEY`, `GPG_KEY_ID`, `GPG_PASSPHRASE` | Signs the `.deb` with `dpkg-sig` and the `.rpm` with `rpmsign`, then verifies both |
 | `stage-linux-assets.sh` (fixtures) | `<version> <arch> <triple>` | | Copies the tarball, AppImage, `.deb` and `.rpm`, and those of the server and the relay, into `release-assets/` under their release names, with a `.sha256` each |
 | `stage-server-installer.sh` (fixtures) | `<version>` | `PANEFLOW_MINISIGN_PUBKEY`, `PANEFLOW_MINISIGN_PUBKEY_NEXT` | Writes the public keys into `packaging/server/install.sh` and stages it with `paneflow-server-latest.txt`, on the x86_64 leg |
 | `smoke-linux-package.sh` | `<ubuntu\|debian\|fedora\|opensuse\|arch> <version> <asset-dir>` | | Installs the x86_64 package as the distribution does and checks what it wrote. It runs as root and edits `/etc`: use a throwaway container |
 | `smoke-linux-server.sh` | `<ubuntu\|debian\|fedora> <version> <asset-dir>` | | Installs the server with `paneflow-server-install.sh`, from a local copy of the release signed with a throwaway key, and the relay with the package manager. It checks the refusals, `paneflow ls`, a team pane, and that no package overwrites another. Use a throwaway container |
 | `minisign-with-openssl.sh` | `new <dir>` or `sign <dir> <file> [name]` | | Makes a throwaway key and signs with it, for the smoke and the fixtures. Never for a release |
 | `resolve-previous-release.sh` (fixtures) | `<current-tag>` | `GH_TOKEN` | Writes `old_tag` and `old_version`, the newest stable release other than the current tag, to `$GITHUB_OUTPUT` |
-| `sign-update-e2e-tarball.sh` | `<new-asset-dir>` | `MINISIGN_SECRET_KEY` | Signs the new x86_64 tarball the way the publish job will |
 | `run-update-e2e.sh` | `<new-asset-dir> <old-asset-dir>` | `OLD_VERSION` | Runs `test-update-e2e.sh` from the old tarball to the new one |
 
 `sign-linux-packages.sh` keeps three constraints that cost a release each:
@@ -510,7 +504,7 @@ be forged; `rpmsign` reads `%__gpg /usr/bin/gpg` from `~/.rpmmacros`, because
 Ubuntu's rpm otherwise calls a `gpg2` that does not exist; and the signature
 is checked against a private rpm database (`rpm --dbpath`), because Ubuntu
 ships no initialized system one. A release without the key fails with
-"GPG signing failed: key not loaded"; only a dry-run skips the signature.
+"GPG signing failed: key not loaded".
 
 The package smoke on Ubuntu 22.04 runs `paneflow --version`: that is the run
 that proves the binary starts on glibc 2.35.
@@ -520,29 +514,27 @@ that proves the binary starts on glibc 2.35.
 | Script | Arguments | Environment | What it does |
 |---|---|---|---|
 | `check-xcode-metal.sh` | none | | Fails when the Command Line Tools, the SDK or the Metal compiler is missing |
-| `detect-macos-signing.sh` (fixtures) | none | the five `APPLE_*` secrets, `RELEASE_MODE` | Writes `signing_available` to `$GITHUB_OUTPUT`; a release without the secrets fails |
 | `verify-libghostty-macos.sh` | `--binary <macho> --notice <file>` | | The macOS twin of `verify-libghostty-package.sh` |
 | `bundle-macos.sh` | `--version <ver> --arch <aarch64\|x86_64> [--target-dir <path>]` | | Assembles `dist/PaneFlow.app` |
 | `sign-macos.sh` | `<app> [--entitlements <path>]` | `APPLE_DEVELOPER_CERT_P12`, `APPLE_DEVELOPER_CERT_PASSWORD`, `APPLE_TEAM_ID` | Signs the `.app` with the Developer ID and the hardened runtime |
 | `notarize-macos.sh` | `<app>` | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | Notarizes the `.app` and staples the ticket |
-| `create-dmg.sh` | `--version <ver> --arch <aarch64\|x86_64> [--app <path>]` | | Packs the `.app` into the `.dmg` |
-| `summarize-unsigned-macos.sh` | `<arch> <tag>` | | Writes the unsigned-build notice to the job summary |
+| `create-dmg.sh` | `--version <ver> --arch <aarch64\|x86_64> [--app <path>] [--trust <signed\|unsigned>]` | | Packs the `.app` into the `.dmg`; `signed`, the default, first requires a valid signature and a stapled ticket |
 | `stage-macos-assets.sh` | `<version> <arch>` | | Copies the `.dmg` into `release-assets/` with its `.sha256` |
+| `smoke-macos-dmg.sh` | `<version> <asset-dir> <signed\|unsigned>` | | Installs the app from the `.dmg`, checks what it holds, and removes it. `signed` also asks Gatekeeper. Use a throwaway Mac |
 
 ### Windows leg (`release-windows.yml`)
 
 Load the MSVC environment first (`scripts/msvc-dev-env.ps1 -Arch x64`). In
 Actions it writes the variables to `$GITHUB_ENV` and `$GITHUB_PATH`; run by
-hand, it only prints them, so set them in your shell yourself. The
-MSI chain runs only when the six `AZURE_*` secrets are present: Paneflow
-never ships an unsigned installer.
+hand, it only prints them, so set them in your shell yourself. An
+unsigned MSI exists only as an artifact of `test-packages.yml`: no workflow
+publishes one.
 
 | Script | Arguments | Environment | What it does |
 |---|---|---|---|
 | `check-windows-build-tools.ps1` | none | | Fails when `cl.exe`, `link.exe` or `signtool.exe` cannot be found |
-| `detect-windows-signing.sh` (fixtures) | none | the six `AZURE_*` secrets | Writes `signing_available` to `$GITHUB_OUTPUT` |
 | `build-windows-helpers.ps1` | `-Target <triple>` | | Builds the three embedded helpers, `paneflow-shim`, `paneflow-ai-hook` and `paneflow-resume`, under `release-min`, with no signing secret in the environment |
-| `stage-windows-helpers.ps1` | `-Target <triple>` | `AZURE_*` | Signs the helpers, copies them where `rust-embed` and WiX read them, writes `helpers_prepared` |
+| `stage-windows-helpers.ps1` | `-Target <triple> [-Sign]` | `AZURE_*` with `-Sign` | Signs the helpers with `-Sign`, and copies them where `rust-embed` and WiX read them |
 | `check-wix-helper-set.ps1` | `-Target <triple>` | | Fails when the WiX `HelperBinaries` list and the prepared helpers differ |
 | `preflight-wix.ps1` | none | | Finds WiX v3 (`cargo-wix` 0.3.9 has no WiX v4 backend) and adds it to `$GITHUB_PATH` |
 | `check-wix-per-machine.ps1` | none | | Fails when a per-machine MSI uses an HKCU key path outside a shortcut-only component |
@@ -554,27 +546,27 @@ never ships an unsigned installer.
 | `verify-msi-signature.ps1` | `-Tag <tag>` | | Requires `signtool verify /pa` to print "Successfully verified" |
 | `verify-windows-authenticode.ps1` | `-Target <triple>` | | Requires a valid Authenticode signature on every executable the MSI installs and on the MSI |
 | `stage-windows-assets.sh` (fixtures) | `<version>` | | Copies the MSI and the provenance report into `release-assets/` |
-| `summarize-skipped-msi.sh` | `<arch> <tag>` | | Writes the skipped-MSI notice to the job summary |
 | `download-release-msi.ps1` | `-Tag <vX.Y.Z\|latest> -Directory <dir>` | `GH_TOKEN`, `GITHUB_REPOSITORY` | Downloads a published MSI and its `.sha256` |
-| `smoke-msi.ps1` | `-Tag -MsiVersion -SmokeDir -BaselineDir` | `RELEASE_MODE` | Fresh install, upgrade from v0.8.0, update relay and uninstall of the MSI in `release-assets/` |
-| `smoke-msi-live-host.ps1` | `-SmokeDir -BaselineDir` | | Upgrades the latest published release while its host runs |
+| `smoke-msi.ps1` | `-Tag -MsiVersion -SmokeDir -BaselineDir [-Unsigned]` | | Fresh install, upgrade from v0.8.0, update relay and uninstall of the MSI in `release-assets/` |
+| `smoke-msi-live-host.ps1` | `-SmokeDir -BaselineDir [-Release]` | | Upgrades the latest published release while its host runs |
 
 The two MSI smokes install and remove Paneflow machine-wide. Run them on a
 throwaway Windows machine, never on a workstation that has Paneflow
 installed.
 
-### Every leg, summary and publication
+### Draft, tests and publication
 
 | Script | Arguments | Environment | What it does |
 |---|---|---|---|
-| `require-ci-verdict.sh` | `<sha> <ref>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails unless every required `Test` job is green on the commit |
+| `plan-package-tests.sh` (fixtures) | none | `SOURCE_RUN_ID`, `GITHUB_REF_TYPE`, `GITHUB_REF_NAME`, `GITHUB_REPOSITORY`, `GH_TOKEN` | Chooses the versions `test-packages.yml` tests. An unsigned MSI gets a version above the latest release |
+| `resolve-draft-release.sh` (fixtures) | `<tag>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Finds the single draft of the tag and the commit the tag points to |
+| `require-green-run.sh` (fixtures) | `<workflow file> <sha> <event>[:<ref>]...` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails unless the newest matching run of the workflow on the commit is a success |
 | `require-unpublished-release.sh` | `<tag>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails when the tag's release is already published |
-| `verify-release-digests.sh` | `<release-id> <asset-dir>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails when an asset of the draft differs from the file this run built, or is missing or extra |
-| `check-staged-assets.sh` (fixtures) | none | `RELEASE_MODE` | Fails when `release-assets/` is empty, except in a dry-run, where an unsigned leg stages nothing |
-| `release-dry-run-summary.sh` (fixtures) | `<tag> <built-ref> <asset-dir>` | | Writes the table of assets, sizes and SHA-256 to the job summary |
+| `verify-release-digests.sh` | `<release-id> <asset-dir or sha256sum file>` | `GITHUB_REPOSITORY`, `GH_TOKEN` | Fails when an asset of the draft differs from the built or tested file, or is missing or extra |
+| `check-staged-assets.sh` (fixtures) | none | | Fails when `release-assets/` is empty |
 | `require-tag-at-commit.sh` (fixtures) | `<tag> <sha>` | `GITHUB_REPOSITORY` | Fails when the tag no longer points at the commit the run built |
 | `sign-release-assets.sh` | `<asset-dir>` | `MINISIGN_SECRET_KEY` | Writes a `.minisig` next to every asset |
-| `install-minisign.sh` | `<install-dir>` | `GITHUB_PATH`, optional | Installs the pinned minisign as `<install-dir>/minisign`, checked against a pinned SHA-256, on Linux, macOS (arm64 only) and Windows (Git Bash). `sign-release-assets.sh` and `sign-update-e2e-tarball.sh` call it themselves |
+| `install-minisign.sh` | `<install-dir>` | `GITHUB_PATH`, optional | Installs the pinned minisign as `<install-dir>/minisign`, checked against a pinned SHA-256, on Linux, macOS (arm64 only) and Windows (Git Bash). `sign-release-assets.sh` calls it itself |
 
 ## Downstream packagers
 

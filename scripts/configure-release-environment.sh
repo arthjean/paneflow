@@ -106,7 +106,7 @@ show_status() {
     echo "1. Every secret already exists in the '$ENVIRONMENT' environment."
   fi
   if [ "${#to_delete[@]}" -gt 0 ]; then
-    echo "2. Only after a release.yml dry-run on main signs every leg with the environment copies, delete the repository copies:"
+    echo "2. Only after the draft of a prerelease tag is signed on every platform with the environment copies, delete the repository copies:"
     for name in "${to_delete[@]}"; do
       echo "   gh secret delete $name --repo $repo"
     done

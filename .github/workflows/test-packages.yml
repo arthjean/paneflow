@@ -1,0 +1,468 @@
+name: Test Packages
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+    inputs:
+      source-run-id:
+        description: "Release run whose files are tested, set by the Release workflow. Leave empty to build and test unsigned packages"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+env:
+  TRUST: ${{ inputs.source-run-id && 'signed' || 'unsigned' }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ !inputs.source-run-id && steps.scope.outputs.test == 'true' }}
+      test: ${{ steps.scope.outputs.test }}
+      run-id: ${{ inputs.source-run-id || github.run_id }}
+      version: ${{ steps.versions.outputs.version }}
+      msi-version: ${{ steps.versions.outputs.msi_version }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            packaging:
+              - '.github/actions/**'
+              - '.github/workflows/release-*.yml'
+              - '.github/workflows/test-packages.yml'
+              - 'assets/**'
+              - 'crates/paneflow-relay/Cargo.toml'
+              - 'crates/paneflow-server/Cargo.toml'
+              - 'native/paneflow-net-tailscale/**'
+              - 'packaging/**'
+              - 'scripts/{build,bundle,create,download,generate,preflight,smoke,stage}-*'
+              - 'scripts/check-{glibc-floor,staged-assets,windows-build-tools,wix-helper-set,xcode-metal}.*'
+              - 'scripts/verify-{libghostty,windows}-*'
+              - 'src-app/Cargo.toml'
+
+      - name: Decide whether to test the packages
+        id: scope
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          PACKAGING: ${{ steps.filter.outputs.packaging }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          test=true
+          if [ "$PULL_REQUEST" = true ] && [ "$PACKAGING" != true ]; then
+            test=false
+          elif [ "$PULL_REQUEST" = true ] && [ "$FROM_FORK" = true ]; then
+            echo "::notice::a fork cannot read the public update keys the packages embed; the nightly run tests this change once it is merged"
+            test=false
+          fi
+          echo "test=$test" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Choose the versions
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+        run: scripts/plan-package-tests.sh
+
+      - name: Upload the scripts for containers without Git
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-test-scripts
+          path: |
+            scripts/ci-retry-network.sh
+            scripts/minisign-with-openssl.sh
+            scripts/smoke-linux-package.sh
+            scripts/smoke-linux-server.sh
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    name: Build Linux
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      sha: ${{ github.sha }}
+      tag: v${{ needs.plan.outputs.version }}
+      signed: false
+
+  build-macos:
+    name: Build macOS
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      sha: ${{ github.sha }}
+      tag: v${{ needs.plan.outputs.version }}
+      signed: false
+
+  build-windows:
+    name: Build Windows
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      sha: ${{ github.sha }}
+      tag: v${{ needs.plan.outputs.version }}
+      msi_version: ${{ needs.plan.outputs.msi-version }}
+      signed: false
+
+  test-linux-package:
+    name: Install on ${{ matrix.name }}
+    needs: [plan, build-linux]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.test == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-linux.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04" }
+          - { distro: debian, name: Debian 12, image: "debian:bookworm-slim" }
+          - { distro: fedora, name: Fedora 40, image: "fedora:40" }
+          - { distro: opensuse, name: openSUSE Tumbleweed, image: "opensuse/tumbleweed" }
+          - { distro: arch, name: Arch Linux, image: "archlinux:base" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the test scripts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-test-scripts
+          path: ./ci-scripts
+
+      - name: Download the Linux x86_64 packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-x86_64-Linux
+          path: ./release-assets
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install the package and check what it wrote
+        env:
+          DISTRO: ${{ matrix.distro }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash ci-scripts/smoke-linux-package.sh "$DISTRO" "$VERSION" release-assets
+
+  test-linux-server:
+    name: Install the Server on ${{ matrix.name }} (${{ matrix.arch }})
+    needs: [plan, build-linux]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.test == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-linux.result) }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04", arch: x86_64, runs-on: ubuntu-24.04 }
+          - { distro: debian, name: Debian 12, image: "debian:bookworm-slim", arch: x86_64, runs-on: ubuntu-24.04 }
+          - { distro: fedora, name: Fedora 40, image: "fedora:40", arch: x86_64, runs-on: ubuntu-24.04 }
+          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04", arch: aarch64, runs-on: ubuntu-24.04-arm }
+          - { distro: fedora, name: Fedora 40, image: "fedora:40", arch: aarch64, runs-on: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the test scripts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-test-scripts
+          path: ./ci-scripts
+
+      - name: Download the Linux packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-assets-*-Linux
+          path: ./release-assets
+          merge-multiple: true
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install the server and the relay and check that they run
+        env:
+          DISTRO: ${{ matrix.distro }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash ci-scripts/smoke-linux-server.sh "$DISTRO" "$VERSION" release-assets
+
+  test-linux-update:
+    name: Update the Latest Release on Linux
+    needs: plan
+    if: inputs.source-run-id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the libraries the application links
+        run: |
+          scripts/ci-retry-network.sh sudo apt-get update
+          scripts/ci-retry-network.sh sudo apt-get install -y libxkbcommon-x11-0
+
+      - name: Download the new packages and their signatures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-{assets-x86_64-Linux,signatures}
+          path: ${{ runner.temp }}/new
+          merge-multiple: true
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Resolve the latest stable release
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/resolve-previous-release.sh "v$VERSION"
+
+      - name: Download the latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_TAG: ${{ steps.previous.outputs.old_tag }}
+        run: gh release download "$OLD_TAG" --pattern 'paneflow-*-x86_64.tar.gz' --dir "$RUNNER_TEMP/old"
+
+      - name: Update it to the new version
+        env:
+          OLD_VERSION: ${{ steps.previous.outputs.old_version }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          test -s "$RUNNER_TEMP/new/paneflow-$VERSION-x86_64.tar.gz.minisig"
+          scripts/run-update-e2e.sh "$RUNNER_TEMP/new" "$RUNNER_TEMP/old"
+
+      - name: Upload the logs of a failed update
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-update-logs
+          path: |
+            /tmp/paneflow-e2e/*.stdout
+            /tmp/paneflow-e2e/*.stderr
+            /tmp/paneflow-e2e/http-server.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  test-macos-package:
+    name: Install on macOS
+    needs: [plan, build-macos]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.test == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-macos.result) }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download the .dmg
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-aarch64-macOS
+          path: release-assets
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install the app and check what it holds
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/smoke-macos-dmg.sh "$VERSION" release-assets "$TRUST"
+
+  test-windows-package:
+    name: Install on Windows
+    needs: [plan, build-windows]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.test == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-windows.result) }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/fetch-libghostty
+
+      - name: Download the MSI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-x86_64-Windows
+          path: ./release-assets
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download the pinned v0.8.0 MSI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_DIR: ${{ runner.temp }}\paneflow-msi-baseline
+        run: ./scripts/download-release-msi.ps1 -Tag v0.8.0 -Directory $env:BASELINE_DIR
+
+      - name: Install, upgrade, relay an update, and uninstall
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          MSI_VERSION: ${{ needs.plan.outputs.msi-version }}
+          SMOKE_DIR: ${{ runner.temp }}\paneflow-msi-smoke
+          BASELINE_DIR: ${{ runner.temp }}\paneflow-msi-baseline
+        run: >-
+          ./scripts/smoke-msi.ps1 -Tag "v$env:VERSION" -MsiVersion $env:MSI_VERSION
+          -SmokeDir $env:SMOKE_DIR -BaselineDir $env:BASELINE_DIR
+          -Unsigned:($env:TRUST -eq 'unsigned')
+
+      - name: Upload the provenance of the installed binary and the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-package-logs
+          path: |
+            ${{ runner.temp }}\paneflow-msi-smoke\*.json
+            ${{ runner.temp }}\paneflow-msi-smoke\*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  test-windows-update:
+    name: Update the Latest Release on Windows
+    needs: [plan, build-windows]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.test == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-windows.result) }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download the MSI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-x86_64-Windows
+          path: ./release-assets
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download the MSI of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_DIR: ${{ runner.temp }}\paneflow-live-host-baseline
+        run: ./scripts/download-release-msi.ps1 -Tag latest -Directory $env:BASELINE_DIR
+
+      - name: Upgrade it while its server runs
+        env:
+          SMOKE_DIR: ${{ runner.temp }}\paneflow-msi-live-host
+          BASELINE_DIR: ${{ runner.temp }}\paneflow-live-host-baseline
+        run: >-
+          ./scripts/smoke-msi-live-host.ps1 -SmokeDir $env:SMOKE_DIR -BaselineDir $env:BASELINE_DIR
+          -Release:($env:TRUST -eq 'signed')
+
+      - name: Upload the logs of a failed upgrade
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-update-logs
+          path: ${{ runner.temp }}\paneflow-msi-live-host\*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  record-tested-files:
+    name: Record the Tested Files
+    needs:
+      - plan
+      - test-linux-package
+      - test-linux-server
+      - test-linux-update
+      - test-macos-package
+      - test-windows-package
+      - test-windows-update
+    if: >-
+      ${{ !cancelled() && inputs.source-run-id != '' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      !contains(needs.*.result, 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download every file of the release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-{assets-*,signatures}
+          path: release-assets
+          merge-multiple: true
+          run-id: ${{ needs.plan.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Write their SHA-256
+        working-directory: release-assets
+        run: sha256sum -- * | tee "$RUNNER_TEMP/tested-assets.sha256"
+
+      - name: Upload the list that Publish Release requires
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-assets
+          path: ${{ runner.temp }}/tested-assets.sha256
+          if-no-files-found: error
+          retention-days: 90
+
+  required:
+    name: "Required Checks: Test Packages"
+    needs:
+      - plan
+      - build-linux
+      - build-macos
+      - build-windows
+      - test-linux-package
+      - test-linux-server
+      - test-linux-update
+      - test-macos-package
+      - test-windows-package
+      - test-windows-update
+      - record-tested-files
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Every job succeeded or had nothing to check
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: scripts/require-jobs-success.sh --allow-skipped

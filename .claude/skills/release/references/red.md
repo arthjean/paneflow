@@ -4,7 +4,7 @@ Read the failed job's log (`gh run view <id> --log-failed`) before choosing a mo
 
 ## Where the failure sits decides the move
 
-**Before publication.** Confirm the release is absent or still a draft and neither `Publish Linux Packages` nor `Publish Homebrew Cask` has run for the tag. Only then can you fix and re-tag the same version (R8.3).
+**Before publication.** Confirm the release is absent or still a draft and `Publish Release` has not succeeded for the tag. Only then can you fix and re-tag the same version (R8.3).
 
 ```bash
 git tag -d "v$VERSION"
@@ -21,25 +21,25 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 
 | Evidence | Move |
 |---|---|
-| `ci-verdict` names a required `Test` job as `failure` | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches. Fix the source and re-tag only before publication. |
-| `ci-verdict` names a required job as `skipped` or `cancelled`, or times out | Run the command it prints, `gh workflow run test.yml --ref <tag>`, wait for it to go green, then `gh run rerun <id> --failed` on the release run. |
-| `preflight` fails on the tag or `target_ref` | Its message names the rule: a tag that is not `v` plus the `Cargo.toml` version, an abbreviated `target_ref`, or an MSI version that does not upgrade the latest release. Fix the input; no build ran. |
+| `preflight` fails on the tag | The tag is not `v` plus the `Cargo.toml` version. Delete the tag, fix the version, and tag again; no build ran. |
+| `Test` or `Audit` red on the tag | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches. Fix the source and re-tag. |
+| `Test Packages` red | The draft holds a package that does not install, run, or update. Fix the source and re-tag. For an infrastructure cause, `gh run rerun <id> --failed`. |
+| `Test Packages` never started | `Release` starts it after the draft. Read its `Start Test Packages` job, then `gh workflow run test-packages.yml --ref vX.Y.Z -f source-run-id=<Release run id>`. |
+| `Publish Release` refuses | Nothing was published. Its message names the workflow without a green run on the tag's commit, with its URL, or the asset that is not the tested file. Repair that run, then start `Publish Release` again. Files that differ from the tested ones mean the draft changed after its tests: delete it and re-run `Release`. |
 | Compile failure in a build leg | Reproduce locally with the exact `AGENTS.md` gate, fix the source, re-tag (before publication). |
 | Failure with no source cause: network fetch, runner crash, a known flaky test | `gh run rerun <id> --failed` once. A second identical failure needs diagnosis. Ignoring or deleting a test is never the fix. |
 | Other legs show `cancelled` | They were cancelled by the failed leg. Fix that one; check the cancelled legs on the next run. |
 | Missing or invalid signing secret | Read the matching `references/*-signing.md` and `references/signing-keys.md`. Restoring a secret is blocker 1 unless you can do it through `gh secret set` with a value you already hold. Never print a secret value. |
 | Runner stays queued | Check GitHub status and runner availability. A queue alone is no reason to cancel. |
-| Builds green, release stuck as draft | The asset verification step refused it. Compare expected names, sidecars, and uploads in its log; the fix is a source change, so re-tag. |
-| Smoke test or `Auto-update e2e` red on a dry run | A tag push skips these jobs, so they never block a publication. Read why the job went red before you tag. An infrastructure cause: `gh run rerun <id> --failed`. A real packaging defect: fix the source first. |
+| Builds green, `Draft Release` red | The asset verification step refused the upload. Compare expected names, sidecars, and uploads in its log; the fix is a source change, so re-tag. |
 | Signing, lintian, or GPG `::warning::` | Read it and the verification output. `ENOENT` from the rust-cache post step is noise; a signature or artifact warning is an open row. |
 
 ## Distribution workflows
 
 | Evidence | Move |
 |---|---|
-| Prerelease tag | Expected skip. |
-| Parent `release` run red | Repair the parent first. |
-| Parent green, downstream missing or its job skipped | Read the parent event and the downstream `if:` guard, then `gh workflow run publish-linux-packages.yml -f tag=vX.Y.Z` or `gh workflow run publish-homebrew.yml -f tag=vX.Y.Z`, and confirm the job ran with that resolved tag. |
+| Prerelease tag | Expected: `Publish Release` starts no channel. |
+| `Publish Release` green, channel run missing or red | Read its `Start the Package Channels` job, then `gh workflow run publish-linux-packages.yml -f tag=vX.Y.Z` or `gh workflow run publish-homebrew.yml -f tag=vX.Y.Z`. |
 | `Publish Homebrew Cask` 401 | Known transient: dispatch once with `-f tag=`. A second 401 is a deploy key problem, blocker 1. |
 | R2 sync 403 | A credential problem, blocker 1. An empty staging directory must never replace the public repository. |
 

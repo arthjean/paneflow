@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string] $SmokeDir,
-    [Parameter(Mandatory = $true)][string] $BaselineDir
+    [Parameter(Mandatory = $true)][string] $BaselineDir,
+    [switch] $Release
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,11 +61,11 @@ $upgradeCode = Get-MsiProperty -Path $candidate.FullName -Name 'UpgradeCode'
 $candidateVersion = Get-MsiProperty -Path $candidate.FullName -Name 'ProductVersion'
 $baselineVersion = Get-MsiProperty -Path $baseline.FullName -Name 'ProductVersion'
 if ((Get-MajorUpgradeVersion $candidateVersion) -le (Get-MajorUpgradeVersion $baselineVersion)) {
-    if ($env:GITHUB_EVENT_NAME -eq 'push') {
+    if ($Release) {
         Write-Host "::notice title=MSI upgrade smoke not applicable::Candidate MSI ProductVersion $candidateVersion does not upgrade the latest release $baselineVersion, so there is no upgrade over a live host to test for this tag."
         exit 0
     }
-    throw "Candidate MSI ProductVersion $candidateVersion does not upgrade the latest release $baselineVersion; dispatch the dry-run with msi_upgrade_version above $baselineVersion"
+    throw "Candidate MSI ProductVersion $candidateVersion does not upgrade the latest release $baselineVersion"
 }
 Write-Host "Upgrading $baselineVersion to $candidateVersion (UpgradeCode $upgradeCode)"
 

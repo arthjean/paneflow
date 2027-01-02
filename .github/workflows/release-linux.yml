@@ -11,12 +11,8 @@ on:
         description: "Release tag, v followed by the version"
         required: true
         type: string
-      mode:
-        description: "release for a tag push, dry-run for a dispatch"
-        required: true
-        type: string
       signed:
-        description: "True when the run may use the release environment and its signing secrets"
+        description: "True for a release, which signs with the secrets of the release environment; false builds unsigned packages to test"
         required: true
         type: boolean
     secrets:
@@ -27,8 +23,6 @@ on:
       GPG_PASSPHRASE:
         required: false
       GPG_KEY_ID:
-        required: false
-      MINISIGN_SECRET_KEY:
         required: false
 
 permissions:
@@ -43,7 +37,6 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.tag }}
-  RELEASE_MODE: ${{ inputs.mode }}
 
 jobs:
   build:
@@ -92,16 +85,6 @@ jobs:
             appstream
             imagemagick
             icnsutils
-
-      - name: Validate AppStream metainfo
-        run: |
-          appstreamcli validate \
-            --no-net \
-            --pedantic \
-            assets/io.github.arthurdev44.paneflow.metainfo.xml
-
-      - name: Verify AppStream release version freshness
-        run: scripts/check-appstream-version.sh
 
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
@@ -213,6 +196,7 @@ jobs:
           done
 
       - name: Sign .deb and .rpm with release key
+        if: inputs.signed
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -245,80 +229,10 @@ jobs:
       - name: Verify release artifacts staged
         run: scripts/check-staged-assets.sh
 
-      - name: Upload release artifacts (for smoke-test jobs)
+      - name: Upload the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-${{ matrix.arch }}-Linux
           path: release-assets/
           retention-days: 7
           compression-level: 0
-
-  auto-update-e2e:
-    name: Auto-update e2e (Linux x86_64)
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    if: inputs.signed && inputs.mode == 'dry-run'
-    environment: release
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.sha }}
-          fetch-depth: 1
-
-      - name: Install runtime libs the binary links (resolved at exec)
-        run: |
-          scripts/ci-retry-network.sh sudo apt-get update
-          scripts/ci-retry-network.sh sudo apt-get install -y libxkbcommon-x11-0
-
-      - name: Download NEW build artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-assets-x86_64-Linux
-          path: ${{ runner.temp }}/e2e-new
-
-      - name: Resolve previous stable release tag
-        id: prev_release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/resolve-previous-release.sh "$RELEASE_TAG"
-
-      - name: Download OLD release tarball
-        if: steps.prev_release.outputs.old_version != ''
-        env:
-          OLD_TAG: ${{ steps.prev_release.outputs.old_tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/e2e-old"
-          gh release download "$OLD_TAG" --pattern 'paneflow-*-x86_64.tar.gz' --dir "$RUNNER_TEMP/e2e-old"
-          ls -la "$RUNNER_TEMP/e2e-old"
-
-      - name: Sign NEW tarball for auto-update e2e
-        if: steps.prev_release.outputs.old_version != ''
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: scripts/sign-update-e2e-tarball.sh "$RUNNER_TEMP/e2e-new"
-
-      - name: Run auto-update e2e harness
-        if: steps.prev_release.outputs.old_version != ''
-        env:
-          OLD_VERSION: ${{ steps.prev_release.outputs.old_version }}
-        run: scripts/run-update-e2e.sh "$RUNNER_TEMP/e2e-new" "$RUNNER_TEMP/e2e-old"
-
-      - name: Self-bootstrap skip notice
-        if: steps.prev_release.outputs.old_version == ''
-        run: |
-          echo "::notice::No previous stable release published yet - auto-update e2e is a no-op for the first release. Will engage on the next tag cut."
-
-      - name: Upload e2e logs on failure
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: auto-update-e2e-logs-${{ github.run_id }}
-          path: |
-            /tmp/paneflow-e2e/*.stdout
-            /tmp/paneflow-e2e/*.stderr
-            /tmp/paneflow-e2e/http-server.log
-          retention-days: 7
-          if-no-files-found: warn

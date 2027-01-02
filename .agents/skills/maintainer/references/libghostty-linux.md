@@ -38,8 +38,9 @@ manifest pins the reviewed archive hash for each target.
   engine tests included, on x86_64 and ARM64.
 - `release-linux.yml` builds the four package formats and checks static linkage
   and the shipped notices with `scripts/verify-libghostty-package.sh`.
-  `release.yml` then installs the packages on each distribution. Nothing builds
-  the packages between two releases, so dispatch a release dry run before a tag.
+  `test-packages.yml` installs the packages on each distribution, every night
+  and on a pull request that touches the packaging, and again on the files of
+  a release before it is published.
 - `update-libghostty.yml` regenerates the bindings, rebuilds the archives through
   `build-libghostty.yml`, and fuzzes the result.
 

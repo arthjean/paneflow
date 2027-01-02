@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string] $Tag,
     [Parameter(Mandatory = $true)][string] $MsiVersion,
     [Parameter(Mandatory = $true)][string] $SmokeDir,
-    [Parameter(Mandatory = $true)][string] $BaselineDir
+    [Parameter(Mandatory = $true)][string] $BaselineDir,
+    [switch] $Unsigned
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $SmokeDir = (New-Item -ItemType Directory -Force -Path $SmokeDir).FullName
 $version = $Tag.TrimStart('v')
 $msiVersion = $MsiVersion.TrimStart('v')
-if ($env:RELEASE_MODE -eq 'release' -and $msiVersion -ne $version) {
+if (-not $Unsigned -and $msiVersion -ne $version) {
     throw "Published MSI ProductVersion '$msiVersion' must match release version '$version'"
 }
 if ($msiVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$') {
@@ -88,7 +89,12 @@ function Assert-MsiTrust {
 }
 
 Assert-MsiTrust -Msi $baselineMsi -Publisher $expectedPublisher -Label 'Pinned v0.8.0 MSI'
-Assert-MsiTrust -Msi $msi -Publisher $expectedPublisher -Label 'Candidate MSI'
+if ($Unsigned) {
+    Assert-Sha256Sidecar -Path $msi.FullName -Sidecar "$($msi.FullName).sha256" -Label 'Candidate MSI'
+}
+else {
+    Assert-MsiTrust -Msi $msi -Publisher $expectedPublisher -Label 'Candidate MSI'
+}
 
 $releaseReports = @(Get-ChildItem -LiteralPath 'release-assets' -Filter 'paneflow-*.libghostty-provenance.json' -File)
 if ($releaseReports.Count -ne 1) {
@@ -195,6 +201,10 @@ function Assert-InstalledServer {
     $legacy = Join-Path $installDir 'paneflow-host.exe'
     if (Test-Path -LiteralPath $legacy) {
         throw "$Label left the retired $legacy installed"
+    }
+    if ($Unsigned) {
+        Write-Host "$Label installed $reported, unsigned"
+        return
     }
     $publisherPattern = "(?:^|,\s*)O=$([regex]::Escape($expectedPublisher))(?:,|$)"
     $images = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -Filter '*.exe')

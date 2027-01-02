@@ -3,22 +3,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Dry-run semver (no v prefix, e.g. 0.2.12-rc.1)"
-        required: true
-        type: string
-      target_ref:
-        description: "Git ref to build from"
-        required: false
-        type: string
-        default: main
-      msi_upgrade_version:
-        description: "Optional x.y.z MSI ProductVersion used only by a dry-run upgrade smoke"
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -35,22 +19,13 @@ defaults:
     shell: bash -euo pipefail {0}
 
 env:
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
-  WINDOWS_MSI_VERSION: ${{ github.event_name == 'workflow_dispatch' && (inputs.msi_upgrade_version || inputs.version) || github.ref_name }}
-  RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'dry-run' || 'release' }}
-  SIGNED: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.ref == 'refs/heads/main' && (inputs.target_ref || 'main') == 'main') }}
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
   preflight:
-    name: Resolve the release commit and check its inputs
+    name: Check the Release Inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      sha: ${{ steps.resolve.outputs.sha }}
-      tag: ${{ env.RELEASE_TAG }}
-      mode: ${{ env.RELEASE_MODE }}
-      msi_version: ${{ env.WINDOWS_MSI_VERSION }}
-      signed: ${{ env.SIGNED }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -58,18 +33,11 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: scripts
 
-      - name: Resolve the commit and check tag, version and MSI inputs
-        id: resolve
+      - name: Require the tag to match the Cargo.toml version
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          PUSH_SHA: ${{ github.sha }}
-          TAG: ${{ github.ref_name }}
-          TARGET_REF: ${{ inputs.target_ref }}
-          VERSION: ${{ inputs.version }}
-          MSI_UPGRADE_VERSION: ${{ inputs.msi_upgrade_version }}
-          MSI_SMOKES: ${{ env.SIGNED }}
-        run: scripts/release-preflight.sh
+          RELEASE_SHA: ${{ github.sha }}
+        run: scripts/release-preflight.sh "$RELEASE_TAG" "$RELEASE_SHA"
 
       - name: Verify minisign public keys
         env:
@@ -77,68 +45,28 @@ jobs:
           PANEFLOW_MINISIGN_PUBKEY_NEXT: ${{ vars.PANEFLOW_MINISIGN_PUBKEY_NEXT }}
         run: scripts/check-minisign-pubkeys.sh
 
-      - name: Upload the package smoke scripts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-ci-scripts
-          path: |
-            scripts/ci-retry-network.sh
-            scripts/minisign-with-openssl.sh
-            scripts/smoke-linux-package.sh
-            scripts/smoke-linux-server.sh
-          if-no-files-found: error
-          retention-days: 7
-
-  ci-verdict:
-    name: Test verdict on the release commit
-    needs: preflight
-    runs-on: ubuntu-24.04
-    timeout-minutes: 65
-    permissions:
-      actions: read
-      checks: read
-      contents: read
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.preflight.outputs.sha }}
-          sparse-checkout: |
-            .github/workflows
-            scripts
-
-      - name: Require every Test job to be success
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
-          RESUME_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.target_ref || 'main') || github.ref_name }}
-        run: scripts/require-ci-verdict.sh "$RELEASE_SHA" "$RESUME_REF"
-
   linux:
     name: Linux
     needs: preflight
     uses: ./.github/workflows/release-linux.yml
     with:
-      sha: ${{ needs.preflight.outputs.sha }}
-      tag: ${{ needs.preflight.outputs.tag }}
-      mode: ${{ needs.preflight.outputs.mode }}
-      signed: ${{ needs.preflight.outputs.signed == 'true' }}
+      sha: ${{ github.sha }}
+      tag: ${{ github.ref_name }}
+      signed: true
     secrets:
       POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
       GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-      MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
 
   macos:
     name: macOS
     needs: preflight
     uses: ./.github/workflows/release-macos.yml
     with:
-      sha: ${{ needs.preflight.outputs.sha }}
-      tag: ${{ needs.preflight.outputs.tag }}
-      mode: ${{ needs.preflight.outputs.mode }}
-      signed: ${{ needs.preflight.outputs.signed == 'true' }}
+      sha: ${{ github.sha }}
+      tag: ${{ github.ref_name }}
+      signed: true
     secrets:
       POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
       APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
@@ -152,11 +80,10 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/release-windows.yml
     with:
-      sha: ${{ needs.preflight.outputs.sha }}
-      tag: ${{ needs.preflight.outputs.tag }}
-      mode: ${{ needs.preflight.outputs.mode }}
-      msi_version: ${{ needs.preflight.outputs.msi_version }}
-      signed: ${{ needs.preflight.outputs.signed == 'true' }}
+      sha: ${{ github.sha }}
+      tag: ${{ github.ref_name }}
+      msi_version: ${{ github.ref_name }}
+      signed: true
     secrets:
       POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -166,123 +93,9 @@ jobs:
       AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
       AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
 
-  smoke-linux:
-    name: Smoke test - ${{ matrix.name }}
-    if: github.event_name == 'workflow_dispatch'
-    needs: linux
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    container: ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - distro: ubuntu
-            name: Ubuntu 22.04 (.deb postinst)
-            image: ubuntu:22.04
-          - distro: fedora
-            name: Fedora 40 (.rpm postinst)
-            image: fedora:40
-          - distro: debian
-            name: Debian 12 (.deb postinst)
-            image: debian:bookworm-slim
-          - distro: opensuse
-            name: openSUSE Tumbleweed (.rpm postinst)
-            image: opensuse/tumbleweed
-          - distro: arch
-            name: Arch Linux (tar.gz binary, no native PKGBUILD)
-            image: archlinux:base
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Download the package smoke scripts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-ci-scripts
-          path: ./ci-scripts
-
-      - name: Download the built Linux x86_64 packages
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-assets-x86_64-Linux
-          path: ./release-assets
-
-      - name: Install the package and check what it wrote
-        env:
-          DISTRO: ${{ matrix.distro }}
-          TAG: ${{ env.RELEASE_TAG }}
-        run: bash ci-scripts/smoke-linux-package.sh "$DISTRO" "${TAG#v}" release-assets
-
-  smoke-linux-server:
-    name: Smoke test - server and relay on ${{ matrix.name }} (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch'
-    needs: linux
-    runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 15
-    container: ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04", arch: x86_64, runs-on: ubuntu-24.04 }
-          - { distro: debian, name: Debian 12, image: "debian:bookworm-slim", arch: x86_64, runs-on: ubuntu-24.04 }
-          - { distro: fedora, name: Fedora 40, image: "fedora:40", arch: x86_64, runs-on: ubuntu-24.04 }
-          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04", arch: aarch64, runs-on: ubuntu-24.04-arm }
-          - { distro: fedora, name: Fedora 40, image: "fedora:40", arch: aarch64, runs-on: ubuntu-24.04-arm }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Download the package smoke scripts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-ci-scripts
-          path: ./ci-scripts
-
-      - name: Download the built Linux packages
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: release-assets-*-Linux
-          path: ./release-assets
-          merge-multiple: true
-
-      - name: Install the server and the relay and check that they run
-        env:
-          DISTRO: ${{ matrix.distro }}
-          TAG: ${{ env.RELEASE_TAG }}
-        run: bash ci-scripts/smoke-linux-server.sh "$DISTRO" "${TAG#v}" release-assets
-
-  dry-run-summary:
-    name: Dry-run artifact summary
-    if: github.event_name == 'workflow_dispatch'
-    needs: [preflight, linux, macos, windows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.preflight.outputs.sha }}
-          sparse-checkout: scripts
-
-      - name: Download all release-assets-* workflow artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: release-assets
-          pattern: release-assets-*
-          merge-multiple: true
-
-      - name: Render artifact + SHA-256 table to job summary
-        env:
-          DRYRUN_TAG: ${{ env.RELEASE_TAG }}
-          DRYRUN_REF: ${{ inputs.target_ref || 'main' }} at ${{ needs.preflight.outputs.sha }}
-        run: scripts/release-dry-run-summary.sh "$DRYRUN_TAG" "$DRYRUN_REF" release-assets
-
-  release:
-    name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, ci-verdict, linux, macos, windows]
+  draft:
+    name: Draft Release
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
@@ -293,12 +106,12 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          ref: ${{ needs.preflight.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Require the tag to still point at the built commit
         env:
-          RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
+          RELEASE_SHA: ${{ github.sha }}
         run: scripts/require-tag-at-commit.sh "$RELEASE_TAG" "$RELEASE_SHA"
 
       - name: Refuse a release that is already published
@@ -326,6 +139,14 @@ jobs:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: scripts/sign-release-assets.sh release-assets
 
+      - name: Upload the signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signatures
+          path: release-assets/*.minisig
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Create the draft GitHub Release and upload the assets
         id: draft
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
@@ -346,10 +167,17 @@ jobs:
         with:
           subject-path: release-assets/*
 
-      - name: Publish the verified and attested release
+  start-package-tests:
+    name: Start Test Packages
+    needs: draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Test the files of the draft
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release edit "${RELEASE_TAG}" --draft=false
+          RUN_ID: ${{ github.run_id }}
+        run: gh workflow run test-packages.yml --ref "$RELEASE_TAG" --field source-run-id="$RUN_ID"

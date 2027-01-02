@@ -4,18 +4,12 @@ set -euo pipefail
 if [ "$#" -ne 1 ]; then
   echo "usage: sign-linux-packages.sh <rust-target-triple>" >&2
   echo "  signs and verifies target/<triple>/debian/*.deb and target/<triple>/generate-rpm/*.rpm" >&2
-  echo "  environment: GPG_PRIVATE_KEY, GPG_KEY_ID (40 hex), GPG_PASSPHRASE (may be empty), RELEASE_MODE (release or dry-run)" >&2
+  echo "  environment: GPG_PRIVATE_KEY, GPG_KEY_ID (40 hex), GPG_PASSPHRASE (may be empty)" >&2
   exit 2
 fi
 TARGET="$1"
-RELEASE_MODE="${RELEASE_MODE:-release}"
-GITHUB_REF="${GITHUB_REF:-this ref}"
 
 if [ -z "${GPG_PRIVATE_KEY:+set}" ] || [ -z "${GPG_KEY_ID:+set}" ]; then
-  if [ "${RELEASE_MODE}" = "dry-run" ]; then
-    echo "::warning title=GPG signing skipped::Signing secrets unavailable on ${GITHUB_REF}: building unsigned dry-run artifacts"
-    exit 0
-  fi
   echo "::error title=GPG signing::GPG signing failed: key not loaded"
   echo "::error::GPG_PRIVATE_KEY and/or GPG_KEY_ID secrets are not populated." >&2
   exit 1

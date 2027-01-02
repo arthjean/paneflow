@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string] $Target
+    [Parameter(Mandatory = $true)][string] $Target,
+    [switch] $Sign
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,8 +17,10 @@ foreach ($name in @('paneflow-shim.exe', 'paneflow-ai-hook.exe', 'paneflow-resum
   if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
     throw "Expected helper artifact missing: $artifact"
   }
-  pwsh -NoProfile -File ./scripts/sign-windows.ps1 -InputFile $artifact
-  if ($LASTEXITCODE -ne 0) { throw "Signing failed for $artifact (exit $LASTEXITCODE)" }
+  if ($Sign) {
+    pwsh -NoProfile -File ./scripts/sign-windows.ps1 -InputFile $artifact
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed for $artifact (exit $LASTEXITCODE)" }
+  }
   Copy-Item -LiteralPath $artifact -Destination (Join-Path $embedDir $name) -Force
 }
 
@@ -46,4 +49,3 @@ foreach ($name in @('paneflow-ai-hook.exe', 'paneflow-resume.exe')) {
     -Force
 }
 
-"helpers_prepared=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

@@ -6,11 +6,10 @@ PaneFlow Windows release pipeline, which signs with Azure Artifact Signing
 `release.yml`) reads the six `AZURE_*` secrets of the `release` environment.
 With them, it signs the embedded helpers, `paneflow.exe`, and
 `paneflow-server.exe` before WiX packages them, then signs the final `.msi`
-produced by `cargo wix`. When a secret is missing, the leg still builds the
-app but skips MSI packaging, signing, and staging. A tag-push release then
-fails at `Verify release artifacts staged`, so the whole release stops; only
-a `workflow_dispatch` dry-run continues without a Windows installer. We do
-not ship unsigned Windows installers.
+produced by `cargo wix`. When a secret is missing, the release
+fails before it builds. `test-packages.yml` calls the same workflow unsigned,
+and its `.msi` stays a workflow artifact: we do not ship unsigned Windows
+installers.
 
 This document is operator-only. Application code never reads from any of
 the secrets described here.
@@ -138,17 +137,13 @@ repository. Update them whenever any of the values below change.
    > (matches Microsoft's `metadata.json` field
    > `CertificateProfileName`). Keep the longer name when populating the
    > secret.
-6. **Dry-run from `main`.** Do not push a test tag: `release-preflight.sh`
-   refuses a tag that differs from the `Cargo.toml` version, and a tag that
-   matches publishes a release. Dispatch `release.yml` from `main` instead
-   (Actions → `release` → "Run workflow", building `main`), with a `version`
-   or `msi_upgrade_version` above the latest published release, which a
-   signed dispatch requires. Only a dispatch from `main` that builds `main`
-   receives the `release` environment secrets. Watch the Windows leg: the
+6. **Sign a prerelease tag.** Only a `v*` tag signs. Bump `Cargo.toml` to an
+   `-rc.N` version and push its tag: `release.yml` signs every platform and
+   stops at a draft that no user sees. Watch the Windows leg: the
    `Sign Windows executable` step must complete before `Produce MSI`, and the
    `Verify MSI signature` step must emit the literal string
    `Successfully verified` - that is AC-6. Download the resulting
-   `paneflow-X.Y.Z-x86_64-pc-windows-msvc.msi` from the run's artifacts and
+   `paneflow-X.Y.Z-x86_64-pc-windows-msvc.msi` from the draft and
    on a clean Windows 11 VM confirm both the installed
    `%ProgramFiles%\PaneFlow\paneflow.exe` and the MSI report a valid
    Authenticode signature for `O=Strivex`. New publishers build SmartScreen
@@ -189,7 +184,7 @@ This is the principal reason Azure Trusted Signing was chosen over a
 
 | Failure | Symptom | Recovery |
 |---|---|---|
-| **Timestamp server outage (Azure)** | `signtool sign` exits non-zero against `acs.microsoft.com`. | `sign-windows.ps1` automatically retries against `digicert.com` then `sectigo.com` (5 s backoff between attempts). If all 3 fail, the Windows leg fails and the release blocks before a Windows installer is published. After the outage clears, use "Re-run failed jobs" on the tag's run: a `workflow_dispatch` run is a dry-run that publishes nothing. |
+| **Timestamp server outage (Azure)** | `signtool sign` exits non-zero against `acs.microsoft.com`. | `sign-windows.ps1` automatically retries against `digicert.com` then `sectigo.com` (5 s backoff between attempts). If all 3 fail, the Windows leg fails and the release blocks before a Windows installer is published. After the outage clears, use "Re-run failed jobs" on the tag's run. |
 | **Service principal secret expired** | `AADSTS7000215 Invalid client secret`. | Rotate per §4 above, then use "Re-run failed jobs" on the tag's run. |
 | **Cert profile deleted** | `CertificateProfile not found`. | Recreate the profile with the same name (`PaneFlow-Release`) in Azure Portal → Trusted Signing. The next sign picks up a fresh leaf via ACME. |
 | **Azure subscription suspended / billing issue** | Sign step fails before the MSI is staged as a release asset. | Resolve billing in Azure Portal → Cost Management, then use "Re-run failed jobs" on the tag's run. |
