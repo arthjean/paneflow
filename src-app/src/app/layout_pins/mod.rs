@@ -376,9 +376,12 @@ impl Rig {
         f: impl FnOnce(&mut PaneFlowApp, &mut Window, &mut Context<PaneFlowApp>) -> R,
     ) -> R {
         let app = self.app.clone();
-        let result = self
-            .cx
-            .update(|window, cx| app.update(cx, |app, cx| f(app, window, cx)));
+        let result = self.cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.settle_layout_focus(window, cx);
+                f(app, window, cx)
+            })
+        });
         self.cx.run_until_parked_with_frame();
         if !self.has_quit() {
             self.sync();
@@ -511,7 +514,9 @@ impl Rig {
 
     pub(crate) fn focus(&mut self, name: &str) {
         let pane = self.pane(name);
+        let app = self.app.clone();
         self.cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.settle_layout_focus(window, cx));
             let handle = pane.read(cx).focus_handle(cx);
             handle.focus(window, cx);
         });

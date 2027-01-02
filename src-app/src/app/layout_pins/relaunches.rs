@@ -140,7 +140,7 @@ impl Bench {
                 let shown: Vec<_> = windows.iter().map(|window| self.shown_in(window)).collect();
                 panic!(
                     "never: {what}\nserver: {:?}\nwindows: {shown:?}",
-                    self.shown_by_the_server()
+                    self.shown_by_the_server_if_any()
                 );
             }
             std::thread::sleep(PAUSE);
@@ -515,7 +515,7 @@ fn typed_text_reaches_the_program_after(moved: Moved, opened: Opened, cx: &mut T
     }
     assert_eq!(workspace_of_the_surface(&bench), beta.0);
 
-    bench.rig.cx.update(|window, cx| {
+    bench.rig.act(|_, window, cx| {
         window.activate_window();
         view.read(cx).focus_handle(cx).focus(window, cx);
     });
@@ -992,7 +992,7 @@ fn a_folder_opened_in_the_window_reads_what_is_typed_under_the_id_of_the_server(
     assert_eq!(context.tab_id, Some(opened.tabs[0].id.0));
     assert_eq!(named, [Some(opened.id.0)]);
 
-    bench.rig.cx.update(|window, cx| {
+    bench.rig.act(|_, window, cx| {
         window.activate_window();
         view.read(cx).focus_handle(cx).focus(window, cx);
     });
