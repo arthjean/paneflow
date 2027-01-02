@@ -11,16 +11,17 @@ git -C ../paneflow-web log --oneline -3 --grep='chore(release): publish Paneflow
 git -C ../paneflow-web show --stat <previous-sync-commit>
 ```
 
-Surfaces that move on every release:
+The site ships in English only: one `messages/en.json`, one MDX file per page.
+
+Surface that moves on every release:
 
 - `src/lib/release.ts`: `LATEST_VERSION`, the single source for every download URL.
-- `messages/*.json`, all six locales: the hero `availability` line, translated, edited in place (key order is contractual for `check:i18n`; FR copy says "Espaces de travail", never "Workspace").
-- `content/docs/installation/windows*.mdx`, six files: the version appears several times in each, and `check:semantic` fails until every one matches `LATEST_VERSION`.
 
 Surfaces that move when the release changed them:
 
-- `content/docs/configuration/schema*.mdx`: a row per new or changed key of `../paneflow/schemas/paneflow.schema.json` (`check:docs` enforces coverage). Write each row from the key's `description` in that schema and from the code that reads it.
-- `content/docs/features*.mdx` and other docs pages whose described behavior changed. Trace each claim to the release ledger or `../paneflow/README.md`. Edit the EN source and its locale twins in the same commit, bump `dateModified`, keep `lastSyncedFrom`.
+- `messages/en.json`: the home page `news` line (`New in vX.Y.Z:` and its text), for a release with a headline feature. A patch release leaves it alone. Edit in place: key order is editorial.
+- `content/docs/configuration/schema.mdx`: a row per new or changed key of `../paneflow/schemas/paneflow.schema.json` (`check:docs` enforces coverage). Write each row from the key's `description` in that schema and from the code that reads it. Keys marked **Unreleased** that this release ships become **Available since vX.Y.Z.**, and the sentence at the top that names the last release moves with them.
+- Any other page under `content/docs/` whose described behavior changed. Trace each claim to the release ledger or `../paneflow/README.md`, and bump `dateModified`. Several pages name the version they describe (`git -C ../paneflow-web grep -nE "Paneflow [0-9]+\.[0-9]+\.[0-9]+" -- content/docs`): move that number only on a page you checked against this release.
 - `src/lib/commands-reference.ts` for new keybinding actions.
 
 Paneflow is GPL-3.0-or-later in all copy; no em dash glyph.
@@ -60,7 +61,7 @@ curl -fsSL https://paneflow.dev/changelog.md | sed -n '/^## vX\.Y\.Z\b/,/^## v/p
 
 If the GitHub notes change after this point, sync, commit `data/releases.json`, and push again: editing them on GitHub alone no longer updates the site.
 
-The release stops there. Do not run `bun run check:seo` against production or `scripts/post-deploy-i18n-check.sh`, and do not change the site's SEO tooling during a release: Arthur owns those checks and runs them himself.
+The release stops there. Do not run `bun run check:seo` against production, and do not change the site's SEO tooling during a release: Arthur owns those checks and runs them himself.
 
 Run `bun run indexnow` only when public URLs were added or removed.
 
