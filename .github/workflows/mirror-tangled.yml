@@ -39,5 +39,5 @@ jobs:
           printf '%s\n' "$TANGLED_HOST_KEY" > "$ssh_dir/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
           git clone --bare --quiet "https://github.com/${REPO_SLUG}.git" source.git
-          git -C source.git push --porcelain "$TANGLED_URL" refs/heads/main:refs/heads/main 'refs/tags/*:refs/tags/*'
+          git -C source.git push --porcelain "$TANGLED_URL" refs/heads/main:refs/heads/main '+refs/tags/*:refs/tags/*'
           rm -rf "$ssh_dir"
