@@ -703,7 +703,12 @@ jobs:
           paneflow="$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow"
           "$paneflow" host start
           fixture="$GITHUB_WORKSPACE/target/aarch64-apple-darwin/release/paneflow-session-fixture"
-          "$paneflow" send --submit "session:$(cat fixture-session.txt)" "$fixture idle" > fixture-sent.json
+          deadline=$((SECONDS + 60))
+          until "$paneflow" send --submit "session:$(cat fixture-session.txt)" "$fixture idle" > fixture-sent.json 2> fixture-refused.txt; do
+            cat fixture-refused.txt >&2
+            grep -q 'is still starting' fixture-refused.txt && (( SECONDS < deadline )) || exit 1
+            sleep 1
+          done
 
       - name: Launch .app and capture screenshot
         run: |
@@ -1209,8 +1214,17 @@ jobs:
           $session | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $home_dir 'session.json') -Encoding utf8
           & $exe host start
           if ($LASTEXITCODE -ne 0) { throw 'The isolated server could not start' }
-          & $exe send --submit "session:$sessionId" "$fixtureExe idle" | Set-Content fixture-sent.json
-          if ($LASTEXITCODE -ne 0) { throw 'The fixture could not be typed into the restored terminal' }
+          $deadline = (Get-Date).AddSeconds(60)
+          while ($true) {
+            & $exe send --submit "session:$sessionId" "$fixtureExe idle" 2> fixture-refused.txt | Set-Content fixture-sent.json
+            if ($LASTEXITCODE -eq 0) { break }
+            $refused = Get-Content -Raw fixture-refused.txt
+            Write-Output $refused
+            if ($refused -notmatch 'is still starting' -or (Get-Date) -ge $deadline) {
+              throw 'The fixture could not be typed into the restored terminal'
+            }
+            Start-Sleep -Seconds 1
+          }
 
       - name: Launch paneflow.exe and capture screenshot
         shell: pwsh
