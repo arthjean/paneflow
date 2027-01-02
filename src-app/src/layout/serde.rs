@@ -110,7 +110,8 @@ mod tests {
 
     #[gpui::test]
     fn a_zoomed_tab_is_written_with_every_pane(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let (a, b, c, d) = (test_pane(cx), test_pane(cx), test_pane(cx), test_pane(cx));
 
         let flat = LayoutTree::new_split(

@@ -13,7 +13,7 @@ fn numbered(lines: usize) -> String {
 
 fn reveal(view: &Entity<CodeView>, cx: &mut VisualTestContext, reveal: FileReveal) {
     view.update(cx, |view, cx| view.reveal(reveal, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     frame(view, cx);
 }
 
@@ -25,7 +25,8 @@ fn centre_line(view: &CodeView) -> f64 {
 
 #[gpui::test]
 fn a_requested_line_is_centred_highlighted_and_holds_the_caret(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/reveal.rs", &numbered(300));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/reveal.rs", &numbered(300));
+    let cx = &mut cx;
     reveal(
         &view,
         cx,
@@ -61,7 +62,8 @@ fn a_requested_line_is_centred_highlighted_and_holds_the_caret(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_range_highlights_every_line_it_spans(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/range.rs", &numbered(300));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/range.rs", &numbered(300));
+    let cx = &mut cx;
     reveal(
         &view,
         cx,
@@ -80,7 +82,8 @@ fn a_range_highlights_every_line_it_spans(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_line_past_the_end_reveals_the_last_line(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/past.rs", &numbered(50));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/past.rs", &numbered(50));
+    let cx = &mut cx;
     reveal(&view, cx, FileReveal::line(9_999));
     view.read_with(cx, |view, _| {
         let last = view.document().expect("doc").line_count() - 1;
@@ -91,7 +94,8 @@ fn a_line_past_the_end_reveals_the_last_line(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn reopening_with_another_line_moves_the_highlight(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/again.rs", &numbered(300));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/again.rs", &numbered(300));
+    let cx = &mut cx;
     reveal(&view, cx, FileReveal::line(20));
     reveal(&view, cx, FileReveal::line(250));
     view.read_with(cx, |view, _| {
@@ -102,7 +106,8 @@ fn reopening_with_another_line_moves_the_highlight(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_keystroke_a_click_or_a_scroll_clears_the_highlight(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/dismiss.rs", &numbered(300));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/dismiss.rs", &numbered(300));
+    let cx = &mut cx;
     reveal(&view, cx, FileReveal::line(120));
     view.update_in(cx, |view, window, cx| {
         view.replace_text_in_range(None, "x", window, cx)
@@ -118,7 +123,7 @@ fn a_keystroke_a_click_or_a_scroll_clears_the_highlight(cx: &mut TestAppContext)
         click_count: 1,
         first_mouse: false,
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(view.read_with(cx, |view, _| view.revealed_lines()), None);
 
     reveal(&view, cx, FileReveal::line(120));
@@ -129,13 +134,14 @@ fn a_keystroke_a_click_or_a_scroll_clears_the_highlight(cx: &mut TestAppContext)
         touch_phase: TouchPhase::Moved,
         ..Default::default()
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(view.read_with(cx, |view, _| view.revealed_lines()), None);
 }
 
 #[gpui::test]
 fn a_remembered_position_brings_back_the_scroll_and_the_caret(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/memory.rs", &numbered(400));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/memory.rs", &numbered(400));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.restore_position(FilePosition {
             scroll_line: 150.0,
@@ -144,7 +150,7 @@ fn a_remembered_position_brings_back_the_scroll_and_the_caret(cx: &mut TestAppCo
         });
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| {
         assert_eq!(view.scroll_rows(), 150.0);
         assert_eq!(view.cursor_line_column(), (161, 5));
@@ -155,7 +161,8 @@ fn a_remembered_position_brings_back_the_scroll_and_the_caret(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_file_that_shrank_brings_the_position_back_to_its_last_line(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/shrunk.rs", &numbered(30));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/shrunk.rs", &numbered(30));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.restore_position(FilePosition {
             scroll_line: 900.0,
@@ -164,7 +171,7 @@ fn a_file_that_shrank_brings_the_position_back_to_its_last_line(cx: &mut TestApp
         });
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| {
         let last = view.document().expect("doc").line_count() - 1;
         assert_eq!(view.cursor_row(), last);
@@ -174,7 +181,8 @@ fn a_file_that_shrank_brings_the_position_back_to_its_last_line(cx: &mut TestApp
 
 #[gpui::test]
 fn a_requested_line_wins_over_the_remembered_position(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/wins.rs", &numbered(400));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/wins.rs", &numbered(400));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.restore_position(FilePosition {
             scroll_line: 10.0,
@@ -183,7 +191,7 @@ fn a_requested_line_wins_over_the_remembered_position(cx: &mut TestAppContext) {
         });
         view.reveal(FileReveal::line(300), cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     frame(&view, cx);
     view.read_with(cx, |view, _| {
         assert_eq!(view.cursor_row(), 299);

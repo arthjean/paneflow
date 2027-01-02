@@ -118,7 +118,7 @@ fn detach_lonely_windows_console_for_gui_launch(is_scriptable_invocation: bool) 
     }
 }
 
-const DEFAULT_LOG_FILTER: &str = "warn,gpui_wgpu::wgpu_context=info,wgpu_hal=off,naga=warn,gpui_apple::text_system=error,zbus=warn,zbus::proxy=error,tracing::span=warn";
+const DEFAULT_LOG_FILTER: &str = "warn,gpui_renderer_wgpu::wgpu_context=info,wgpu_hal=off,naga=warn,gpui_platform_apple::text_system=error,zbus=warn,zbus::proxy=error,tracing::span=warn";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const DESKTOP_MALLOC_ARENAS: i32 = 2;
@@ -152,9 +152,9 @@ fn main_window_titlebar() -> gpui::TitlebarOptions {
 
 fn open_main_window<V: Render + 'static>(
     cx: &mut App,
-    config: &paneflow_config::schema::PaneFlowConfig,
-    mount: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> anyhow::Result<()> {
+    config: paneflow_config::schema::PaneFlowConfig,
+    mount: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<V>>> {
     let bounds = crate::window_state::initial_bounds(cx);
     let decorations = match config.window_decorations.as_deref() {
         Some("server") => WindowDecorations::Server,
@@ -176,32 +176,31 @@ fn open_main_window<V: Render + 'static>(
         window_min_size: Some(crate::window_state::minimum_size()),
         window_decorations: Some(decorations),
         titlebar: Some(titlebar_options),
-        window_background: crate::app::constants::initial_window_background(config),
+        window_background: crate::app::constants::initial_window_background(&config),
         app_id: Some("paneflow".into()),
         icon: crate::app_icon::window_icon(config.resolved_app_icon()),
         ..crate::frame_policy::paced_window_options()
     };
-    cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         crate::app_icon::apply_to_window(window, config.resolved_app_icon());
         #[cfg(target_os = "windows")]
         if crate::app::constants::windows_supports_system_backdrop() {
             crate::window_chrome::backdrop::apply_system_backdrop(
                 window,
                 crate::theme::active_palette().background.l > 0.5,
-                crate::window_chrome::frame_backdrop(config, window).is_blended(),
+                crate::window_chrome::frame_backdrop(&config, window).is_blended(),
             );
         }
         #[cfg(target_os = "linux")]
         crate::window_chrome::linux_backdrop::sync_window_backdrop(
             window,
-            crate::window_chrome::frame_backdrop(config, window).is_blended(),
+            crate::window_chrome::frame_backdrop(&config, window).is_blended(),
             cx,
         );
 
         startup_trace::mark("window_created");
         mount(window, cx)
     })
-    .map(|_| ())
 }
 
 pub(crate) fn run() {
@@ -328,45 +327,55 @@ pub(crate) fn run() {
             .for_each(|link| crate::app::workspace_links::open_once_shown(link));
     });
     application.run(move |cx: &mut App| {
-            startup_trace::mark("gpui_app_ready");
-            let config = paneflow_config::loader::load_config();
-            startup_trace::mark("config_loaded");
-            crate::theme::set_adaptive_palette(config.adaptive_color_palette_enabled());
-            crate::theme::set_active_theme(config.theme.as_deref());
-            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-            keybindings::register_editing_keys(cx);
+        startup_trace::mark("gpui_app_ready");
+        let config = paneflow_config::loader::load_config();
+        startup_trace::mark("config_loaded");
+        crate::theme::set_adaptive_palette(config.adaptive_color_palette_enabled());
+        crate::theme::set_active_theme(config.theme.as_deref());
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        keybindings::register_editing_keys(cx);
 
-            if let Err(e) = assets::Assets.load_fonts(cx) {
-                log::warn!(
-                    "Assets::load_fonts failed: {e}; text rendering may fail on \
+        if let Err(e) = assets::Assets.load_fonts(cx) {
+            log::warn!(
+                "Assets::load_fonts failed: {e}; text rendering may fail on \
                      systems without a system monospace font"
-                );
-            }
-            startup_trace::mark("fonts_loaded");
-            cx.background_spawn(async {
-                crate::file_icons::warm_file_icons();
-                crate::app::sidebar::context_menu::detect_installed_editors();
-            })
-            .detach();
+            );
+        }
+        startup_trace::mark("fonts_loaded");
+        cx.background_spawn(async {
+            crate::file_icons::warm_file_icons();
+            crate::app::sidebar::context_menu::detect_installed_editors();
+        })
+        .detach();
 
-            #[cfg(target_os = "macos")]
-            {
-                install_macos_menu_bar(&[], cx);
-                install_macos_menu_action_fallbacks(cx);
-            }
+        #[cfg(target_os = "macos")]
+        {
+            install_macos_menu_bar(&[], cx);
+            install_macos_menu_action_fallbacks(cx);
+        }
 
-            let window_result = if let Some((home, host)) = legacy {
-                open_main_window(cx, &config, |window, cx| {
-                    migration::confirm(home, host, window, cx)
-                })
-            } else {
-                open_main_window(cx, &config, mount_paneflow_app)
-            };
+        if let Some((home, host)) = legacy {
+            let opening = open_main_window(cx, config, |window, cx| {
+                migration::confirm(home, host, window, cx)
+            });
+            activate_once_open(opening, cx);
+        } else {
+            let opening = open_main_window(cx, config, mount_paneflow_app);
+            activate_once_open(opening, cx);
+        }
+    });
+}
 
-            startup_trace::mark("window_open_returned");
-            match window_result {
-                Ok(_) => cx.activate(true),
-                Err(e) => {
+fn activate_once_open<V: 'static>(
+    opening: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>,
+    cx: &App,
+) {
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        startup_trace::mark("window_open_returned");
+        match opened {
+            Ok(_) => cx.update(|cx| cx.activate(true)),
+            Err(e) => {
                     log::error!("Failed to open the Paneflow window: {e}");
                     #[cfg(target_os = "linux")]
                     eprintln!("{}", linux_window_failure_message(&e.to_string()));
@@ -385,9 +394,10 @@ pub(crate) fn run() {
                          Underlying error: {e}"
                     );
                     std::process::exit(1);
-                }
             }
-        });
+        }
+    })
+    .detach();
 }
 
 mod migration;
@@ -496,13 +506,16 @@ mod tests {
 
     #[test]
     fn the_default_log_names_a_gpu_adapter_the_surface_test_rejects() {
-        assert!(logs_by_default("gpui_wgpu::wgpu_context", log::Level::Info));
+        assert!(logs_by_default(
+            "gpui_renderer_wgpu::wgpu_context",
+            log::Level::Info
+        ));
         assert!(!logs_by_default(
-            "gpui_wgpu::wgpu_context",
+            "gpui_renderer_wgpu::wgpu_context",
             log::Level::Debug
         ));
         assert!(!logs_by_default(
-            "gpui_wgpu::wgpu_renderer",
+            "gpui_renderer_wgpu::wgpu_renderer",
             log::Level::Info
         ));
         assert!(!logs_by_default("paneflow_app", log::Level::Info));

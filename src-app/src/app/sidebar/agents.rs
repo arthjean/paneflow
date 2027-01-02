@@ -311,7 +311,8 @@ mod tests {
         use crate::terminal::TerminalView;
         use gpui::AppContext as _;
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let hidden = SpaceId::parse("550e8400-e29b-41d4-a716-446655440001").expect("space id");
         let mut surfaces_by_workspace = Vec::new();
         let mut workspaces: Vec<Workspace> = [(1, None), (2, None), (3, Some(hidden.clone()))]

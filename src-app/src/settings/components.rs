@@ -1451,7 +1451,7 @@ mod tests {
                 }),
                 "{label}"
             );
-            assert_eq!(node.position_in_set(), Some(index + 1), "{label}");
+            assert_eq!(node.position_in_set(), Some(index), "{label}");
             assert_eq!(node.size_of_set(), Some(options.len()), "{label}");
         }
         let action = exposed(&placed_option(
@@ -1538,25 +1538,26 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         trigger_top: f32,
     ) -> (
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
     ) {
         let picks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let held = picks.clone();
-        let (_view, cx) = cx.add_window_view(move |_, _| SelectHarness {
+        let (_view, mut cx) = cx.add_window_view(move |_, _| SelectHarness {
             trigger_top,
             picks: held,
         });
         cx.simulate_resize(gpui::size(px(600.), px(400.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
+        cx.run_until_parked_with_frame();
+        cx.update(|window, cx| window.draw(cx));
         (cx, picks)
     }
 
     #[gpui::test]
     fn a_select_popup_opens_under_its_trigger_when_there_is_room(cx: &mut gpui::TestAppContext) {
-        let (cx, _) = open_select(cx, 20.);
+        let (mut cx, _) = open_select(cx, 20.);
+        let cx = &mut cx;
         let trigger = cx.debug_bounds("select-trigger").expect("trigger painted");
         let menu = cx.debug_bounds("select-menu").expect("menu painted");
         assert!(
@@ -1570,7 +1571,8 @@ mod tests {
     fn a_select_popup_near_the_window_bottom_opens_above_its_trigger(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (cx, _) = open_select(cx, 352.);
+        let (mut cx, _) = open_select(cx, 352.);
+        let cx = &mut cx;
         let trigger = cx.debug_bounds("select-trigger").expect("trigger painted");
         let menu = cx.debug_bounds("select-menu").expect("menu painted");
         assert!(
@@ -1585,7 +1587,8 @@ mod tests {
 
     #[gpui::test]
     fn a_select_popup_answers_the_arrow_keys_and_enter(cx: &mut gpui::TestAppContext) {
-        let (cx, picks) = open_select(cx, 20.);
+        let (mut cx, picks) = open_select(cx, 20.);
+        let cx = &mut cx;
         cx.simulate_keystrokes("down down enter");
         assert_eq!(*picks.borrow(), vec![1]);
         cx.simulate_keystrokes("up enter");
@@ -1598,7 +1601,8 @@ mod tests {
             .join("assets")
             .join(SELECT_CHEVRON_ASSET);
         let data = std::fs::read(&path).expect("chevron asset");
-        let tree = resvg::usvg::Tree::from_data(&data, &Default::default()).expect("valid svg");
+        let tree = resvg::usvg::Tree::from_data(&data, &Default::default(), &Default::default())
+            .expect("valid svg");
         let side = f32::from(SELECT_CHEVRON_SIZE) as u32;
         let oversample = 2;
         let mut pixmap =
@@ -1679,9 +1683,10 @@ mod tests {
 
     #[gpui::test]
     fn an_empty_confirmation_list_draws_no_band(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| EmptyConfirmationHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| EmptyConfirmationHarness);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(400.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let card = cx.debug_bounds("card").expect("card painted");
         assert_eq!(
             card.size.height,
@@ -1694,9 +1699,10 @@ mod tests {
     fn a_long_folder_wraps_inside_the_card_and_leaves_the_file_name_visible(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (_view, cx) = cx.add_window_view(|_, _| ConfirmationHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| ConfirmationHarness);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(400.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let card = cx.debug_bounds("card").expect("card painted");
         let title = cx
             .debug_bounds("confirmation-title")

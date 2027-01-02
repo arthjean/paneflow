@@ -12,7 +12,7 @@ pub(super) struct Downloads {
 }
 
 impl Downloads {
-    pub(super) fn of(lab: &mut Lab<'_>) -> Self {
+    pub(super) fn of(lab: &mut Lab) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let fake = FakeDownloads {
             folder: folder.path().to_path_buf(),
@@ -43,11 +43,11 @@ fn save_a_minute_ago(path: &Path, text: &str, minutes: u64) {
     file.set_modified(date).unwrap();
 }
 
-impl Lab<'_> {
+impl Lab {
     fn follow(&mut self, path: &Path) {
         let pane = self.shown_panes()[0];
         let path = path.to_string_lossy().into_owned();
-        self.terminal_of(pane).update(self.cx, |_, cx| {
+        self.terminal_of(pane).update(&mut self.cx, |_, cx| {
             cx.emit(TerminalEvent::OpenRemoteFile(path))
         });
     }
@@ -58,7 +58,7 @@ impl Lab<'_> {
                 .iter()
                 .any(|toast| toast.message.starts_with(start))
         });
-        self.app.update(self.cx, |app, cx| {
+        self.app.update(&mut self.cx, |app, cx| {
             let actions = app.toast.as_ref().unwrap().actions.clone();
             app.dismiss_toast(cx);
             actions
@@ -114,7 +114,7 @@ fn a_file_of_the_host_opens_from_one_copy_until_that_copy_is_edited(cx: &mut Tes
     lab.leave();
 }
 
-impl Lab<'_> {
+impl Lab {
     fn quick_look(&mut self, paths: &[&Path]) {
         let pane = self.shown_panes()[0];
         let files = paths
@@ -185,7 +185,10 @@ fn quick_look_shows_files_of_the_host_and_opens_the_one_on_view(cx: &mut TestApp
     lab.cx.simulate_keystrokes("enter");
     lab.said("Opened a copy of “notes.txt”");
     assert_eq!(downloads.opened(), [downloads.copy("notes.txt")]);
-    assert!(lab.app.read_with(lab.cx, |app, _| app.quick_look.is_none()));
+    assert!(
+        lab.app
+            .read_with(&lab.cx, |app, _| app.quick_look.is_none())
+    );
     assert!(lab.focused() == typed_into);
     lab.leave();
 }
@@ -206,7 +209,7 @@ fn a_file_that_could_run_waits_for_a_second_click(cx: &mut TestAppContext) {
         panic!("no way to open it");
     };
     lab.app
-        .update(lab.cx, |app, cx| app.open_anyway(unopened.clone(), cx));
+        .update(&mut lab.cx, |app, cx| app.open_anyway(unopened.clone(), cx));
     lab.said("Opened a copy of “page.html”");
     assert_eq!(downloads.opened(), [downloads.copy("page.html")]);
     lab.leave();
@@ -241,7 +244,7 @@ fn a_file_asked_of_a_host_you_disconnect_is_not_opened(cx: &mut TestAppContext) 
         app.remote_hosts.arriving.is_empty()
     });
     assert!(downloads.opened().is_empty());
-    let said = lab.app.read_with(lab.cx, |app, _| app.toast_messages());
+    let said = lab.app.read_with(&lab.cx, |app, _| app.toast_messages());
     assert_eq!(said, Vec::<String>::new());
     lab.leave();
 }

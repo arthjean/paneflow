@@ -129,16 +129,14 @@ unwrap_in_result = "warn"
 missing_safety_doc = "allow"
 
 [patch.crates-io]
-async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 portable-pty = { path = "vendor/portable-pty" }
 cosmic-text = { path = "vendor/cosmic-text" }
 
-[patch."https://github.com/zed-industries/zed"]
-gpui_wgpu = { path = "vendor/gpui_wgpu" }
-gpui_linux = { path = "vendor/gpui_linux" }
+[patch."https://github.com/zed-industries/gpui"]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 
 [profile.dev]
 debug = "line-tables-only"

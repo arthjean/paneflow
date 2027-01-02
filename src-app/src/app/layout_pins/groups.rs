@@ -53,7 +53,7 @@ fn saved_tab_bars(state: &SessionState) -> Vec<Vec<TabBar>> {
         .collect()
 }
 
-fn shown_tab_bars(rig: &mut Rig<'_>) -> Vec<Vec<TabBar>> {
+fn shown_tab_bars(rig: &mut Rig) -> Vec<Vec<TabBar>> {
     rig.act(|app, _, cx| {
         app.workspaces
             .iter()
@@ -83,7 +83,7 @@ fn shown_tab_bars(rig: &mut Rig<'_>) -> Vec<Vec<TabBar>> {
     })
 }
 
-fn group_sizes(rig: &mut Rig<'_>) -> Vec<Option<usize>> {
+fn group_sizes(rig: &mut Rig) -> Vec<Option<usize>> {
     rig.act(|app, _, _| {
         app.layout.model().state().workspaces[0].tabs[0]
             .root
@@ -143,9 +143,9 @@ fn pin_an_imported_pane_of_more_tabs_than_the_limit_opens_whole(cx: &mut TestApp
     assert_eq!(shown_tab_bars(&mut rig), expected);
 }
 
-fn drawn_tabs(rig: &mut Rig<'_>) -> Vec<gpui::Bounds<gpui::Pixels>> {
+fn drawn_tabs(rig: &mut Rig) -> Vec<gpui::Bounds<gpui::Pixels>> {
     rig.cx.update(|window, _| window.refresh());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     ["pane-tab-0", "pane-tab-1", "pane-tab-2", "pane-tab-3"]
         .into_iter()
         .map_while(|selector| rig.cx.debug_bounds(selector))

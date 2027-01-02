@@ -136,7 +136,8 @@ mod tests {
             );
             return;
         }
-        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        let (_, mut cx) = cx.add_window_view(|_, _| Probe);
+        let cx = &mut cx;
         let mut applied = AppliedAppearance::default();
         let mut sync = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| {
@@ -159,7 +160,7 @@ mod tests {
         );
 
         cx.update(|window, _| window.toggle_fullscreen());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (blended, fullscreen) = sync(cx);
         assert!(!blended, "a fullscreen window keeps the Themed fills");
         assert_eq!(
@@ -168,7 +169,7 @@ mod tests {
         );
 
         cx.update(|window, _| window.toggle_fullscreen());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (blended, restored) = sync(cx);
         assert!(blended);
         assert_eq!(

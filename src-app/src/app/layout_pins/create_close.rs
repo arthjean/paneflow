@@ -1,4 +1,5 @@
 use gpui::TestAppContext;
+use gpui::TestBackgroundExecutorExt as _;
 use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::{Value, json};
 
@@ -11,7 +12,7 @@ use crate::{
 };
 use paneflow_layout::MAX_PANES;
 
-fn open_second_tab(rig: &mut Rig<'_>) {
+fn open_second_tab(rig: &mut Rig) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
@@ -23,7 +24,7 @@ fn open_second_tab(rig: &mut Rig<'_>) {
     });
 }
 
-fn finish_program(rig: &mut Rig<'_>, name: &str, runtime_ms: u64, code: i32) {
+fn finish_program(rig: &mut Rig, name: &str, runtime_ms: u64, code: i32) {
     let terminal = rig.terminal(name);
     rig.act(|_, _, cx| {
         terminal.update(cx, |view, cx| {
@@ -33,7 +34,7 @@ fn finish_program(rig: &mut Rig<'_>, name: &str, runtime_ms: u64, code: i32) {
     });
 }
 
-fn receive_exit_policy_from_the_server(rig: &mut Rig<'_>, exit: Value) {
+fn receive_exit_policy_from_the_server(rig: &mut Rig, exit: Value) {
     rig.act(|app, _, cx| {
         let mut snapshot = app.layout.model().snapshot();
         let paneflow_layout::Tab {
@@ -51,7 +52,7 @@ fn receive_exit_policy_from_the_server(rig: &mut Rig<'_>, exit: Value) {
     });
 }
 
-fn split_v(rig: &mut Rig<'_>) {
+fn split_v(rig: &mut Rig) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
@@ -161,14 +162,14 @@ fn pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it(cx: &mut TestA
         app.diff_dock.picked = true;
         app.toggle_diff_dock(cx);
     });
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     let open_recorded = || {
         crate::window_state::recorded_layout()
             .and_then(|layout| layout.docks.first().map(|dock| dock.dock.open))
     };
     assert_eq!(open_recorded(), Some(true), "opening the dock is recorded");
     rig.act(|app, _, cx| app.toggle_diff_dock(cx));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert_eq!(
         open_recorded(),
         Some(false),
@@ -340,7 +341,7 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
     assert_eq!(rig.tabs(0), ["*=a", "=b"]);
     assert_eq!(rig.focused().as_deref(), Some("a"));
     rig.cx.update(|window, _| window.activate_window());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     let state = rig.act(|app, window, cx| {
         app.mark_viewed_records_seen(window.is_window_active(), cx);
         crate::pane_state::surface_state(&app.workspaces[0], agent_surface, cx)
@@ -372,7 +373,7 @@ fn pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row(cx: &mut 
     });
     let first = rig.surface_id("a");
     let second = rig.surface_id("b");
-    let mute_row_checked = |rig: &mut Rig<'_>| {
+    let mute_row_checked = |rig: &mut Rig| {
         rig.act(|app, _, cx| {
             let key = crate::app::window::TabKey::of(&app.workspaces[0], 1).expect("a tab");
             let menu = app.tab_menu(key, cx).expect("the tab menu");
@@ -668,7 +669,7 @@ fn pin_the_header_maximize_button_zooms_its_own_pane_and_restores_the_layout(
     rig.workspace("alpha");
     rig.focus("a");
     split_v(&mut rig);
-    let zoomed = |rig: &mut Rig<'_>| rig.act(|app, _, _| app.workspaces[0].is_zoomed());
+    let zoomed = |rig: &mut Rig| rig.act(|app, _, _| app.workspaces[0].is_zoomed());
     rig.emit("a", PaneEvent::ToggleZoom);
     assert!(
         zoomed(&mut rig),
@@ -909,7 +910,7 @@ fn pin_the_new_tab_action_opens_a_shell_without_the_launcher(cx: &mut TestAppCon
     rig.focus("a");
     rig.requests();
     rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(
         rig.act(|app, _, _| app.pane_palette.is_none()),
         "a new tab starts a shell instead of the launcher"
@@ -920,7 +921,7 @@ fn pin_the_new_tab_action_opens_a_shell_without_the_launcher(cx: &mut TestAppCon
     rig.act(|app, window, cx| app.handle_previous_tab(&PreviousTab, window, cx));
     assert_eq!(rig.focused().as_deref(), Some("a"));
     rig.act(|app, window, cx| app.handle_next_tab(&NextTab, window, cx));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert_eq!(rig.focused().as_deref(), Some("b"));
 }
 
@@ -1030,7 +1031,7 @@ fn pin_reduce_motion_from_settings_and_from_a_config_reload_reaches_every_view(
             "the Settings write never landed"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
     }
     let reloaded = rig.act(|app, _, cx| {
         let config = paneflow_config::schema::PaneFlowConfig {
@@ -1076,7 +1077,7 @@ fn pin_a_config_reload_to_system_mode_takes_the_variant_of_the_system_appearance
     );
 }
 
-fn set_program_title(rig: &mut Rig<'_>, name: &str, title: &str) {
+fn set_program_title(rig: &mut Rig, name: &str, title: &str) {
     let terminal = rig.terminal(name);
     let title = title.to_string();
     rig.act(|_, _, cx| {
@@ -1087,19 +1088,19 @@ fn set_program_title(rig: &mut Rig<'_>, name: &str, title: &str) {
     });
 }
 
-fn row_text(rig: &mut Rig<'_>) -> (String, String) {
+fn row_text(rig: &mut Rig) -> (String, String) {
     rig.act(|app, _, cx| {
         let text = app.tab_text(app.workspaces[0].active_tab(), cx);
         (text.shown, text.raw)
     })
 }
 
-fn window_title(rig: &mut Rig<'_>) -> Option<String> {
+fn window_title(rig: &mut Rig) -> Option<String> {
     rig.act(|app, window, cx| app.sync_window_title(window, cx));
     rig.cx.window_title()
 }
 
-fn focus_pane(rig: &mut Rig<'_>, name: &str) {
+fn focus_pane(rig: &mut Rig, name: &str) {
     rig.focus(name);
     rig.act(|app, window, cx| {
         app.note_layout_focus(window, cx);

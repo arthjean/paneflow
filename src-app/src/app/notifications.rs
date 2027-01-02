@@ -989,9 +989,10 @@ mod tests {
 
     #[gpui::test]
     fn a_long_toast_message_wraps_instead_of_ending_in_an_ellipsis(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| ToastMessageHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| ToastMessageHarness);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(300.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let message = cx.debug_bounds("toast-message").expect("message painted");
         assert!(message.size.width <= gpui::px(308.));
         assert!(

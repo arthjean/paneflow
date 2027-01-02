@@ -11,12 +11,12 @@ use crate::{SplitHorizontally, SplitVertically};
 const WINDOW: (f32, f32) = (1400., 900.);
 const AWAY: Point<Pixels> = point(px(700.), px(600.));
 
-struct Desk<'a> {
-    rig: Rig<'a>,
+struct Desk {
+    rig: Rig,
 }
 
-impl<'a> Desk<'a> {
-    fn mount(cx: &'a mut TestAppContext, tabs: usize) -> Self {
+impl Desk {
+    fn mount(cx: &mut TestAppContext, tabs: usize) -> Self {
         let mut rig = Rig::mount_rendered(cx);
         rig.cx.simulate_resize(size(px(WINDOW.0), px(WINDOW.1)));
         rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(true, cx));
@@ -42,7 +42,7 @@ impl<'a> Desk<'a> {
     fn settle(&mut self) {
         for _ in 0..3 {
             self.rig.cx.update(|window, _| window.refresh());
-            self.rig.cx.run_until_parked();
+            self.rig.cx.run_until_parked_with_frame();
         }
     }
 
@@ -52,10 +52,7 @@ impl<'a> Desk<'a> {
     }
 
     fn wait(&mut self, ms: u64) {
-        self.rig
-            .cx
-            .executor()
-            .advance_clock(Duration::from_millis(ms));
+        self.rig.cx.advance_clock(Duration::from_millis(ms));
         self.settle();
     }
 

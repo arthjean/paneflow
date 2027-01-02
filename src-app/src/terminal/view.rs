@@ -2530,6 +2530,7 @@ pub(crate) use tests::{
 
 #[cfg(test)]
 mod tests {
+    use gpui::Platform as _;
     mod exact_cells;
     mod typed_keys;
 
@@ -2675,11 +2676,11 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (terminal, host, cx) =
+        let (terminal, host, mut cx) =
             hosted_terminal_built_by(cx, TerminalView::display_only_for_test);
-        wait_for_the_grid(&terminal, cx);
+        wait_for_the_grid(&terminal, &mut cx);
         (terminal, host, cx)
     }
 
@@ -2707,7 +2708,7 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         hosted_terminal_opened_by(cx, build, false)
     }
@@ -2719,11 +2720,11 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
         let sink = captured.clone();
-        let (host, cx) = cx.add_window_view(move |window, cx| {
+        let (host, mut cx) = cx.add_window_view(move |window, cx| {
             let terminal = cx.new(|cx| build(1, cx));
             if focused {
                 let handle = terminal.read(cx).focus_handle.clone();
@@ -2737,7 +2738,7 @@ mod tests {
         });
         cx.update(|window, _cx| window.activate_window());
         cx.simulate_resize(gpui::size(gpui::px(HOST_WINDOW_W), gpui::px(HOST_WINDOW_H)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let terminal = captured
             .borrow()
             .clone()
@@ -3121,7 +3122,7 @@ mod tests {
         pub(crate) fn wait_attached(view: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
             let deadline = std::time::Instant::now() + Self::PATIENCE;
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let state = view.read_with(cx, |v, _| v.terminal.host_link.clone());
                 if state == HostLinkState::Attached {
                     return;
@@ -3146,7 +3147,8 @@ mod tests {
     ) {
         cx.executor().allow_parking();
         let mut shared = SharedTerminal::start();
-        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let (terminal, _host, mut cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
         shared.take();
@@ -3173,7 +3175,7 @@ mod tests {
         shared.viewer_owns("a click that starts a selection takes the terminal");
 
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shared.stop();
     }
 
@@ -3184,7 +3186,8 @@ mod tests {
         cx.executor().allow_parking();
         let mut shared = SharedTerminal::start();
         shared.take_at(77, 19);
-        let (terminal, _host, cx) = hosted_terminal_opened_by(cx, shared.viewer(), true);
+        let (terminal, _host, mut cx) = hosted_terminal_opened_by(cx, shared.viewer(), true);
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
         assert!(
@@ -3213,7 +3216,7 @@ mod tests {
         );
 
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shared.stop();
     }
 
@@ -3222,7 +3225,8 @@ mod tests {
         cx.executor().allow_parking();
         let mut shared = SharedTerminal::start();
         let (viewer, takes, link) = shared.counted_viewer();
-        let (terminal, _host, cx) = hosted_terminal_built_by(cx, viewer);
+        let (terminal, _host, mut cx) = hosted_terminal_built_by(cx, viewer);
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
         shared.take_heard_by(&link);
@@ -3264,7 +3268,7 @@ mod tests {
         );
 
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         link.close();
         shared.stop();
     }
@@ -3410,7 +3414,7 @@ mod tests {
                 notices.lock().unwrap(),
                 terminal.read_with(cx, |view, _| view.terminal.host_link.clone()),
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -3431,7 +3435,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "{marker} never showed"
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -3475,17 +3479,19 @@ mod tests {
         });
     }
 
-    fn terminal_printing<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn terminal_printing(
+        cx: &mut gpui::TestAppContext,
         text: &str,
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (terminal, host, cx) = hosted_terminal(cx);
-        focus_terminal(&terminal, cx);
-        terminal.update(cx, |view, _| view.terminal.write_output(text.as_bytes()));
+        let (terminal, host, mut cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, &mut cx);
+        terminal.update(&mut cx, |view, _| {
+            view.terminal.write_output(text.as_bytes())
+        });
         (terminal, host, cx)
     }
 
@@ -3515,7 +3521,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "{word} never reached the screen"
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         drag_over(terminal, cx, row, first..first + word.chars().count());
@@ -3526,7 +3532,7 @@ mod tests {
                 "{word} never got selected: {:?}",
                 selected_text(terminal, cx)
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -3556,7 +3562,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the shell never entered the alternate screen"
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         #[cfg(windows)]
@@ -3572,7 +3578,8 @@ mod tests {
     fn a_pane_resize_in_the_focused_window_never_takes_the_terminal(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let mut shared = SharedTerminal::start();
-        let (terminal, _host, cx) = hosted_terminal_opened_by(cx, shared.viewer(), true);
+        let (terminal, _host, mut cx) = hosted_terminal_opened_by(cx, shared.viewer(), true);
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
         shared.take_at(77, 19);
@@ -3595,7 +3602,7 @@ mod tests {
         );
 
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shared.stop();
     }
 
@@ -3620,11 +3627,12 @@ mod tests {
     fn the_ime_follows_the_terminal_caret_when_the_terminal_takes_the_focus(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let redraw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
         };
         let reported = |cx: &mut gpui::VisualTestContext| {
@@ -3657,7 +3665,7 @@ mod tests {
     fn focus_terminal(view: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
         let handle = view.read_with(cx, |view, _| view.focus_handle.clone());
         cx.update(|window, cx| handle.focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn link_modifiers() -> gpui::Modifiers {
@@ -3683,12 +3691,13 @@ mod tests {
     ) {
         use crate::terminal::element::{PaintStep, take_paint_steps};
 
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         take_paint_steps();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         assert_eq!(
             take_paint_steps(),
@@ -3713,7 +3722,8 @@ mod tests {
     ) {
         use crate::terminal::element::take_painted_cursor;
 
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal.write_to_pty(b"x".to_vec());
         });
@@ -3746,7 +3756,8 @@ mod tests {
         use crate::terminal::element::take_painted_cursor_body;
         use paneflow_config::schema::PaneFlowConfig;
 
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| view.terminal.write_to_pty(b"x".to_vec()));
         focus_terminal(&terminal, cx);
         let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
@@ -3784,7 +3795,8 @@ mod tests {
         use crate::terminal::element::{PaintStep, take_paint_steps};
         use paneflow_config::schema::PaneFlowConfig;
 
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| view.terminal.write_to_pty(b"x".to_vec()));
         focus_terminal(&terminal, cx);
         let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
@@ -3841,7 +3853,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (terminal, first_window) = {
-            let (terminal, host, first) = hosted_terminal(cx);
+            let (terminal, host, mut first) = hosted_terminal(cx);
+            let first = &mut first;
             focus_terminal(&terminal, first);
             let first_window = terminal.read_with(first, |view, _| {
                 assert!(view.was_focused);
@@ -3867,16 +3880,17 @@ mod tests {
                 host.terminal = None;
                 cx.notify();
             });
-            first.run_until_parked();
+            first.run_until_parked_with_frame();
             (terminal, first_window)
         };
         let moved = terminal.clone();
-        let (_host, second) = cx.add_window_view(move |_window, _cx| TerminalHost {
+        let (_host, mut second) = cx.add_window_view(move |_window, _cx| TerminalHost {
             terminal: Some(moved),
             cached: false,
         });
+        let second = &mut second;
         second.simulate_resize(gpui::size(gpui::px(HOST_WINDOW_W), gpui::px(HOST_WINDOW_H)));
-        second.run_until_parked();
+        second.run_until_parked_with_frame();
         terminal.read_with(second, |view, _| {
             assert_ne!(view.focus_subscriptions.as_ref().unwrap().0, first_window);
             assert!(!view.selecting);
@@ -3887,7 +3901,7 @@ mod tests {
         focus_terminal(&terminal, second);
         terminal.read_with(second, |view, _| assert!(view.was_focused));
         second.update(|window, cx| window.blur(cx));
-        second.run_until_parked();
+        second.run_until_parked_with_frame();
         terminal.read_with(second, |view, _| assert!(!view.was_focused));
     }
 
@@ -3895,15 +3909,16 @@ mod tests {
     fn scrollbar_hover_requests_a_frame_while_the_hide_timer_is_pending(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, cx| {
             view.terminal.restore_scrollback(&"history\n".repeat(200));
             view.scrollbar_reveal.touch(std::time::Instant::now());
             cx.notify();
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.draw(cx);
+            window.run_next_frame_callbacks(cx);
         });
         let position = terminal.read_with(cx, |view, _| {
             assert!(view.scrollbar_hide_scheduled);
@@ -3918,10 +3933,10 @@ mod tests {
             )
         });
         cx.update(|window, cx| {
-            window.simulate_mouse_move(position, cx);
-            window.draw(cx).clear(cx);
+            window.dispatch_mouse_move(position, cx);
+            window.draw(cx);
             assert!(
-                window.simulate_next_frame(cx) > 0,
+                window.run_next_frame_callbacks(cx) > 0,
                 "hover must request a frame without waiting for the hide timer"
             );
         });
@@ -3933,7 +3948,8 @@ mod tests {
 
     #[gpui::test]
     fn font_only_pane_config_notifies_a_cached_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, host, cx) = hosted_terminal(cx);
+        let (terminal, host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         host.update(cx, |host, cx| {
             host.cached = true;
             cx.notify();
@@ -3941,8 +3957,8 @@ mod tests {
         let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
         let config = paneflow_config::schema::PaneFlowConfig::default();
         pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked_with_frame();
+        cx.update(|window, cx| window.draw(cx));
         let probe = watch_notifications(&terminal, cx);
         pane.update(cx, |_, cx| cx.notify());
         assert_eq!(probe.hits(), 0);
@@ -3959,7 +3975,8 @@ mod tests {
 
     #[gpui::test]
     fn a_config_reload_pushes_option_as_meta_to_the_terminal(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
         for option_as_meta in [true, false, true] {
             let config = paneflow_config::schema::PaneFlowConfig {
@@ -3975,7 +3992,8 @@ mod tests {
 
     #[gpui::test]
     fn ime_preedit_stays_local_until_a_single_text_commit(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, cx| {
             view.set_marked_text("に".into(), cx);
             assert!(view.marked_text_range().is_some());
@@ -4007,15 +4025,16 @@ mod tests {
         keystroke: gpui::Keystroke,
         cx: &mut gpui::TestAppContext,
     ) -> Vec<paneflow_terminal_ghostty::KeyInput> {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _| view.set_option_as_meta(option_as_meta));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         terminal.read_with(cx, |view, _| view.terminal.queued_key_input_for_test())
     }
 
@@ -4281,7 +4300,8 @@ mod tests {
             );
         }
 
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         redraw(cx);
         cx.simulate_event(gpui::KeyDownEvent {
@@ -4309,7 +4329,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         for up in ["-", "_"] {
-            let (terminal, _host, cx) = hosted_terminal(cx);
+            let (terminal, _host, mut cx) = hosted_terminal(cx);
+            let cx = &mut cx;
             focus_terminal(&terminal, cx);
             redraw(cx);
             let what = format!("ctrl and _, then {up} comes up");
@@ -4357,7 +4378,8 @@ mod tests {
         .unwrap();
         let shared = SharedTerminal::start_in(home.path());
         shared.wait_bound(other_platform_chord);
-        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let (terminal, _host, mut cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
         focus_terminal(&terminal, cx);
@@ -4379,7 +4401,7 @@ mod tests {
             cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
             let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let ratios = shared.pane_ratios();
                 if even(&ratios) {
                     break;
@@ -4393,7 +4415,7 @@ mod tests {
         }
 
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shared.stop();
     }
 
@@ -4403,7 +4425,8 @@ mod tests {
     ) {
         cx.executor().allow_parking();
         let shared = SharedTerminal::start();
-        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let (terminal, _host, mut cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
         focus_terminal(&terminal, cx);
@@ -4434,7 +4457,7 @@ mod tests {
         shows(&terminal, cx, read);
 
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shared.stop();
     }
 
@@ -4457,7 +4480,8 @@ mod tests {
     fn osc_22_drives_the_pane_pointer_below_the_scrollbar_and_link_priorities(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let inside = gpui::point(gpui::px(40.0), gpui::px(40.0));
         let pointer = |cx: &mut gpui::VisualTestContext| {
             terminal.read_with(cx, |view, _| view.pointer_style(inside))
@@ -4593,23 +4617,23 @@ mod tests {
                 seen,
                 std::time::Duration::from_millis(5),
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
     }
 
     fn scrolled_history_terminal(
         cx: &mut gpui::TestAppContext,
-    ) -> (Entity<TerminalView>, &mut gpui::VisualTestContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
-        terminal.update(cx, |view, _| {
+    ) -> (Entity<TerminalView>, gpui::VisualTestContext) {
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        terminal.update(&mut cx, |view, _| {
             let lines = (0..200)
                 .map(|line| format!("line {line:03}\r\n"))
                 .collect::<String>();
             view.terminal.write_output(lines.as_bytes());
             view.scroll_multiplier = 1.0;
         });
-        cx.run_until_parked();
-        eventually(cx, true, |cx| {
+        cx.run_until_parked_with_frame();
+        eventually(&mut cx, true, |cx| {
             terminal.read_with(cx, |view, _| view.published_scroll().history > 100)
         });
         (terminal, cx)
@@ -4749,7 +4773,8 @@ mod tests {
     ) {
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         for platform in [
             Platform::LinuxWayland,
             Platform::LinuxX11,
@@ -4783,10 +4808,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_of_the_wheel_moves_by_the_rows_on_screen(cx: &mut gpui::TestAppContext) {
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
+        use_policy(&terminal, cx, paneflow_scroll::Platform::Windows);
+        let start = published(&terminal, cx);
+        let rows = terminal.read_with(cx, |view, _| {
+            view.terminal.session_backend().grid_metrics().screen_lines
+        });
+        scroll_at(
+            &terminal,
+            cx,
+            0,
+            gpui::ScrollDelta::Pages(gpui::point(0.0, 1.0)),
+            gpui::TouchPhase::Moved,
+        );
+        frames_until_rest(&terminal, cx, FRAME_US);
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            start.display_offset + rows
+        );
+    }
+
+    #[gpui::test]
     fn wheel_and_touchpad_input_queue_only_absolute_rows(cx: &mut gpui::TestAppContext) {
         use gpui::TouchPhase::{Ended, Moved, Started};
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         let sends = |cx: &mut gpui::VisualTestContext| {
             terminal.read_with(cx, |view, _| {
                 view.terminal.session_backend().scroll_sends_for_test()
@@ -4819,7 +4868,8 @@ mod tests {
     fn an_instant_notch_reaches_the_engine_with_its_event_not_on_the_next_frame(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
         let start = published(&terminal, cx);
         let event = gpui::ScrollEvent {
@@ -4849,7 +4899,8 @@ mod tests {
     fn a_half_multiplier_rests_two_notches_three_rows_away_and_one_notch_two_rows_away(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| view.scroll_multiplier = 0.5);
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
@@ -4871,7 +4922,8 @@ mod tests {
     fn a_glide_toward_the_top_rests_on_the_oldest_row_without_a_bounce(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let history = published(&terminal, cx).history;
         for notch in 0..20 {
@@ -4887,7 +4939,8 @@ mod tests {
 
     #[gpui::test]
     fn a_glide_that_crosses_rows_reveals_the_scrollbar(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         terminal.update(cx, |view, _| {
             view.scrollbar_reveal = super::super::scrollbar_reveal::ScrollbarReveal::default();
@@ -4911,11 +4964,12 @@ mod tests {
     fn the_scrollbar_thumb_follows_every_glide_frame_on_a_fixed_track(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let painted_metrics = |cx: &mut gpui::VisualTestContext| {
             terminal.update(cx, |_, cx| cx.notify());
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
             terminal.read_with(cx, |view, _| {
                 view.scrollbar_metrics
                     .lock()
@@ -4959,7 +5013,8 @@ mod tests {
 
     #[gpui::test]
     fn a_program_that_reads_the_wheel_gets_whole_lines_and_no_glide(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
         eventually(cx, true, |cx| {
@@ -5002,7 +5057,8 @@ mod tests {
     ) {
         use gpui::TouchPhase::Moved;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
         terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
         eventually(cx, true, |cx| {
@@ -5032,7 +5088,8 @@ mod tests {
     ) {
         use paneflow_terminal_ghostty::CursorShape;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
         let start = published(&terminal, cx).display_offset;
         let held = terminal.read_with(cx, |view, _| {
@@ -5087,7 +5144,8 @@ mod tests {
     ) {
         use paneflow_terminal_ghostty::CursorShape;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
         notch_at(&terminal, cx, 0, 3.0);
@@ -5130,7 +5188,8 @@ mod tests {
 
     #[gpui::test]
     fn a_closed_session_stops_the_motion_without_further_frames(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         terminal.read_with(cx, |view, _| {
             view.terminal.session_backend().shutdown_for_test()
@@ -5161,7 +5220,8 @@ mod tests {
     fn a_smooth_scroll_captures_and_lays_out_the_overscan_rows_on_each_side(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let overscan_rows = |cx: &mut gpui::VisualTestContext| {
             terminal.read_with(cx, |view, _| {
@@ -5200,7 +5260,7 @@ mod tests {
         });
         let cached = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _cx| window.refresh());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             terminal.read_with(cx, |view, _| {
                 view.layout_cache
                     .lock()
@@ -5228,7 +5288,8 @@ mod tests {
         use gpui::TouchPhase::{Ended, Moved, Started};
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         for platform in [
             Platform::LinuxWayland,
             Platform::LinuxX11,
@@ -5266,7 +5327,8 @@ mod tests {
         use gpui::TouchPhase::{Moved, Started};
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         for platform in [Platform::LinuxX11, Platform::MacOs, Platform::Windows] {
             use_policy(&terminal, cx, platform);
             let start = published(&terminal, cx).display_offset;
@@ -5291,7 +5353,8 @@ mod tests {
         use gpui::TouchPhase::{Ended, Moved, Started};
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         for platform in [Platform::MacOs, Platform::Windows] {
             use_policy(&terminal, cx, platform);
             let start = published(&terminal, cx).display_offset;
@@ -5324,7 +5387,8 @@ mod tests {
         use gpui::TouchPhase::{Ended, Moved, Started};
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         for platform in [Platform::MacOs, Platform::Windows] {
             use_policy(&terminal, cx, platform);
             let start = published(&terminal, cx).display_offset;
@@ -5376,7 +5440,8 @@ mod tests {
     ) {
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal
                 .write_output("more\r\n".repeat(600).as_bytes());
@@ -5408,7 +5473,8 @@ mod tests {
     fn no_paneflow_fling_starts_on_macos_or_windows(cx: &mut gpui::TestAppContext) {
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         for platform in [Platform::MacOs, Platform::Windows] {
             use_policy(&terminal, cx, platform);
             let start = published(&terminal, cx).display_offset;
@@ -5424,7 +5490,8 @@ mod tests {
 
     #[gpui::test]
     fn a_new_stroke_stops_a_running_fling_within_one_frame(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal
                 .write_output("more\r\n".repeat(600).as_bytes());
@@ -5452,7 +5519,8 @@ mod tests {
 
     #[gpui::test]
     fn a_fling_toward_the_top_stops_on_the_oldest_row(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
         let history = published(&terminal, cx).history;
         let ended = flick(&terminal, cx, 6.0);
@@ -5467,7 +5535,8 @@ mod tests {
     ) {
         use gpui::{ScrollDelta, ScrollSource};
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
         let line_height = terminal.read_with(cx, |view, _| view.line_height);
         let notch = ScrollDelta::Lines(gpui::point(0.0, 3.0));
@@ -5510,7 +5579,8 @@ mod tests {
     ) {
         use paneflow_scroll::{Axis, AxisInterpreter, AxisSource, DeltaKind, Phase};
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
         let start = published(&terminal, cx).display_offset;
         let line_height = terminal.read_with(cx, |view, _| view.line_height);
@@ -5558,10 +5628,11 @@ mod tests {
     fn under_reduce_motion_a_notch_moves_its_whole_rows_in_the_first_frame(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
         cx.update(|_window, cx| cx.set_reduce_motion(true));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let start = published(&terminal, cx);
         notch_at(&terminal, cx, 0, 3.0);
         let positions = frames_until_rest(&terminal, cx, FRAME_US);
@@ -5574,7 +5645,8 @@ mod tests {
 
     #[gpui::test]
     fn turning_reduce_motion_on_mid_glide_lands_on_the_next_frame(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
         notch_at(&terminal, cx, 0, 3.0);
@@ -5651,14 +5723,15 @@ mod tests {
     fn dragging_the_scrollbar_thumb_cancels_a_glide_and_applies_the_drag_at_once(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, cx| {
             view.scrollbar_reveal.touch(std::time::Instant::now());
             cx.notify();
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.draw(cx);
+            window.run_next_frame_callbacks(cx);
         });
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         notch_at(&terminal, cx, 0, 30.0);
@@ -5705,7 +5778,8 @@ mod tests {
     fn a_track_click_pages_toward_the_pointer_and_an_alt_click_jumps_to_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         let track_top_metrics = |terminal: &Entity<TerminalView>,
                                  cx: &mut gpui::VisualTestContext| {
             terminal.update(cx, |view, cx| {
@@ -5713,8 +5787,8 @@ mod tests {
                 cx.notify();
             });
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window.simulate_next_frame(cx);
+                window.draw(cx);
+                window.run_next_frame_callbacks(cx);
             });
             terminal.read_with(cx, |view, _| {
                 view.scrollbar_metrics
@@ -5766,14 +5840,15 @@ mod tests {
 
     #[gpui::test]
     fn a_thumb_drag_keeps_following_the_pointer_beyond_the_window(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, cx| {
             view.scrollbar_reveal.touch(std::time::Instant::now());
             cx.notify();
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.draw(cx);
+            window.run_next_frame_callbacks(cx);
         });
         let metrics = terminal.read_with(cx, |view, _| {
             view.scrollbar_metrics
@@ -5811,7 +5886,7 @@ mod tests {
         );
         assert!(terminal.read_with(cx, |view, _| view.scrollbar_drag.is_none()));
         cx.simulate_mouse_move(above_the_window, None, gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             published(&terminal, cx).display_offset,
             0,
@@ -5821,7 +5896,8 @@ mod tests {
 
     #[gpui::test]
     fn a_search_without_a_match_lets_a_glide_finish(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
         notch_at(&terminal, cx, 0, 3.0);
@@ -5837,7 +5913,8 @@ mod tests {
 
     #[gpui::test]
     fn native_search_navigation_during_a_glide_lands_on_the_match(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal.write_output(b"needle\r\n");
             view.terminal
@@ -5875,7 +5952,8 @@ mod tests {
     fn a_prompt_jump_or_a_page_key_during_a_glide_lands_on_its_own_position(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal
                 .write_output("output\r\n".repeat(120).as_bytes());
@@ -5943,7 +6021,8 @@ mod tests {
 
     #[gpui::test]
     fn shift_wheel_glides_the_scrollback_under_mouse_reporting(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
         eventually(cx, true, |cx| {
@@ -5987,7 +6066,8 @@ mod tests {
     fn a_program_toggling_mouse_reporting_during_a_glide_never_sees_a_shifted_frame(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
         notch_at(&terminal, cx, 0, 6.0);
@@ -6022,10 +6102,11 @@ mod tests {
     fn a_selection_dragged_past_the_pane_edge_cancels_a_glide_and_scrolls_whole_rows(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.draw(cx);
+            window.run_next_frame_callbacks(cx);
         });
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let inside = gpui::point(gpui::px(40.0), gpui::px(40.0));
@@ -6057,7 +6138,8 @@ mod tests {
 
     #[gpui::test]
     fn output_during_a_glide_moves_the_content_only_by_the_glide(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal.session_backend().scroll_delta(40);
         });
@@ -6081,7 +6163,8 @@ mod tests {
 
     #[gpui::test]
     fn a_glide_to_the_live_bottom_reaches_it_while_output_arrives(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         notch_at(&terminal, cx, 0, 6.0);
         frames_until_rest(&terminal, cx, FRAME_US);
@@ -6120,7 +6203,8 @@ mod tests {
 
     #[gpui::test]
     fn a_resize_during_a_glide_clamps_the_target_and_rests_on_a_row(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
         let (above, below) = (f64::from(above), f64::from(below));
         let resize = |cx: &mut gpui::VisualTestContext, cols, rows| {
@@ -6188,7 +6272,8 @@ mod tests {
 
     #[gpui::test]
     fn a_font_change_during_a_glide_completes_it_in_rows(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
         notch_at(&terminal, cx, 0, 6.0);
@@ -6201,7 +6286,8 @@ mod tests {
 
     #[gpui::test]
     fn hiding_a_pane_during_a_glide_lands_it_and_requests_no_frame(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
         let workspaces = vec![crate::workspace::Workspace::with_id(1, "only", pane)];
         for motion in ["glide", "fling"] {
@@ -6230,7 +6316,8 @@ mod tests {
     fn clearing_the_scrollback_or_resetting_during_a_glide_cancels_it_at_the_live_bottom(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         let mut t_us = 0;
         for how in [
             "clear action",
@@ -6270,7 +6357,8 @@ mod tests {
     fn reduce_motion_drops_the_pixel_offset_on_the_next_frame(cx: &mut gpui::TestAppContext) {
         use gpui::TouchPhase::{Moved, Started};
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
         pixels_at(&terminal, cx, 0, 0.0, Started);
         pixels_at(&terminal, cx, 8_000, 1.3, Moved);
@@ -6297,7 +6385,8 @@ mod tests {
     ) {
         use paneflow_scroll::Platform;
 
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(true, cx));
         for platform in [Platform::LinuxWayland, Platform::LinuxX11] {
             use_policy(&terminal, cx, platform);
@@ -6322,7 +6411,8 @@ mod tests {
     fn turning_reduce_motion_off_glides_the_next_notch_without_a_restart(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(true, cx));
         notch_at(&terminal, cx, 0, 3.0);
@@ -6343,9 +6433,10 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.executor().allow_parking();
-        let (terminal, _host, cx) =
+        let (terminal, _host, mut cx) =
             hosted_terminal_built_by(cx, TerminalView::pumped_display_only_for_test);
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let probe = watch_notifications(&terminal, cx);
         let generation_before = terminal.read_with(cx, |view, _| view.terminal.output_generation);
         probe.reset();
@@ -6367,7 +6458,8 @@ mod tests {
 
     #[gpui::test]
     fn a_mouse_selection_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let probe = watch_notifications(&terminal, cx);
         probe.reset();
 
@@ -6376,7 +6468,7 @@ mod tests {
             MouseButton::Left,
             gpui::Modifiers::default(),
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(
             terminal.read_with(cx, |view, _| view.selecting),
@@ -6393,7 +6485,8 @@ mod tests {
         use paneflow_api::methods::surface::{
             FocusAction, MouseAction, MouseButton as Button, SurfaceEvent,
         };
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _| {
             view.terminal.write_output(b"\x1b[?1002;1004h");
@@ -6422,9 +6515,12 @@ mod tests {
         cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
         cx.simulate_mouse_up(end, MouseButton::Right, modifiers);
         cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
-        cx.write_to_clipboard(ClipboardItem::new_string("hello".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("hello".to_owned()),
+        );
         cx.dispatch_action(crate::TerminalPaste);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         scroll_at(
             &terminal,
             cx,
@@ -6471,7 +6567,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_without_tracking_stays_in_the_replica(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = terminal_printing(cx, "ready\r\n");
+        let (terminal, _host, mut cx) = terminal_printing(cx, "ready\r\n");
+        let cx = &mut cx;
         drawn_row(&terminal, cx, "ready");
         let before = terminal.read_with(cx, |view, _| view.terminal.pending_surface_events());
         let start = gpui::point(gpui::px(120.), gpui::px(120.));
@@ -6480,7 +6577,7 @@ mod tests {
         cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
         cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
         cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         terminal.read_with(cx, |view, _| {
             assert_eq!(view.terminal.pending_surface_events(), before);
             assert!(view.terminal.session_backend().has_selection());
@@ -6489,15 +6586,19 @@ mod tests {
 
     #[gpui::test]
     fn multiline_paste_without_confirmation_requires_live_brackets(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?2004h"));
         eventually(cx, true, |cx| {
             terminal.read_with(cx, |view, _| view.bracketed_paste_enabled())
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("one\ntwo".to_owned()),
+        );
         cx.dispatch_action(crate::TerminalPaste);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         terminal.read_with(cx, |view, _| {
             let params = view.terminal.pending_surface_events();
             let wire = serde_json::json!(params.last().unwrap());
@@ -6513,19 +6614,67 @@ mod tests {
         answer: Option<&str>,
         cx: &mut gpui::TestAppContext,
     ) -> (Vec<(String, bool)>, bool) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text.to_owned()),
+        );
         cx.dispatch_action(crate::TerminalPaste);
-        let prompted = cx.has_pending_prompt();
+        let prompted = cx.platform().has_pending_prompt();
         if let Some(answer) = answer {
-            cx.simulate_prompt_answer(answer);
+            cx.platform().simulate_prompt_answer(answer);
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (
             terminal.read_with(cx, |view, _| view.terminal.queued_pastes()),
             prompted,
         )
+    }
+
+    fn paste_from_the_system(text: &str, cx: &mut gpui::VisualTestContext) {
+        let mut window = cx.platform_window();
+        let mut handler = gpui::PlatformWindow::take_input_handler(&mut window)
+            .expect("the focused terminal takes text");
+        handler.paste(ClipboardItem::new_string(text.to_owned()));
+        gpui::PlatformWindow::set_input_handler(&mut window, handler);
+        cx.run_until_parked_with_frame();
+    }
+
+    #[gpui::test]
+    fn a_multiline_paste_from_the_system_asks_before_it_is_sent(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
+        focus_terminal(&terminal, cx);
+        cx.run_until_parked_with_frame();
+        paste_from_the_system("echo one\necho two", cx);
+        assert!(cx.platform().has_pending_prompt());
+        let queued = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| view.terminal.queued_pastes())
+        };
+        assert!(queued(cx).is_empty());
+        cx.platform().simulate_prompt_answer("Paste");
+        cx.run_until_parked_with_frame();
+        assert_eq!(queued(cx), [("echo one\necho two".to_owned(), true)]);
+    }
+
+    #[gpui::test]
+    fn a_paste_from_the_system_sends_nothing_while_the_window_ignores_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
+        focus_terminal(&terminal, cx);
+        cx.run_until_parked_with_frame();
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        for (ignored, sent) in [(true, 0), (false, 1)] {
+            cx.update(|_, cx| crate::app::key_modes::ignore_text(window, ignored, cx));
+            paste_from_the_system("echo hello", cx);
+            terminal.read_with(cx, |view, _| {
+                assert_eq!(view.terminal.queued_pastes().len(), sent);
+            });
+        }
     }
 
     #[gpui::test]
@@ -6556,7 +6705,8 @@ mod tests {
 
     #[gpui::test]
     fn an_image_only_clipboard_pastes_the_path_of_a_png_copy(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         let dir = tempfile::tempdir().expect("tempdir");
         let stored_in = dir.path().to_path_buf();
@@ -6565,11 +6715,14 @@ mod tests {
         image::DynamicImage::new_rgb8(2, 2)
             .write_to(&mut bmp, image::ImageFormat::Bmp)
             .expect("encode the fixture");
-        let copied = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bmp.into_inner());
-        cx.write_to_clipboard(ClipboardItem::new_image(&copied));
+        let copied = gpui::Image::from_bytes(gpui::ImageFormat::BMP, bmp.into_inner());
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_image(&copied),
+        );
 
         cx.dispatch_action(crate::TerminalPaste);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let file_name = format!("{:016x}.png", copied.id);
         let queued = terminal.read_with(cx, |view, _| view.terminal.queued_pastes());
@@ -6585,7 +6738,8 @@ mod tests {
     fn terminal_shortcuts_stay_active_while_the_search_field_has_focus(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         cx.update(|_window, cx| {
             cx.bind_keys([gpui::KeyBinding::new(
                 "ctrl-shift-f",
@@ -6624,7 +6778,7 @@ mod tests {
         cx.dispatch_action(crate::ToggleSearch);
         cx.simulate_input(text);
         eventually(cx, true, |cx| {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
             terminal.read_with(cx, |view, _| {
                 view.search_native_snapshot
                     .as_ref()
@@ -6637,7 +6791,8 @@ mod tests {
     fn the_find_text_survives_closing_and_closing_keeps_the_viewport(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (terminal, mut cx) = scrolled_history_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _| {
             view.terminal.write_output(b"needle\r\n");
             view.terminal
@@ -6654,7 +6809,7 @@ mod tests {
         let found_at = published(&terminal, cx).display_offset;
 
         cx.dispatch_action(crate::DismissSearch);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(published(&terminal, cx).display_offset, found_at);
         assert!(cx.update(|window, cx| {
             let view = terminal.read(cx);
@@ -6665,7 +6820,7 @@ mod tests {
         eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
         cx.dispatch_action(crate::ToggleSearch);
         eventually(cx, Some("1/1".to_owned()), |cx| {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
             terminal.read_with(cx, |view, _| view.search_count_text())
         });
         assert_eq!(
@@ -6681,7 +6836,8 @@ mod tests {
 
     #[gpui::test]
     fn an_open_find_bar_leaves_the_keyboard_to_a_focused_terminal(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         cx.update(|_window, cx| {
             cx.bind_keys([gpui::KeyBinding::new(
                 "enter",
@@ -6703,7 +6859,7 @@ mod tests {
         );
 
         focus_terminal(&terminal, cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let in_terminal = cx.update(|window, _| window.context_stack());
         assert!(terminal.read_with(cx, |view, _| view.search_active));
         assert!(in_terminal.iter().any(|context| context.contains("Search")));
@@ -6718,11 +6874,12 @@ mod tests {
     #[gpui::test]
     fn a_find_text_dims_the_terminal_until_the_bar_closes(cx: &mut gpui::TestAppContext) {
         use crate::terminal::element::{PaintStep, take_paint_steps};
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let dimmed = |cx: &mut gpui::VisualTestContext| {
             terminal.update(cx, |_, cx| cx.notify());
             take_paint_steps();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
             let steps = take_paint_steps();
             let at = |step| steps.iter().rposition(|painted| *painted == step);
             assert!(at(PaintStep::Glyphs).is_some());
@@ -6739,15 +6896,17 @@ mod tests {
 
     #[gpui::test]
     fn the_find_bar_moves_to_the_terminal_that_takes_the_focus(cx: &mut gpui::TestAppContext) {
-        let (first, _first_host, cx) = hosted_terminal(cx);
+        let (first, _first_host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&first, cx);
         type_in_the_find_field(&first, "needle", cx);
 
-        let (second, _second_host, cx) = hosted_terminal(cx);
+        let (second, _second_host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         assert!(!second.read_with(cx, |view, _| view.search_active));
         focus_terminal(&second, cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx));
+        cx.run_until_parked_with_frame();
 
         assert!(!first.read_with(cx, |view, _| view.search_active));
         assert!(cx.update(|window, cx| {
@@ -6762,10 +6921,14 @@ mod tests {
     fn edit_paste_and_copy_with_the_search_field_focused_act_on_the_field(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         cx.dispatch_action(crate::ToggleSearch);
-        cx.write_to_clipboard(ClipboardItem::new_string("needle".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("needle".to_owned()),
+        );
 
         cx.dispatch_action(crate::TerminalPaste);
         assert_eq!(
@@ -6773,10 +6936,15 @@ mod tests {
             "needle"
         );
 
-        cx.write_to_clipboard(ClipboardItem::new_string("untouched".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("untouched".to_owned()),
+        );
         cx.dispatch_action(crate::TerminalCopy);
         assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
+            cx.platform()
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text()),
             Some("untouched".to_owned()),
             "copy without a field selection leaves the clipboard alone"
         );
@@ -6784,7 +6952,8 @@ mod tests {
 
     #[gpui::test]
     fn a_key_that_reveals_the_cursor_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _cx| view.cursor_visible = false);
         let probe = watch_notifications(&terminal, cx);
@@ -6842,10 +7011,10 @@ mod tests {
     ) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window.simulate_next_frame(cx);
+                window.draw(cx);
+                window.run_next_frame_callbacks(cx);
             });
             if done(cx) {
                 return;
@@ -6934,16 +7103,16 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (terminal, host, cx) = hosted_terminal(cx);
-        focus_terminal(&terminal, cx);
-        terminal.update(cx, |view, _cx| {
+        let (terminal, host, mut cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, &mut cx);
+        terminal.update(&mut cx, |view, _cx| {
             view.hover_link_resolver = resolve_immediately;
             view.terminal
                 .write_output(b"see src/main.rs:12 for the details of this failure\r\n");
         });
-        settle_until(cx, "the output", |cx| {
+        settle_until(&mut cx, "the output", |cx| {
             terminal.read_with(cx, |view, _| {
                 view.terminal
                     .session_backend()
@@ -6978,14 +7147,15 @@ mod tests {
         });
         cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
         cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn a_plain_link_click_asks_for_the_default_target_and_shift_for_the_other(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = link_test_terminal(cx);
+        let (terminal, _host, mut cx) = link_test_terminal(cx);
+        let cx = &mut cx;
         let (events, _subscription) = record_events(&terminal, cx);
         click_link(&terminal, link_modifiers(), cx);
         assert_eq!(*events.borrow(), vec!["open:main.rs".to_owned()]);
@@ -7008,7 +7178,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let planted = paneflow_git::fixture::LinkToAShare::planted();
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         for name in ["code.rs", "notes.md"] {
             let link = planted.at(name);
@@ -7063,7 +7234,8 @@ mod tests {
             ..Default::default()
         };
         assert!(SurfaceStart::from(&there).on_another_host);
-        let (terminal, _host, cx) = link_test_terminal(cx);
+        let (terminal, _host, mut cx) = link_test_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _cx| {
             view.terminal.on_another_host = true;
             view.hover_link_resolver = look_here;
@@ -7073,7 +7245,7 @@ mod tests {
             view.link_modifier_held = true;
             view.resolve_links_at_hover(Point::new(0, 5), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         terminal.update_in(cx, |view, window, cx| {
             view.open_path_picker(window, cx);
             assert!(view.path_picker.is_none());
@@ -7083,7 +7255,8 @@ mod tests {
 
     #[gpui::test]
     fn a_path_with_several_candidates_asks_for_the_file_picker(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = link_test_terminal(cx);
+        let (terminal, _host, mut cx) = link_test_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _cx| {
             view.hover_link_resolver = resolve_ambiguously;
             view.hover_link_cache = None;
@@ -7097,7 +7270,8 @@ mod tests {
     fn a_tree_file_dropped_on_a_live_terminal_is_reported_and_an_ended_one_ignores_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let (events, _subscription) = record_events(&terminal, cx);
         let drag = crate::app::drag::FileTreeDrag {
             path: std::path::PathBuf::from("/w/src/main.rs"),
@@ -7106,14 +7280,14 @@ mod tests {
             icon: None,
         };
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         assert!(cx.debug_bounds("terminal-tree-drop").is_some());
         terminal.update_in(cx, |view, window, cx| {
             assert!(view.accepts_prefill());
             view.handle_tree_drop(&drag, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             *events.borrow(),
             vec!["dropped:/w:/w/src/main.rs".to_owned()]
@@ -7130,9 +7304,9 @@ mod tests {
             );
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         assert!(events.borrow().is_empty());
         assert!(cx.debug_bounds("terminal-tree-drop").is_none());
@@ -7142,7 +7316,8 @@ mod tests {
     fn a_confirmed_multiline_prefill_settles_after_the_terminal_is_released(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let settled = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         for answer in ["Paste", "Cancel"] {
             let seen = settled.clone();
@@ -7161,9 +7336,9 @@ mod tests {
                 )
             });
             assert_eq!(started, Ok(crate::terminal::Prefill::Confirming));
-            assert!(cx.has_pending_prompt());
-            cx.simulate_prompt_answer(answer);
-            cx.run_until_parked();
+            assert!(cx.platform().has_pending_prompt());
+            cx.platform().simulate_prompt_answer(answer);
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(
             *settled.borrow(),
@@ -7178,7 +7353,8 @@ mod tests {
     fn a_link_hovered_after_scrolling_back_fifty_lines_is_read_from_the_displayed_line(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _cx| {
             let lines: String = (0..200)
@@ -7235,7 +7411,8 @@ mod tests {
 
     #[gpui::test]
     fn a_hover_path_resolver_that_blocks_never_stalls_a_frame(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, _cx| {
             view.terminal
                 .write_output(b"see src/main.rs:12 for details\r\n");
@@ -7258,8 +7435,8 @@ mod tests {
             view.resolve_links_at_hover(hovered, cx);
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.draw(cx);
+            window.run_next_frame_callbacks(cx);
         });
         assert!(
             !HOVER_RESOLVER_RETURNED.load(std::sync::atomic::Ordering::SeqCst),
@@ -7268,7 +7445,7 @@ mod tests {
 
         terminal.update(cx, |view, _cx| view.hovered_cell = Some(moved));
         release_the_hover_resolver();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             terminal.read_with(cx, |view, _| view.ctrl_hovered_link.is_none()),
             "a result for a cell the pointer left is never applied"
@@ -7280,7 +7457,7 @@ mod tests {
             view.hovered_cell = Some(hovered);
             view.resolve_links_at_hover(hovered, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             terminal.read_with(cx, |view, _| view
                 .ctrl_hovered_link
@@ -7294,7 +7471,8 @@ mod tests {
     fn a_drag_started_on_a_link_selects_text_and_never_opens_the_link(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _cx| {
             view.hover_link_resolver = resolve_immediately;
@@ -7352,7 +7530,7 @@ mod tests {
         });
         cx.simulate_mouse_down(at_column(3.0), MouseButton::Left, link_modifiers());
         cx.simulate_mouse_up(at_column(3.0), MouseButton::Left, link_modifiers());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*events.borrow(), vec!["open:main.rs".to_owned()]);
     }
 
@@ -7360,7 +7538,8 @@ mod tests {
     fn a_copy_over_the_selection_limit_shows_a_notice_and_keeps_the_selection(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         let row = "\u{20ac}".repeat(79);
         terminal.update(cx, |view, _cx| {
@@ -7457,7 +7636,7 @@ mod tests {
             "mouse-up took {dispatch:?}"
         );
 
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             *events.borrow(),
             vec![format!(
@@ -7472,7 +7651,10 @@ mod tests {
             "a refused copy keeps the selection"
         );
 
-        cx.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("kept".to_owned()),
+        );
         events.borrow_mut().clear();
         cx.dispatch_action(crate::TerminalCopy);
         assert_eq!(
@@ -7484,7 +7666,9 @@ mod tests {
             "the copy key reports the limit too"
         );
         assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
+            cx.platform()
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text()),
             Some("kept".to_owned())
         );
     }
@@ -7494,7 +7678,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let printed = "first\r\npicked\r\n\r\n\r\n".to_owned() + &"later\r\n".repeat(200);
-        let (terminal, _host, cx) = terminal_printing(cx, &printed);
+        let (terminal, _host, mut cx) = terminal_printing(cx, &printed);
+        let cx = &mut cx;
         terminal.read_with(cx, |view, _| {
             let _ = view.terminal.session_backend().scroll_to_viewport_row(0);
         });
@@ -7519,7 +7704,10 @@ mod tests {
         };
         let (start, end) = (at(cx, 0.1), at(cx, 6.3));
         let none = gpui::Modifiers::default();
-        cx.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("kept".to_owned()),
+        );
 
         let held = terminal.read_with(cx, |view, _| {
             let backend = view.terminal.session_backend();
@@ -7532,9 +7720,11 @@ mod tests {
         assert!(held.still_held());
         held.release();
         cx.simulate_mouse_up(end, MouseButton::Left, none);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
+            cx.platform()
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text()),
             Some("picked".to_owned())
         );
     }
@@ -7592,7 +7782,8 @@ mod tests {
     fn a_double_click_selects_the_word_drawn_before_newer_output(cx: &mut gpui::TestAppContext) {
         let printed =
             "later\r\n".repeat(200) + "picked\r\nother1\r\nother2\r\n" + &"end\r\n".repeat(10);
-        let (terminal, _host, cx) = terminal_printing(cx, &printed);
+        let (terminal, _host, mut cx) = terminal_printing(cx, &printed);
+        let cx = &mut cx;
         for late in [&b""[..], b"late\r\nlate\r\n"] {
             let position = drawn_row(&terminal, cx, "picked");
             if !late.is_empty() {
@@ -7609,20 +7800,22 @@ mod tests {
         }
     }
 
-    fn pumped_terminal_printing<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn pumped_terminal_printing(
+        cx: &mut gpui::TestAppContext,
         text: &str,
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.executor().allow_parking();
-        let (terminal, host, cx) =
+        let (terminal, host, mut cx) =
             hosted_terminal_built_by(cx, TerminalView::pumped_display_only_for_test);
-        wait_for_the_grid(&terminal, cx);
-        focus_terminal(&terminal, cx);
-        terminal.update(cx, |view, _| view.terminal.write_output(text.as_bytes()));
+        wait_for_the_grid(&terminal, &mut cx);
+        focus_terminal(&terminal, &mut cx);
+        terminal.update(&mut cx, |view, _| {
+            view.terminal.write_output(text.as_bytes())
+        });
         (terminal, host, cx)
     }
 
@@ -7646,7 +7839,8 @@ mod tests {
     #[gpui::test]
     fn a_hovered_link_is_the_one_drawn_before_newer_output(cx: &mut gpui::TestAppContext) {
         let printed = "later\r\n".repeat(200) + "marker\r\n" + &links(0..20);
-        let (terminal, _host, cx) = pumped_terminal_printing(cx, &printed);
+        let (terminal, _host, mut cx) = pumped_terminal_printing(cx, &printed);
+        let cx = &mut cx;
         let marker = drawn_row(&terminal, cx, "marker");
         let below = terminal.read_with(cx, |view, _| view.line_height * 5.0);
         publish_without_drawing(&terminal, cx, links(20..22).as_bytes());
@@ -7657,7 +7851,7 @@ mod tests {
         );
         let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
         let link = loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if let Some(link) = terminal.read_with(cx, |view, _| view.ctrl_hovered_link.clone()) {
                 break link;
             }
@@ -7670,7 +7864,8 @@ mod tests {
     #[gpui::test]
     fn a_link_that_scrolled_away_from_the_pointer_is_not_pressed(cx: &mut gpui::TestAppContext) {
         let printed = "later\r\n".repeat(200) + "marker\r\n" + &links(0..20);
-        let (terminal, _host, cx) = pumped_terminal_printing(cx, &printed);
+        let (terminal, _host, mut cx) = pumped_terminal_printing(cx, &printed);
+        let cx = &mut cx;
         let marker = drawn_row(&terminal, cx, "marker");
         let below = terminal.read_with(cx, |view, _| view.line_height * 5.0);
         let at = gpui::point(marker.x, marker.y + below);
@@ -7683,7 +7878,7 @@ mod tests {
         publish_without_drawing(&terminal, cx, links(20..22).as_bytes());
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         cx.simulate_mouse_down(at, MouseButton::Left, link_modifiers());
         let pressed = |cx: &mut gpui::VisualTestContext| {
@@ -7707,7 +7902,8 @@ mod tests {
     fn a_link_in_a_fixed_footer_stays_usable_while_the_program_prints(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = pumped_terminal_printing(cx, &"later\r\n".repeat(200));
+        let (terminal, _host, mut cx) = pumped_terminal_printing(cx, &"later\r\n".repeat(200));
+        let cx = &mut cx;
         drawn_row(&terminal, cx, "later");
         let footer = format!(
             "\x1b[1;7r\x1b[9;1Hfooter\x1b[10;1H{}\x1b[7;1H",
@@ -7759,14 +7955,14 @@ mod tests {
         Entity<TerminalView>,
         Entity<TerminalHost>,
         gpui::Point<gpui::Pixels>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (terminal, host, cx) = terminal_printing(cx, &"later\r\n".repeat(60));
-        terminal.update(cx, |view, _| {
+        let (terminal, host, mut cx) = terminal_printing(cx, &"later\r\n".repeat(60));
+        terminal.update(&mut cx, |view, _| {
             view.terminal
                 .write_output(b"\x1b[2J\x1b[3;1Hpicked text\x1b[3;40H| 1\x1b[5;40H| 1")
         });
-        let position = drawn_row(&terminal, cx, "picked");
+        let position = drawn_row(&terminal, &mut cx, "picked");
         (terminal, host, position, cx)
     }
 
@@ -7774,7 +7970,8 @@ mod tests {
     fn a_double_click_selects_the_word_while_the_rest_of_the_row_changes(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, position, cx) = side_by_side(cx);
+        let (terminal, _host, position, mut cx) = side_by_side(cx);
+        let cx = &mut cx;
         for change in [&b"\x1b[5;42H2"[..], b"\x1b[3;42H2"] {
             publish_a_change(&terminal, cx, change);
             cx.simulate_event(gpui::MouseDownEvent {
@@ -7791,7 +7988,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_selects_text_while_the_rest_of_the_row_changes(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, position, cx) = side_by_side(cx);
+        let (terminal, _host, position, mut cx) = side_by_side(cx);
+        let cx = &mut cx;
         let none = gpui::Modifiers::default();
         let cell = terminal.read_with(cx, |view, _| view.cell_width);
         let start = gpui::point(position.x - cell * 2.4, position.y);
@@ -7810,7 +8008,8 @@ mod tests {
     ) {
         for late in [&b""[..], b"late\r\n"] {
             let printed: String = (0..300).map(|row| format!("row {row}\r\n")).collect();
-            let (terminal, _host, cx) = terminal_printing(cx, &printed);
+            let (terminal, _host, mut cx) = terminal_printing(cx, &printed);
+            let cx = &mut cx;
             let start = drawn_row(&terminal, cx, "row 280");
             let none = gpui::Modifiers::default();
             cx.simulate_mouse_down(start, MouseButton::Left, none);
@@ -7831,7 +8030,8 @@ mod tests {
 
     #[gpui::test]
     fn a_link_stays_usable_while_the_rest_of_its_row_changes(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = pumped_terminal_printing(cx, &"later\r\n".repeat(60));
+        let (terminal, _host, mut cx) = pumped_terminal_printing(cx, &"later\r\n".repeat(60));
+        let cx = &mut cx;
         let shown = format!("\x1b[2J\x1b[3;1H{}\x1b[3;40H| 1", links(0..1).trim_end());
         terminal.update(cx, |view, _| view.terminal.write_output(shown.as_bytes()));
         let at = drawn_row(&terminal, cx, "open");
@@ -7843,7 +8043,7 @@ mod tests {
         publish_a_change(&terminal, cx, b"\x1b[3;42H2");
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         cx.simulate_mouse_down(at, MouseButton::Left, link_modifiers());
         terminal.read_with(cx, |view, _| {
@@ -7854,17 +8054,23 @@ mod tests {
 
     #[gpui::test]
     fn copying_blank_cells_leaves_the_clipboard_alone(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = terminal_printing(cx, "copy me\r\n");
+        let (terminal, _host, mut cx) = terminal_printing(cx, "copy me\r\n");
+        let cx = &mut cx;
         drag_over(&terminal, cx, 5, 2..12);
         settle_until(cx, "the selection of blank cells", |cx| {
             terminal.read_with(cx, |view, _| {
                 view.terminal.session_backend().has_selection()
             })
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("kept".to_owned()),
+        );
         cx.dispatch_action(crate::TerminalCopy);
         assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
+            cx.platform()
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text()),
             Some("kept".to_owned())
         );
     }
@@ -7873,7 +8079,8 @@ mod tests {
     fn a_page_key_clears_the_selection_only_when_the_program_receives_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = terminal_printing(cx, "copy me\r\n");
+        let (terminal, _host, mut cx) = terminal_printing(cx, "copy me\r\n");
+        let cx = &mut cx;
         select_word(&terminal, cx, "copy");
         cx.dispatch_action(crate::ScrollPageUp);
         cx.dispatch_action(crate::ScrollPageDown);
@@ -7892,13 +8099,17 @@ mod tests {
 
     #[gpui::test]
     fn a_paste_sent_to_the_program_clears_the_selection(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = terminal_printing(cx, "copy me\r\n");
+        let (terminal, _host, mut cx) = terminal_printing(cx, "copy me\r\n");
+        let cx = &mut cx;
         select_word(&terminal, cx, "copy");
 
-        cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("one\ntwo".to_owned()),
+        );
         cx.dispatch_action(crate::TerminalPaste);
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
+        cx.platform().simulate_prompt_answer("Cancel");
+        cx.run_until_parked_with_frame();
         assert_eq!(selected_text(&terminal, cx).as_deref(), Some("copy"));
 
         cx.update(|window, cx| {
@@ -7917,7 +8128,10 @@ mod tests {
             "a middle click pastes the selection and keeps it"
         );
 
-        cx.write_to_clipboard(ClipboardItem::new_string("pasted".to_owned()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("pasted".to_owned()),
+        );
         cx.dispatch_action(crate::TerminalPaste);
         assert_eq!(selected_text(&terminal, cx), None);
     }
@@ -7926,7 +8140,8 @@ mod tests {
     fn a_copied_selection_stays_lit_until_the_next_keystroke(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let shared = SharedTerminal::start();
-        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let (terminal, _host, mut cx) = hosted_terminal_built_by(cx, shared.viewer());
+        let cx = &mut cx;
         SharedTerminal::wait_attached(&terminal, cx);
         focus_terminal(&terminal, cx);
         echo_through(&terminal, cx, "PF_COPIED");
@@ -7942,7 +8157,7 @@ mod tests {
         cx.update(|window, cx| {
             terminal.update(cx, |view, cx| view.handle_mouse_up(&release, window, cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*events.borrow(), vec!["copied".to_owned()]);
         terminal.read_with(cx, |view, _| {
             assert!(
@@ -7966,13 +8181,14 @@ mod tests {
             assert!(view.copy_flash_started.is_none());
         });
         drop(terminal);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shared.stop();
     }
 
     #[gpui::test]
     fn a_composition_clears_the_selection_when_it_starts(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = terminal_printing(cx, "copy me\r\n");
+        let (terminal, _host, mut cx) = terminal_printing(cx, "copy me\r\n");
+        let cx = &mut cx;
         select_word(&terminal, cx, "copy");
         terminal.update(cx, |view, cx| view.set_marked_text(String::new(), cx));
         assert_eq!(selected_text(&terminal, cx).as_deref(), Some("copy"));
@@ -7996,19 +8212,20 @@ mod tests {
 
     #[gpui::test]
     fn a_hovered_link_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         cx.simulate_mouse_move(
             gpui::point(gpui::px(120.0), gpui::px(120.0)),
             None,
             gpui::Modifiers::default(),
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let probe = watch_notifications(&terminal, cx);
         probe.reset();
 
         cx.simulate_modifiers_change(link_modifiers());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(
             terminal.read_with(cx, |view, _| view.link_modifier_held),
@@ -8024,7 +8241,8 @@ mod tests {
     fn native_search_counts_and_reaches_matches_above_and_below_the_viewport(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, cx| {
             let text = format!(
                 "offscreen-marker top\r\n{}offscreen-marker middle\r\n{}offscreen-marker bottom\r\n",
@@ -8036,10 +8254,10 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window.simulate_next_frame(cx);
+                window.draw(cx);
+                window.run_next_frame_callbacks(cx);
             });
             if terminal.read_with(cx, |view, _| {
                 view.search_match_count() == 3
@@ -8060,10 +8278,10 @@ mod tests {
             terminal.update(cx, |view, cx| view.search_older(cx));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 cx.update(|window, cx| {
-                    window.draw(cx).clear(cx);
-                    window.simulate_next_frame(cx);
+                    window.draw(cx);
+                    window.run_next_frame_callbacks(cx);
                 });
                 if terminal.read_with(cx, |view, _| {
                     view.search_native_navigation_in_flight.is_none()
@@ -8097,7 +8315,8 @@ mod tests {
     fn native_search_queues_repeated_navigation_until_each_frame_acknowledges_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         terminal.update(cx, |view, cx| {
             view.terminal
                 .write_output("marker\r\n".repeat(30).as_bytes());
@@ -8119,7 +8338,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "search did not finish"
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         terminal.update(cx, |view, cx| {
@@ -8135,10 +8354,10 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window.simulate_next_frame(cx);
+                window.draw(cx);
+                window.run_next_frame_callbacks(cx);
             });
             let done = terminal.read_with(cx, |view, _| {
                 view.search_native_navigation_in_flight.is_none()
@@ -8162,7 +8381,8 @@ mod tests {
     #[gpui::test]
     fn a_caret_phase_change_notifies_the_focused_terminal_view(cx: &mut gpui::TestAppContext) {
         let phase = install_blink_phase(cx);
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _cx| {
             view.cursor_blink_mode = paneflow_config::schema::CursorBlinkConfig::On;
@@ -8177,7 +8397,7 @@ mod tests {
                 cx.notify();
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(
             !terminal.read_with(cx, |view, _| view.cursor_visible),
@@ -8194,14 +8414,15 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let phase = install_blink_phase(cx);
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _cx| {
             view.cursor_blink_mode = paneflow_config::schema::CursorBlinkConfig::On;
         });
         cx.deactivate_window();
         cx.update(|window, _cx| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let probe = watch_notifications(&terminal, cx);
         probe.reset();
 
@@ -8212,7 +8433,7 @@ mod tests {
                     cx.notify();
                 })
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
 
         assert!(
@@ -8229,7 +8450,8 @@ mod tests {
     #[gpui::test]
     fn a_theme_change_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
         cx.update(crate::theme::install_theme_signal);
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let probe = watch_notifications(&terminal, cx);
         probe.reset();
 
@@ -8237,7 +8459,7 @@ mod tests {
             crate::theme::invalidate_theme_cache();
             crate::theme::publish_theme_generation(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(
             probe.hits() > 0,
@@ -8248,7 +8470,8 @@ mod tests {
     #[gpui::test]
     fn an_idle_unfocused_terminal_stays_silent_across_sixty_frames(cx: &mut gpui::TestAppContext) {
         let phase = install_blink_phase(cx);
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let probe = watch_notifications(&terminal, cx);
         probe.reset();
 
@@ -8259,7 +8482,7 @@ mod tests {
                     cx.notify();
                 })
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
 
         assert!(
@@ -8276,7 +8499,7 @@ mod tests {
     fn open_path_picker(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
         focus_terminal(terminal, cx);
         cx.dispatch_action(crate::InsertPath);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let picker = terminal
             .read_with(cx, |view, _| {
                 view.path_picker.as_ref().map(|slot| slot.picker.clone())
@@ -8292,11 +8515,12 @@ mod tests {
 
     #[gpui::test]
     fn escape_closes_the_path_picker_and_refocuses_the_terminal(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         open_path_picker(&terminal, cx);
 
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         terminal.read_with(cx, |view, _| assert!(view.path_picker.is_none()));
         cx.update(|window, cx| {
@@ -8306,10 +8530,11 @@ mod tests {
 
     #[gpui::test]
     fn a_picked_path_erases_the_typed_word_then_types_the_path(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal_built_by(cx, |workspace, cx| {
+        let (terminal, _host, mut cx) = hosted_terminal_built_by(cx, |workspace, cx| {
             let (state, _pending) = TerminalState::new_pending(80, 24);
             TerminalView::from_state_for_test(workspace, state, cx)
         });
+        let cx = &mut cx;
         open_path_picker(&terminal, cx);
 
         terminal.update(cx, |view, cx| {
@@ -8323,7 +8548,7 @@ mod tests {
                 ));
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         terminal.read_with(cx, |view, _| {
             assert_eq!(view.terminal.queued_input_text(), "\u{7f}\u{7f}'my docs/'");
@@ -8332,7 +8557,8 @@ mod tests {
 
     #[gpui::test]
     fn the_path_picker_shortcut_closes_an_open_picker(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         cx.update(|_, cx| {
             cx.bind_keys([gpui::KeyBinding::new(
                 "ctrl-shift-i",
@@ -8343,7 +8569,7 @@ mod tests {
         open_path_picker(&terminal, cx);
 
         cx.simulate_keystrokes("ctrl-shift-i");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         terminal.read_with(cx, |view, _| assert!(view.path_picker.is_none()));
         cx.update(|window, cx| {
@@ -8355,7 +8581,8 @@ mod tests {
     fn the_text_before_the_cursor_follows_a_line_wrapped_by_the_terminal(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         let (columns, _) = requested_grid(&terminal, cx);
         let typed = format!("$ cat {}", "a".repeat(columns));
         terminal.update(cx, |view, _| {
@@ -8372,14 +8599,15 @@ mod tests {
 
     #[gpui::test]
     fn moving_the_focus_away_closes_the_path_picker(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (terminal, _host, mut cx) = hosted_terminal(cx);
+        let cx = &mut cx;
         open_path_picker(&terminal, cx);
 
         cx.update(|window, cx| {
             let elsewhere = cx.focus_handle();
             window.focus(&elsewhere, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         terminal.read_with(cx, |view, _| assert!(view.path_picker.is_none()));
         cx.update(|window, cx| {
@@ -8452,9 +8680,10 @@ mod tests {
     ) {
         use gpui::px;
         for width in [190.0, 200.0, 210.0, 260.0, 600.0] {
-            let (_view, cx) = cx.add_window_view(move |_, _| FindBarHarness { width });
+            let (_view, mut cx) = cx.add_window_view(move |_, _| FindBarHarness { width });
+            let cx = &mut cx;
             cx.simulate_resize(gpui::size(px(800.), px(300.)));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
             let mut bounds = |name: &'static str| {
                 cx.debug_bounds(name)
                     .unwrap_or_else(|| panic!("{name} was not painted at {width}"))
@@ -8517,7 +8746,8 @@ mod tests {
             })
         };
 
-        let (handled, handled_cx) = scrolled_history_terminal(cx);
+        let (handled, mut handled_cx) = scrolled_history_terminal(cx);
+        let handled_cx = &mut handled_cx;
         let center = handled
             .read_with(handled_cx, |view, _| view.scroll_replay_point())
             .expect("the hosted terminal has been drawn");
@@ -8572,11 +8802,11 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalView>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
         let sink = captured.clone();
-        let (_host, cx) = cx.add_window_view(move |_window, cx| {
+        let (_host, mut cx) = cx.add_window_view(move |_window, cx| {
             let left = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
             let right = cx.new(|cx| TerminalView::display_only_for_test(2, cx));
             *sink.borrow_mut() = Some((left.clone(), right.clone()));
@@ -8584,27 +8814,27 @@ mod tests {
         });
         cx.update(|window, _cx| window.activate_window());
         cx.simulate_resize(gpui::size(gpui::px(HOST_WINDOW_W), gpui::px(HOST_WINDOW_H)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (left, right) = captured
             .borrow()
             .clone()
             .expect("the host builds both panes");
         for view in [&left, &right] {
-            view.update(cx, |view, _| {
+            view.update(&mut cx, |view, _| {
                 view.terminal
                     .write_output(b"hello world line one\r\nsecond line here\r\n")
             });
         }
-        cx.run_until_parked();
-        redraw(cx);
+        cx.run_until_parked_with_frame();
+        redraw(&mut cx);
         (left, right, cx)
     }
 
     pub(crate) fn redraw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.draw(cx);
+            window.run_next_frame_callbacks(cx);
         });
     }
 
@@ -8620,17 +8850,17 @@ mod tests {
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         false
     }
 
     fn selects_once_settled(view: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) -> bool {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.read_with(cx, |view, _| {
             let _ = view.terminal.session_backend().selection_for_copy();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.read_with(cx, |view, _| {
             view.terminal.session_backend().has_selection()
         })
@@ -8653,7 +8883,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_in_one_pane_leaves_a_pane_clicked_earlier_unselected(cx: &mut gpui::TestAppContext) {
-        let (left, right, cx) = split_panes(cx);
+        let (left, right, mut cx) = split_panes(cx);
+        let cx = &mut cx;
         click(cx, IN_RIGHT_PANE);
         assert!(
             !selects_once_settled(&right, cx),
@@ -8672,7 +8903,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_in_one_pane_leaves_a_never_clicked_pane_unselected(cx: &mut gpui::TestAppContext) {
-        let (left, right, cx) = split_panes(cx);
+        let (left, right, mut cx) = split_panes(cx);
+        let cx = &mut cx;
         drag_within_the_left_pane(cx);
         assert!(
             selects_within_two_seconds(&left, cx),
@@ -8685,7 +8917,8 @@ mod tests {
     fn a_press_outside_every_pane_leaves_a_pane_clicked_earlier_unselected(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (_left, right, cx) = split_panes(cx);
+        let (_left, right, mut cx) = split_panes(cx);
+        let cx = &mut cx;
         click(cx, IN_RIGHT_PANE);
         let none = gpui::Modifiers::default();
         cx.simulate_mouse_move(at((450.0, -10.0)), gpui::MouseButton::Left, none);
@@ -8700,7 +8933,8 @@ mod tests {
     fn a_selection_dragged_past_its_pane_edge_keeps_extending_after_a_redraw(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (left, right, cx) = split_panes(cx);
+        let (left, right, mut cx) = split_panes(cx);
+        let cx = &mut cx;
         let none = gpui::Modifiers::default();
         cx.simulate_mouse_down(at(IN_LEFT_PANE), gpui::MouseButton::Left, none);
         redraw(cx);
@@ -8717,7 +8951,8 @@ mod tests {
     fn a_click_that_clears_a_selection_keeps_it_cleared_when_the_pane_prints(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (left, _right, cx) = split_panes(cx);
+        let (left, _right, mut cx) = split_panes(cx);
+        let cx = &mut cx;
         let none = gpui::Modifiers::default();
         cx.simulate_mouse_down(at(IN_LEFT_PANE), gpui::MouseButton::Left, none);
         for x in [60.0, 120.0, 200.0] {

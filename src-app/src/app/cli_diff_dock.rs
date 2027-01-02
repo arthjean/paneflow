@@ -924,9 +924,10 @@ mod tests {
     fn a_dock_without_an_owner_hands_back_every_unsaved_file(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext as _, EntityInputHandler as _};
 
-        let (dirty, cx) = cx.add_window_view(|_window, cx| {
+        let (dirty, mut cx) = cx.add_window_view(|_window, cx| {
             CodeView::ready_for_test("/repo/dirty.rs".into(), "fn main() {}\n", cx)
         });
+        let cx = &mut cx;
         dirty.update_in(cx, |view, window, cx| {
             view.replace_text_in_range(None, "edited ", window, cx);
         });

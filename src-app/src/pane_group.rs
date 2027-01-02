@@ -2744,7 +2744,8 @@ mod tests {
 
     #[gpui::test]
     fn every_tab_badge_draws_its_library_tile_and_paints_no_shape(cx: &mut TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| IconBadgeStrip);
+        let (_view, mut cx) = cx.add_window_view(|_, _| IconBadgeStrip);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(80.)));
         assert_eq!(draw_badge_frame(cx), Vec::new());
     }
@@ -2775,7 +2776,8 @@ mod tests {
             (Some(gpui::black().opacity(0.3)), gpui::px(0.)),
             (None, gpui::px(0.)),
         ] {
-            let (_view, cx) = cx.add_window_view(|_, _| CardFill { border });
+            let (_view, mut cx) = cx.add_window_view(|_, _| CardFill { border });
+            let cx = &mut cx;
             cx.simulate_resize(window);
             assert_eq!(
                 draw_badge_frame(cx),
@@ -2789,7 +2791,7 @@ mod tests {
         let start = squircle_builds();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         squircle_builds_since(start)
     }
@@ -2849,7 +2851,7 @@ mod tests {
             terminal.update(cx, |_, cx| {
                 cx.emit(crate::terminal::TerminalEvent::TitleChanged)
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(redraws.get(), expected);
         }
     }
@@ -2863,7 +2865,8 @@ mod tests {
 
     #[gpui::test]
     fn a_projected_tab_list_replaces_the_tabs_and_activates_the_given_one(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let pane = tabbed_pane(1, cx);
         let first = cx.update(|_, cx| pane.read(cx).panes()[0].surface().clone());
         let extra = cx.update(|_, cx| terminal_surface(cx));
@@ -2897,7 +2900,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_a_tab_asks_the_owner_before_anything_is_removed(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let pane = tabbed_pane(2, cx);
         let asked = std::rc::Rc::new(std::cell::Cell::new(false));
         let asked_for_sub = asked.clone();
@@ -2919,7 +2923,8 @@ mod tests {
     fn dropping_a_tab_before_the_active_one_keeps_the_active_terminal_and_reports_once(
         cx: &mut TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let pane = tabbed_pane(3, cx);
         pane.update(cx, |pane, cx| pane.activate_surface(2, cx));
         let active_before =
@@ -2955,7 +2960,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_the_last_tab_asks_to_remove_the_pane(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let pane = tabbed_pane(1, cx);
         let requested = std::rc::Rc::new(std::cell::Cell::new(false));
         let requested_for_sub = requested.clone();
@@ -2978,7 +2984,8 @@ mod tests {
 
     #[gpui::test]
     fn a_natural_exit_keeps_the_surface_as_a_passive_final_view(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         for count in [1usize, 2] {
             let pane = tabbed_pane(count, cx);
             let terminal = cx.update(|_, cx| {
@@ -3020,7 +3027,8 @@ mod tests {
     fn moving_a_surface_keeps_the_terminal_and_its_final_view_in_the_destination(
         cx: &mut TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let source = tabbed_pane(2, cx);
         let target = tabbed_pane(1, cx);
         let surface = cx.update(|_, cx| source.read(cx).panes()[0].surface().clone());
@@ -3248,7 +3256,8 @@ mod tests {
     #[gpui::test]
     fn the_header_dims_only_the_directory_of_the_pane_text(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
         let cwd = {
             let mut path = std::path::PathBuf::from(crate::pane_text::home_text().expect("home"));
@@ -3375,7 +3384,7 @@ mod tests {
             assert_eq!(role, Role::Tab, "{title}");
             assert_eq!(node.label(), Some(title));
             assert_eq!(node.is_selected(), Some(selected), "{title}");
-            assert_eq!(node.position_in_set(), Some(index + 1), "{title}");
+            assert_eq!(node.position_in_set(), Some(index), "{title}");
             assert_eq!(node.size_of_set(), Some(titles.len()), "{title}");
             assert!(node.supports_action(Action::Click), "{title}");
             let close =
@@ -3504,16 +3513,17 @@ mod tests {
     fn a_close_button_hidden_until_hover_still_answers_a_press_at_its_center(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = cx.add_window_view(|_, _| HiddenCloseHarness {
+        let (view, mut cx) = cx.add_window_view(|_, _| HiddenCloseHarness {
             selected: 0,
             closed: 0,
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let cx = &mut cx;
+        cx.update(|window, cx| window.draw(cx));
         let close = cx
             .debug_bounds("hidden-close")
             .expect("the close button is laid out while hidden");
         cx.simulate_click(close.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |harness, _| (harness.selected, harness.closed)),
             (0, 1),
@@ -3556,9 +3566,10 @@ mod tests {
     fn a_rounded_tab_keeps_no_room_for_its_close_until_the_pointer_rests_on_it(
         cx: &mut TestAppContext,
     ) {
-        let (_view, cx) = cx.add_window_view(|_, _| RevealCloseHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| RevealCloseHarness);
+        let cx = &mut cx;
         let slot_width = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
             cx.debug_bounds(super::PANE_TAB_CLOSE_SLOT)
                 .expect("the close slot is laid out")
                 .size

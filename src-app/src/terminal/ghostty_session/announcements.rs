@@ -491,6 +491,8 @@ impl Follower {
 
 #[cfg(test)]
 mod tests {
+    use gpui::Platform as _;
+    use gpui::TestBackgroundExecutorExt as _;
     use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
     use paneflow_config::schema::{Osc52ClipboardConfig, SessionId};
     use paneflow_wire::link::LinkHello;
@@ -584,25 +586,25 @@ mod tests {
             }
         }
 
-        fn window<'a>(
+        fn window(
             &self,
-            cx: &'a mut TestAppContext,
+            cx: &mut TestAppContext,
         ) -> (
             Entity<TerminalView>,
             Rc<RefCell<Vec<String>>>,
-            &'a mut VisualTestContext,
+            VisualTestContext,
         ) {
             self.window_over(window_link(&self.server), cx)
         }
 
-        fn window_over<'a>(
+        fn window_over(
             &self,
             link: Link,
-            cx: &'a mut TestAppContext,
+            cx: &mut TestAppContext,
         ) -> (
             Entity<TerminalView>,
             Rc<RefCell<Vec<String>>>,
-            &'a mut VisualTestContext,
+            VisualTestContext,
         ) {
             self.window_that(true, link, cx)
         }
@@ -618,21 +620,21 @@ mod tests {
             self.link.call(ANNOUNCEMENTS, read, PATIENCE).unwrap()["held"] == true
         }
 
-        fn window_that<'a>(
+        fn window_that(
             &self,
             shows_what_it_takes: bool,
             link: Link,
-            cx: &'a mut TestAppContext,
+            cx: &mut TestAppContext,
         ) -> (
             Entity<TerminalView>,
             Rc<RefCell<Vec<String>>>,
-            &'a mut VisualTestContext,
+            VisualTestContext,
         ) {
             let (workspace, surface, session) =
                 (self.workspace, self.surface, self.session.clone());
             let notified = Rc::new(RefCell::new(Vec::new()));
             let heard = Rc::clone(&notified);
-            let (view, cx) = cx.add_window_view(|_, cx| {
+            let (view, mut cx) = cx.add_window_view(|_, cx| {
                 cx.subscribe_self(move |_, event: &TerminalEvent, _| {
                     if let TerminalEvent::ProgramNotification { body, receipt, .. } = event {
                         if shows_what_it_takes {
@@ -654,7 +656,7 @@ mod tests {
                     cx,
                 )
             });
-            until("the window never attached", cx, |cx| {
+            until("the window never attached", &mut cx, |cx| {
                 view.read_with(cx, |view, _| {
                     view.terminal.host_link == HostLinkState::Attached
                 })
@@ -737,7 +739,8 @@ mod tests {
     }
 
     fn clipboard(cx: &mut VisualTestContext) -> String {
-        cx.read_from_clipboard()
+        cx.platform()
+            .read_clipboard(gpui::ClipboardKind::Standard)
             .and_then(|item| item.text())
             .unwrap_or_default()
     }
@@ -747,7 +750,7 @@ mod tests {
             window.activate_window();
             window.focus(&view.focus_handle(cx), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn window_link(server: &TestServer) -> Link {
@@ -777,7 +780,7 @@ mod tests {
     ) {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if done(cx) {
                 return;
             }
@@ -789,7 +792,7 @@ mod tests {
     fn keep_running(cx: &mut VisualTestContext, time: Duration) {
         let end = Instant::now() + time;
         while Instant::now() < end {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -809,8 +812,10 @@ mod tests {
         let mut second_cx = cx.clone();
         let mut third_cx = cx.clone();
         let mut last_cx = cx.clone();
-        let (first, first_heard, cx) = announcer.window(cx);
-        let (second, second_heard, second_cx) = announcer.window(&mut second_cx);
+        let (first, first_heard, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
+        let (second, second_heard, mut second_cx) = announcer.window(&mut second_cx);
+        let second_cx = &mut second_cx;
 
         announcer.announces("both", "\x1b]9;built\x07\x1b]9;4;1;40\x07");
         until("both windows show the progress", cx, |cx| {
@@ -832,12 +837,14 @@ mod tests {
             })
         });
         announcer.announces("alone", "\x1b]9;missed\x07\x1b]9;4;1;70\x07");
-        let (reopened, reopened_heard, third_cx) = announcer.window(&mut third_cx);
+        let (reopened, reopened_heard, mut third_cx) = announcer.window(&mut third_cx);
+        let third_cx = &mut third_cx;
         until("the reopened window never caught up", third_cx, |cx| {
             !reopened_heard.borrow().is_empty() && percent(&reopened, cx) == Some(70)
         });
         drop(held);
-        let (again, again_heard, last_cx) = announcer.window(&mut last_cx);
+        let (again, again_heard, mut last_cx) = announcer.window(&mut last_cx);
+        let last_cx = &mut last_cx;
         keep_running(last_cx, LONGER_THAN_THE_OWNER_WAIT);
         assert_eq!(*reopened_heard.borrow(), ["missed"]);
         assert!(again_heard.borrow().is_empty());
@@ -863,20 +870,23 @@ mod tests {
         let announcer = Announcer::start();
         let mut next_cx = cx.clone();
         let mut last_cx = cx.clone();
-        let (closing, closing_heard, cx) = announcer.window(cx);
+        let (closing, closing_heard, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
         announcer.announces("taken", "\x1b]9;taken\x07");
         wait_for("the window never took it", || !announcer.is_waiting());
         assert!(closing_heard.borrow().is_empty());
         closing.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
 
-        let (next, next_heard, next_cx) = announcer.window(&mut next_cx);
+        let (next, next_heard, mut next_cx) = announcer.window(&mut next_cx);
+        let next_cx = &mut next_cx;
         until("the notification was lost", next_cx, |_| {
             !next_heard.borrow().is_empty()
         });
         wait_for("it was never settled", || !announcer.is_held());
-        let (last, last_heard, last_cx) = announcer.window(&mut last_cx);
+        let (last, last_heard, mut last_cx) = announcer.window(&mut last_cx);
+        let last_cx = &mut last_cx;
         keep_running(last_cx, LONGER_THAN_THE_OWNER_WAIT);
-        next_cx.run_until_parked();
+        next_cx.run_until_parked_with_frame();
         assert_eq!(*next_heard.borrow(), ["taken"]);
         assert!(last_heard.borrow().is_empty());
         for view in [&next, &last] {
@@ -896,7 +906,9 @@ mod tests {
         let mut next_cx = cx.clone();
         let slow = Arc::new(Slow::default());
         let endpoint = tunnel_endpoint(&announcer.server, &Arc::default(), &slow);
-        let (closing, closing_heard, cx) = announcer.window_over(window_link_through(endpoint), cx);
+        let (closing, closing_heard, mut cx) =
+            announcer.window_over(window_link_through(endpoint), cx);
+        let cx = &mut cx;
         announcer.announces("first", "\x1b]9;first\x07");
         wait_for("the first was never taken", || !announcer.is_waiting());
         slow.holds_takes.store(true, Ordering::Release);
@@ -910,12 +922,13 @@ mod tests {
         closing.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
         slow.holds_takes.store(false, Ordering::Release);
 
-        let (next, next_heard, next_cx) = announcer.window(&mut next_cx);
+        let (next, next_heard, mut next_cx) = announcer.window(&mut next_cx);
+        let next_cx = &mut next_cx;
         until("the second was lost", next_cx, |_| {
             next_heard.borrow().iter().any(|body| body == "second")
         });
         keep_running(next_cx, LONGER_THAN_THE_OWNER_WAIT);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*closing_heard.borrow(), ["first"]);
         assert_eq!(*next_heard.borrow(), ["second"]);
         next.read_with(next_cx, |view, _| {
@@ -954,12 +967,14 @@ mod tests {
         let announcer = Announcer::start();
         let mut other_cx = cx.clone();
         let link = window_link(&announcer.server);
-        let (_leaving, leaving_heard, cx) = announcer.window_that(false, link.clone(), cx);
+        let (_leaving, leaving_heard, mut cx) = announcer.window_that(false, link.clone(), cx);
+        let cx = &mut cx;
         announcer.announces("taken", "\x1b]9;taken\x07");
         until("the window never took it", cx, |_| {
             !leaving_heard.borrow().is_empty()
         });
-        let (other, other_heard, other_cx) = announcer.window(&mut other_cx);
+        let (other, other_heard, mut other_cx) = announcer.window(&mut other_cx);
+        let other_cx = &mut other_cx;
         keep_running(other_cx, LONGER_THAN_THE_OWNER_WAIT);
         assert!(other_heard.borrow().is_empty(), "both windows showed it");
         link.close();
@@ -1001,7 +1016,8 @@ mod tests {
             PATIENCE,
         )
         .unwrap();
-        let (view, heard, cx) = announcer.window_over(link, cx);
+        let (view, heard, mut cx) = announcer.window_over(link, cx);
+        let cx = &mut cx;
         for name in ["one", "two"] {
             announcer.announces(name, &format!("\x1b]9;{name}\x07"));
             until(name, cx, |_| {
@@ -1025,7 +1041,8 @@ mod tests {
         let mut other_cx = cx.clone();
         let cuts = crate::test_server::AnswerCuts::to_what(settles);
         let link = window_link_through(cuts.endpoint(&announcer.server.endpoint));
-        let (view, heard, cx) = announcer.window_over(link, cx);
+        let (view, heard, mut cx) = announcer.window_over(link, cx);
+        let cx = &mut cx;
         cuts.plan(&[0, 1, 40]);
         announcer.announces("shown", "\x1b]9;shown\x07");
         until("the window never showed it", cx, |_| {
@@ -1033,9 +1050,10 @@ mod tests {
         });
         wait_for("no answer was cut", || cuts.made() == 3);
         wait_for("it was never settled", || !announcer.is_held());
-        let (other, other_heard, other_cx) = announcer.window(&mut other_cx);
+        let (other, other_heard, mut other_cx) = announcer.window(&mut other_cx);
+        let other_cx = &mut other_cx;
         keep_running(other_cx, LONGER_THAN_THE_OWNER_WAIT);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*heard.borrow(), ["shown"]);
         assert!(other_heard.borrow().is_empty());
         for view in [&view, &other] {
@@ -1050,8 +1068,12 @@ mod tests {
     ) {
         cx.executor().allow_parking();
         let announcer = Announcer::start();
-        let (view, notified, cx) = announcer.window(cx);
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("mine".into()));
+        let (view, notified, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string("mine".into()),
+        );
         let copy = "\x1b]52;c;Y29waWVk\x07";
         let copies = |name: &str, cx: &mut VisualTestContext| {
             announcer.announces(name, &format!("{copy}\x1b]9;{name}\x07"));
@@ -1088,7 +1110,8 @@ mod tests {
         let announcer = Announcer::start();
         let cut = Arc::new(AtomicBool::new(false));
         let link = window_link_through(cuttable_endpoint(&announcer.server, &cut));
-        let (view, notified, cx) = announcer.window_over(link.clone(), cx);
+        let (view, notified, mut cx) = announcer.window_over(link.clone(), cx);
+        let cx = &mut cx;
         focus(&view, cx);
         view.update(cx, |view, _| {
             view.terminal.focused_since = Instant::now().checked_sub(PATIENCE);
@@ -1135,7 +1158,8 @@ mod tests {
         let announcer = Announcer::start();
         let cuts = crate::test_server::AnswerCuts::to_what(takes);
         let link = window_link_through(cuts.endpoint(&announcer.server.endpoint));
-        let (view, notified, cx) = announcer.window_over(link, cx);
+        let (view, notified, mut cx) = announcer.window_over(link, cx);
+        let cx = &mut cx;
         focus(&view, cx);
         let mut told = Vec::new();
         for turn in 0..NOTIFICATIONS_IN_A_MINUTE {
@@ -1167,7 +1191,8 @@ mod tests {
     fn a_copy_already_shown_is_not_written_again_at_the_next_notification(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let announcer = Announcer::start();
-        let (view, notified, cx) = announcer.window(cx);
+        let (view, notified, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
         announcer.announces("ready", "\x1b]9;ready\x07");
         until("the pane never read its announcements", cx, |_| {
             !notified.borrow().is_empty()
@@ -1175,7 +1200,10 @@ mod tests {
         focus(&view, cx);
         announcer.announces("copy", "\x1b]52;c;Y29waWVk\x07");
         until("the copy never came", cx, |cx| clipboard(cx) == "copied");
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("another app".into()));
+        cx.platform().write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string("another app".into()),
+        );
         announcer.announces("later", "\x1b]9;later\x07");
         until("the notification never came", cx, |_| {
             notified.borrow().last().is_some_and(|body| body == "later")
@@ -1192,7 +1220,8 @@ mod tests {
         let announcer = Announcer::start();
         let slow = Arc::new(Slow::default());
         let endpoint = tunnel_endpoint(&announcer.server, &Arc::default(), &slow);
-        let (view, notified, cx) = announcer.window_over(window_link_through(endpoint), cx);
+        let (view, notified, mut cx) = announcer.window_over(window_link_through(endpoint), cx);
+        let cx = &mut cx;
         announcer.announces("ready", "\x1b]9;ready\x07");
         until("the pane never read its announcements", cx, |_| {
             !notified.borrow().is_empty()
@@ -1214,7 +1243,8 @@ mod tests {
         let announcer = Announcer::start();
         let slow = Arc::new(Slow::default());
         let endpoint = tunnel_endpoint(&announcer.server, &Arc::default(), &slow);
-        let (view, notified, cx) = announcer.window_over(window_link_through(endpoint), cx);
+        let (view, notified, mut cx) = announcer.window_over(window_link_through(endpoint), cx);
+        let cx = &mut cx;
         slow.reads.store(true, Ordering::Release);
         announcer.announces("older", "\x1b]52;c;Y29waWVk\x07\x1b]9;older\x07");
         cx.update(|_, cx| crate::user_clipboard::copied_in_another_app(cx, "theirs"));
@@ -1241,7 +1271,8 @@ mod tests {
         } else {
             "/bin/sh"
         });
-        let (view, _, cx) = announcer.window(cx);
+        let (view, _, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
         let shown = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| match &view.terminal.host_link {
                 HostLinkState::Ended(end) => Some(end.kind.clone()),
@@ -1286,7 +1317,8 @@ mod tests {
         const TRIES: usize = 3;
         cx.executor().allow_parking();
         let announcer = Announcer::start();
-        let (view, notified, cx) = announcer.window(cx);
+        let (view, notified, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
         let owner = &announcer.link;
         let route = HostRoute::Remote(owner.clone());
         let _stream = route.open_stream(&announcer.session).unwrap();
@@ -1323,7 +1355,8 @@ mod tests {
     fn the_last_words_of_a_program_that_ends_at_once_are_still_notified(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let announcer = Announcer::start();
-        let (view, notified, cx) = announcer.window(cx);
+        let (view, notified, mut cx) = announcer.window(cx);
+        let cx = &mut cx;
         std::fs::write(announcer.home.path().join("last"), "\x1b]9;goodbye\x07").unwrap();
         let print = if cfg!(windows) {
             "type last& exit\r"

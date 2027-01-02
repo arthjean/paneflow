@@ -572,14 +572,14 @@ mod tests {
     fn harness(
         cx: &mut TestAppContext,
         on: bool,
-    ) -> (Entity<Harness>, &mut VisualTestContext, Bounds<Pixels>) {
-        let (view, cx) = cx.add_window_view(|_, cx| Harness {
+    ) -> (Entity<Harness>, VisualTestContext, Bounds<Pixels>) {
+        let (view, mut cx) = cx.add_window_view(|_, cx| Harness {
             on,
             activations: 0,
             focus: cx.focus_handle(),
         });
         cx.simulate_resize(gpui::size(px(300.), px(200.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let bounds = cx.debug_bounds("switch").expect("the switch is painted");
         (view, cx, bounds)
     }
@@ -600,7 +600,8 @@ mod tests {
 
     #[gpui::test]
     fn a_click_flips_the_switch_once(cx: &mut TestAppContext) {
-        let (view, cx, bounds) = harness(cx, false);
+        let (view, mut cx, bounds) = harness(cx, false);
+        let cx = &mut cx;
         assert_eq!(bounds.size, gpui::size(px(WIDTH), px(HEIGHT)));
         cx.simulate_click(bounds.center(), Modifiers::default());
         assert_eq!(outcome(&view, cx), (true, 1));
@@ -610,7 +611,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_commits_the_side_it_ends_on_even_outside_the_switch(cx: &mut TestAppContext) {
-        let (view, cx, bounds) = harness(cx, false);
+        let (view, mut cx, bounds) = harness(cx, false);
+        let cx = &mut cx;
         let start = bounds.center();
         drag(cx, &[start, start + point(px(60.), px(40.))]);
         assert_eq!(outcome(&view, cx), (true, 1));
@@ -618,7 +620,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_brought_back_to_its_side_changes_nothing(cx: &mut TestAppContext) {
-        let (view, cx, bounds) = harness(cx, false);
+        let (view, mut cx, bounds) = harness(cx, false);
+        let cx = &mut cx;
         let start = bounds.center();
         drag(cx, &[start, start + point(px(12.), px(0.)), start]);
         assert_eq!(outcome(&view, cx), (false, 0));
@@ -626,11 +629,12 @@ mod tests {
 
     #[gpui::test]
     fn the_keyboard_flips_a_focused_switch_once(cx: &mut TestAppContext) {
-        let (view, cx, _) = harness(cx, false);
+        let (view, mut cx, _) = harness(cx, false);
+        let cx = &mut cx;
         let focus = view.read_with(cx, |view, _| view.focus.clone());
         cx.update(|window, cx| {
             window.focus(&focus, cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let enter = gpui::Keystroke::parse("enter").expect("enter is a key");
         cx.simulate_event(gpui::KeyDownEvent {

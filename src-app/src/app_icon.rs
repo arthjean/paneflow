@@ -103,14 +103,17 @@ pub(crate) fn preview_asset(icon: AppIcon, device_pixels: f32) -> String {
     bitmap_asset(slug, size)
 }
 
-pub(crate) fn window_icon(icon: AppIcon) -> Option<Arc<image::RgbaImage>> {
+pub(crate) fn window_icon(icon: AppIcon) -> Option<Arc<gpui::BgraImage>> {
     if !cfg!(target_os = "linux") {
         return None;
     }
     let slug = asset_slug(icon)?;
     let file = crate::assets::Assets::get(&bitmap_asset(slug, X11_ICON_SIZE))?;
-    match image::load_from_memory_with_format(&file.data, image::ImageFormat::Png) {
-        Ok(decoded) => Some(Arc::new(decoded.into_rgba8())),
+    let decoded = image::load_from_memory_with_format(&file.data, image::ImageFormat::Png)
+        .map_err(anyhow::Error::from)
+        .and_then(|decoded| gpui::BgraImage::from_rgba(decoded.into_rgba8()));
+    match decoded {
+        Ok(icon) => Some(Arc::new(icon)),
         Err(err) => {
             log::warn!("Could not decode the {slug} app icon: {err}");
             None

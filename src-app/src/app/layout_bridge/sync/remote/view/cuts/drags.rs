@@ -3,7 +3,7 @@ use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, point, px};
 use super::tabs::order;
 use super::*;
 
-impl Lab<'_> {
+impl Lab {
     fn hold(&mut self, from: &str, to: Point<Pixels>) {
         let start = self.painted(from).expect(from).center();
         let (button, none) = (MouseButton::Left, Modifiers::none());
@@ -11,13 +11,13 @@ impl Lab<'_> {
         let nudged = point(start.x + px(6.), start.y);
         self.cx.simulate_mouse_move(nudged, button, none);
         self.cx.simulate_mouse_move(to, button, none);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn let_go(&mut self, at: Point<Pixels>) {
         self.cx
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn bounds(&mut self, selector: &str) -> Bounds<Pixels> {
@@ -41,7 +41,7 @@ impl Lab<'_> {
                     .iter()
                     .all(|row| host.layout(row.workspace_id).is_some())
         });
-        self.app.read_with(self.cx, |app, _| {
+        self.app.read_with(&self.cx, |app, _| {
             let rows = app.remote_hosts.hosts[0].rows();
             let other = rows.iter().find(|row| row.workspace_id != first);
             other.unwrap().workspace_id
@@ -49,7 +49,7 @@ impl Lab<'_> {
     }
 
     pub(super) fn sessions(&mut self) -> Vec<u64> {
-        self.app.read_with(self.cx, |app, _| {
+        self.app.read_with(&self.cx, |app, _| {
             let rows = app.remote_hosts.hosts[0].rows();
             rows.iter().map(|row| row.workspace_id).collect()
         })
@@ -111,7 +111,7 @@ fn a_remote_tab_moves_to_another_session_of_its_computer_only(cx: &mut TestAppCo
     let ids = order(&lab.session("both tabs", |_| true));
     let other = lab.a_second_session();
 
-    let local = lab.app.read_with(lab.cx, |app, _| {
+    let local = lab.app.read_with(&lab.cx, |app, _| {
         format!("ws-heading-{}", app.workspaces[0].id)
     });
     let here = lab.bounds(&local).center();
@@ -122,7 +122,7 @@ fn a_remote_tab_moves_to_another_session_of_its_computer_only(cx: &mut TestAppCo
     assert_eq!(order(&lab.session("both tabs kept", |_| true)).len(), 2);
     let locals = lab
         .app
-        .read_with(lab.cx, |app, _| app.workspaces[0].tabs().len());
+        .read_with(&lab.cx, |app, _| app.workspaces[0].tabs().len());
     assert_eq!(locals, 1);
 
     let heading = lab.bounds(&format!("remote-{LAB}-{other}")).center();
@@ -134,7 +134,7 @@ fn a_remote_tab_moves_to_another_session_of_its_computer_only(cx: &mut TestAppCo
         let host = &app.remote_hosts.hosts[0];
         host.sync.is_settled() && host.layout(other).is_some_and(|ws| ws.tabs.len() == 2)
     });
-    let (shown, moved) = lab.app.read_with(lab.cx, |app, _| {
+    let (shown, moved) = lab.app.read_with(&lab.cx, |app, _| {
         let layout = app.remote_hosts.hosts[0].layout(other).unwrap();
         (app.remote_hosts.selected(LAB, other), order(layout)[0])
     });
@@ -182,7 +182,7 @@ fn a_remote_tab_moves_along_the_strip(cx: &mut TestAppContext) {
     lab.still_motion();
     lab.open_a_second_tab();
     let ids = order(&lab.session("both tabs", |_| true));
-    lab.app.update(lab.cx, |app, cx| {
+    lab.app.update(&mut lab.cx, |app, cx| {
         app.cached_config.tab_placement = Some(TabPlacement::Above);
         cx.notify();
     });

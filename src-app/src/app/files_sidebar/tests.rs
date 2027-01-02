@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -122,14 +123,10 @@ impl Render for Harness {
 fn harness(
     cx: &mut TestAppContext,
     tree: Snapshot,
-) -> (
-    Entity<FilesSidebar>,
-    Rc<Cell<usize>>,
-    &mut VisualTestContext,
-) {
+) -> (Entity<FilesSidebar>, Rc<Cell<usize>>, VisualTestContext) {
     let sibling_renders = Rc::new(Cell::new(0));
     let renders = sibling_renders.clone();
-    let (view, cx) = cx.add_window_view(move |_, cx| Harness {
+    let (view, mut cx) = cx.add_window_view(move |_, cx| Harness {
         panel: cx.new(|cx| {
             let mut panel = FilesSidebar::new(cx);
             install(&mut panel, tree);
@@ -139,18 +136,19 @@ fn harness(
     });
     cx.simulate_resize(size(px(400.), px(350.)));
     cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        window.simulate_mouse_move(point(px(350.), px(300.)), cx);
+        window.draw(cx);
+        window.dispatch_mouse_move(point(px(350.), px(300.)), cx);
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
-    let panel = view.read_with(cx, |view, _| view.panel.clone());
+    let panel = view.read_with(&cx, |view, _| view.panel.clone());
     (panel, sibling_renders, cx)
 }
 
 #[gpui::test]
 fn panel_hover_repaints_immediately_without_rebuilding_projection(cx: &mut TestAppContext) {
-    let (panel, sibling, cx) = harness(cx, tree(2_000));
+    let (panel, sibling, mut cx) = harness(cx, tree(2_000));
+    let cx = &mut cx;
     let first = cx
         .debug_bounds("files-row-workspace\\file-0000.rs")
         .or_else(|| cx.debug_bounds("files-row-workspace/file-0000.rs"))
@@ -171,7 +169,8 @@ fn panel_hover_repaints_immediately_without_rebuilding_projection(cx: &mut TestA
     ] {
         let before = panel.read_with(cx, |panel, _| panel.render_count);
         let sibling_before = sibling.get();
-        cx.update(|window, cx| window.simulate_mouse_move(position, cx));
+        cx.update(|window, cx| window.dispatch_mouse_move(position, cx));
+        cx.run_frame();
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.render_count - before, usize::from(repaint));
             assert_eq!(panel.projection_count, 0);
@@ -194,7 +193,8 @@ fn panel_keyboard_reveals_selection_and_moves_between_parent_and_child(cx: &mut 
     snapshot
         .children
         .insert(dir.clone(), vec![node(child.clone(), false)]);
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     cx.update(|window, cx| panel.update(cx, |panel, cx| panel.focus.focus(window, cx)));
     for (keys, expected) in [
         ("home", dir.clone()),
@@ -206,7 +206,7 @@ fn panel_keyboard_reveals_selection_and_moves_between_parent_and_child(cx: &mut 
         ("home", dir.clone()),
     ] {
         cx.simulate_keystrokes(keys);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             panel.read_with(cx, |panel, _| panel.selected.clone()),
             Some(expected)
@@ -215,14 +215,14 @@ fn panel_keyboard_reveals_selection_and_moves_between_parent_and_child(cx: &mut 
     assert!(!panel.read_with(cx, |panel, _| panel.model.is_expanded(&dir)));
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     let first = cx
         .debug_bounds("files-row-workspace\\src")
         .or_else(|| cx.debug_bounds("files-row-workspace/src"))
         .expect("home scrolls back to first row");
     cx.simulate_click(point(px(290.), first.center().y), Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(panel.read_with(cx, |panel, _| panel.model.is_expanded(&dir)));
 }
 
@@ -250,9 +250,9 @@ fn type_query(cx: &mut VisualTestContext, panel: &Entity<FilesSidebar>, query: &
 }
 
 fn settle_search(cx: &mut VisualTestContext) {
-    cx.run_until_parked();
-    cx.executor().advance_clock(super::search::SEARCH_DEBOUNCE);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
+    cx.advance_clock(super::search::SEARCH_DEBOUNCE);
+    cx.run_until_parked_with_frame();
 }
 
 fn rel(parts: &[&str]) -> String {
@@ -267,7 +267,8 @@ fn rel(parts: &[&str]) -> String {
 fn project_search_finds_files_of_never_expanded_folders_with_their_parents(
     cx: &mut TestAppContext,
 ) {
-    let (panel, _, cx) = harness(cx, tree(20));
+    let (panel, _, mut cx) = harness(cx, tree(20));
+    let cx = &mut cx;
     let deep = rel(&["src", "deep", "needle.rs"]);
     panel.update(cx, |panel, _| {
         panel.search.install_files(project_files(
@@ -278,18 +279,16 @@ fn project_search_finds_files_of_never_expanded_folders_with_their_parents(
     let before = panel.read_with(cx, |panel, _| panel.model.expanded().clone());
 
     type_query(cx, &panel, "needle");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         panel.read_with(cx, |panel, _| panel.search.hits.is_none()),
         "nothing is searched before the typing pause"
     );
-    cx.executor()
-        .advance_clock(super::search::SEARCH_DEBOUNCE - std::time::Duration::from_millis(20));
-    cx.run_until_parked();
+    cx.advance_clock(super::search::SEARCH_DEBOUNCE - std::time::Duration::from_millis(20));
+    cx.run_until_parked_with_frame();
     assert!(panel.read_with(cx, |panel, _| panel.search.hits.is_none()));
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(20));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked_with_frame();
 
     let root = PathBuf::from("workspace");
     panel.read_with(cx, |panel, _| {
@@ -315,7 +314,7 @@ fn project_search_finds_files_of_never_expanded_folders_with_their_parents(
     });
 
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     panel.read_with(cx, |panel, _| {
         assert!(panel.query.is_empty());
         assert_eq!(*panel.model.expanded(), before);
@@ -325,7 +324,8 @@ fn project_search_finds_files_of_never_expanded_folders_with_their_parents(
 
 #[gpui::test]
 fn project_search_caps_its_results_and_says_when_more_or_none_match(cx: &mut TestAppContext) {
-    let (panel, _, cx) = harness(cx, tree(5));
+    let (panel, _, mut cx) = harness(cx, tree(5));
+    let cx = &mut cx;
     let many: Vec<String> = (0..250)
         .map(|ix| rel(&["src", &format!("view_{ix:03}.rs")]))
         .collect();
@@ -339,7 +339,7 @@ fn project_search_caps_its_results_and_says_when_more_or_none_match(cx: &mut Tes
     settle_search(cx);
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     panel.read_with(cx, |panel, _| {
         let hits = panel.search.hits.as_ref().expect("results");
@@ -360,7 +360,8 @@ fn project_search_caps_its_results_and_says_when_more_or_none_match(cx: &mut Tes
 
 #[gpui::test]
 fn a_search_result_that_arrives_after_a_new_keystroke_is_ignored(cx: &mut TestAppContext) {
-    let (panel, _, cx) = harness(cx, tree(5));
+    let (panel, _, mut cx) = harness(cx, tree(5));
+    let cx = &mut cx;
     panel.update(cx, |panel, _| {
         panel.search.install_files(project_files(
             "workspace",
@@ -368,13 +369,13 @@ fn a_search_result_that_arrives_after_a_new_keystroke_is_ignored(cx: &mut TestAp
         ))
     });
     type_query(cx, &panel, "alpha");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     panel.update(cx, |panel, cx| {
         let generation = panel.search.generation;
         panel.run_search(generation, cx);
     });
     type_query(cx, &panel, "beta");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         panel.read_with(cx, |panel, _| panel.search.hits.is_none()),
         "the alpha result belongs to an older query"
@@ -389,9 +390,10 @@ fn a_search_result_that_arrives_after_a_new_keystroke_is_ignored(cx: &mut TestAp
 
 #[gpui::test]
 fn the_search_query_is_capped_at_two_hundred_fifty_six_characters(cx: &mut TestAppContext) {
-    let (panel, _, cx) = harness(cx, tree(1));
+    let (panel, _, mut cx) = harness(cx, tree(1));
+    let cx = &mut cx;
     type_query(cx, &panel, &"a".repeat(300));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     panel.read_with(cx, |panel, cx| {
         assert_eq!(
             panel.query.chars().count(),
@@ -421,10 +423,10 @@ fn panel_discards_pending_projection_on_close_and_keeps_the_latest_search(cx: &m
         panel.schedule_projection(true, cx);
         panel.deactivate();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(panel.read_with(cx, |panel, _| panel.search_rows.is_none()));
     panel.update(cx, |panel, cx| panel.release_snapshot(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     panel.read_with(cx, |panel, _| {
         assert!(!panel.model.root_listing_ready());
         assert_eq!(panel.row_count(), 0);
@@ -438,7 +440,7 @@ fn panel_discards_pending_projection_on_close_and_keeps_the_latest_search(cx: &m
         panel.search.hits = Some(Arc::new(vec![hit("file-0001.rs")]));
         panel.schedule_projection(false, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.row_count(), 1);
         assert_eq!(all_rows(panel)[0].label.as_ref(), "file-0001.rs");
@@ -448,7 +450,8 @@ fn panel_discards_pending_projection_on_close_and_keeps_the_latest_search(cx: &m
 
 #[gpui::test]
 fn the_toolbar_holds_refresh_then_search_then_expand_all(cx: &mut TestAppContext) {
-    let (panel, _, cx) = harness(cx, tree(3));
+    let (panel, _, mut cx) = harness(cx, tree(3));
+    let cx = &mut cx;
     let refresh = cx
         .debug_bounds("files-tree-refresh")
         .expect("refresh button");
@@ -493,7 +496,8 @@ fn an_expanded_folder_without_a_listing_shows_a_loading_indicator_and_a_failed_o
     snapshot.expanded.insert(broken.clone());
     snapshot.children.insert(broken.clone(), Vec::new());
     snapshot.unreadable.insert(broken.clone());
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     panel.read_with(cx, |panel, _| {
         let state = |path: &PathBuf| {
             panel
@@ -533,7 +537,8 @@ fn an_ignored_file_still_opens(cx: &mut TestAppContext) {
         .get_mut(&root)
         .expect("root")
         .insert(0, ignored);
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     let opened = Rc::new(std::cell::RefCell::new(None));
     let sink = opened.clone();
     cx.update(|_, cx| {
@@ -548,7 +553,7 @@ fn an_ignored_file_still_opens(cx: &mut TestAppContext) {
         .debug_bounds(leak(format!("files-row-{}", generated.display())))
         .expect("ignored row");
     cx.simulate_click(row.center(), Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(opened.borrow().clone(), Some(generated));
 }
 
@@ -560,10 +565,10 @@ fn wait_for_reveal(cx: &mut VisualTestContext, panel: &Entity<FilesSidebar>) {
             std::time::Instant::now() < deadline,
             "the ignore probe never finished"
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn wait_for(
@@ -574,7 +579,7 @@ fn wait_for(
     cx.executor().allow_parking();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if panel.read_with(cx, |panel, _| ready(panel)) {
             return;
         }
@@ -596,7 +601,8 @@ fn refresh_spins_until_the_reread_lands_and_expand_all_stops_at_its_limit(cx: &m
     for ix in 0..super::worker::EXPAND_ALL_LIMIT + 5 {
         std::fs::create_dir_all(wide.join(format!("d{ix:04}"))).expect("folder");
     }
-    let (panel, _, cx) = harness(cx, Snapshot::root_shell(root.clone()));
+    let (panel, _, mut cx) = harness(cx, Snapshot::root_shell(root.clone()));
+    let cx = &mut cx;
     let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
     let sink = toasts.clone();
     cx.update(|_, cx| {
@@ -679,7 +685,8 @@ fn a_folder_that_fails_to_load_retries_on_click(cx: &mut TestAppContext) {
         unlock_folder(&locked);
         return;
     }
-    let (panel, _, cx) = harness(cx, Snapshot::root_shell(root.clone()));
+    let (panel, _, mut cx) = harness(cx, Snapshot::root_shell(root.clone()));
+    let cx = &mut cx;
     cx.update(|_, cx| {
         panel.update(cx, |panel, cx| {
             panel.open(root.clone(), vec![locked.clone()], cx)
@@ -695,7 +702,7 @@ fn a_folder_that_fails_to_load_retries_on_click(cx: &mut TestAppContext) {
     unlock_folder(&locked);
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     let row = cx
         .debug_bounds(leak(format!("files-row-{}", locked.display())))
@@ -723,7 +730,8 @@ fn revealing_the_active_file_expands_its_parents_clears_the_search_and_keeps_foc
     snapshot
         .children
         .insert(src.clone(), vec![node(file.clone(), false)]);
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     panel.update(cx, |panel, _| {
         panel
             .search
@@ -756,7 +764,7 @@ fn revealing_the_active_file_expands_its_parents_clears_the_search_and_keeps_foc
         panel.refresh(cx);
         panel.schedule_projection(false, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.selected.clone()),
         Some(root.join("file-0000.rs")),
@@ -790,7 +798,8 @@ fn the_active_file_is_revealed_once_so_each_frame_keeps_the_search_and_the_colla
     snapshot
         .children
         .insert(src.clone(), vec![node(file.clone(), false)]);
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     panel.update(cx, |panel, _| {
         panel
             .search
@@ -874,7 +883,8 @@ fn an_ignored_active_file_is_never_revealed(cx: &mut TestAppContext) {
     let mut ignored = node(target.clone(), true);
     ignored.is_ignored = true;
     snapshot.children.insert(root.clone(), vec![ignored]);
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reveal_file(&built, cx)));
     wait_for_reveal(cx, &panel);
     panel.read_with(cx, |panel, _| {
@@ -989,7 +999,8 @@ fn an_unreadable_root_offers_a_retry_instead_of_an_empty_tree(cx: &mut TestAppCo
         .children
         .insert(PathBuf::from("workspace"), Vec::new());
     snapshot.unreadable.insert(PathBuf::from("workspace"));
-    let (_panel, _, cx) = harness(cx, snapshot);
+    let (_panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     assert!(
         cx.debug_bounds("files-sidebar-retry").is_some(),
         "the Retry button is shown"
@@ -1013,11 +1024,12 @@ fn revealing_a_folder_expands_its_ancestors_and_selects_it(cx: &mut TestAppConte
     snapshot
         .children
         .insert(inner.clone(), vec![node(inner.join("deep.rs"), false)]);
-    let (panel, _, cx) = harness(cx, snapshot);
+    let (panel, _, mut cx) = harness(cx, snapshot);
+    let cx = &mut cx;
     assert!(!panel.read_with(cx, |panel, _| panel.model.is_expanded(&src)));
 
     cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reveal_dir(&inner, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     panel.read_with(cx, |panel, _| {
         assert!(panel.model.is_expanded(&src));
@@ -1029,7 +1041,7 @@ fn revealing_a_folder_expands_its_ancestors_and_selects_it(cx: &mut TestAppConte
 
     let outside = PathBuf::from("elsewhere").join("dir");
     cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reveal_dir(&outside, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.selected.clone()),
         Some(inner),
@@ -1072,7 +1084,8 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
     for ix in 0..FILES {
         std::fs::File::create(big.join(format!("file_{ix:04}.rs"))).expect("file");
     }
-    let (panel, _, cx) = harness(cx, Snapshot::root_shell(root.clone()));
+    let (panel, _, mut cx) = harness(cx, Snapshot::root_shell(root.clone()));
+    let cx = &mut cx;
     cx.update(|_, cx| {
         panel.update(cx, |panel, cx| {
             panel.open(root.clone(), vec![big.clone(), other.clone()], cx)
@@ -1081,7 +1094,7 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
     wait_for(cx, &panel, |panel| panel.row_count() == 2 + FILES + 1);
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     let built = panel.read_with(cx, |panel, _| panel.rows_built.get());
     assert!(
@@ -1150,16 +1163,13 @@ fn advance_tree(panel: &Entity<FilesSidebar>, cx: &mut VisualTestContext, wait_m
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
 }
 
-fn gliding_tree(
-    cx: &mut TestAppContext,
-    rows: usize,
-) -> (Entity<FilesSidebar>, &mut VisualTestContext) {
+fn gliding_tree(cx: &mut TestAppContext, rows: usize) -> (Entity<FilesSidebar>, VisualTestContext) {
     let (panel, _, cx) = harness(cx, tree(rows));
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(&cx, |panel, _| {
         panel
             .smooth
             .clone()
@@ -1186,7 +1196,8 @@ fn wheel_over_tree(cx: &mut VisualTestContext, lines: f32) {
 
 #[gpui::test]
 fn files_paint_a_slim_thumb_without_a_track_border(cx: &mut TestAppContext) {
-    let (_panel, cx) = gliding_tree(cx, 2_000);
+    let (_panel, mut cx) = gliding_tree(cx, 2_000);
+    let cx = &mut cx;
     draw(cx);
     cx.update(|window, _| {
         let scale = window.scale_factor();
@@ -1203,7 +1214,8 @@ fn files_paint_a_slim_thumb_without_a_track_border(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_notch_over_the_tree_glides_and_rests_on_a_device_pixel(cx: &mut TestAppContext) {
-    let (panel, cx) = gliding_tree(cx, 2_000);
+    let (panel, mut cx) = gliding_tree(cx, 2_000);
+    let cx = &mut cx;
     let notch = three_tree_lines(cx);
     assert!(
         notch > 60.,
@@ -1228,13 +1240,14 @@ fn a_notch_over_the_tree_glides_and_rests_on_a_device_pixel(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_keyboard_reveal_during_a_glide_moves_the_tree_at_once(cx: &mut TestAppContext) {
-    let (panel, cx) = gliding_tree(cx, 2_000);
+    let (panel, mut cx) = gliding_tree(cx, 2_000);
+    let cx = &mut cx;
     cx.update(|window, cx| panel.update(cx, |panel, cx| panel.focus.focus(window, cx)));
     wheel_over_tree(cx, -30.);
     advance_tree(&panel, cx, 16);
     assert!(panel.read_with(cx, |panel, _| panel.smooth.is_moving()));
     cx.simulate_keystrokes("end");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     draw(cx);
     draw(cx);
     let revealed = tree_offset(&panel, cx);
@@ -1249,7 +1262,8 @@ fn a_keyboard_reveal_during_a_glide_moves_the_tree_at_once(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_tree_that_shrinks_under_a_glide_clamps_without_panicking(cx: &mut TestAppContext) {
-    let (panel, cx) = gliding_tree(cx, 2_000);
+    let (panel, mut cx) = gliding_tree(cx, 2_000);
+    let cx = &mut cx;
     wheel_over_tree(cx, -30.);
     advance_tree(&panel, cx, 16);
     panel.update(cx, |panel, cx| {
@@ -1270,7 +1284,8 @@ fn a_tree_that_shrinks_under_a_glide_clamps_without_panicking(cx: &mut TestAppCo
 
 #[gpui::test]
 fn reduce_motion_makes_the_tree_jump(cx: &mut TestAppContext) {
-    let (panel, cx) = gliding_tree(cx, 2_000);
+    let (panel, mut cx) = gliding_tree(cx, 2_000);
+    let cx = &mut cx;
     panel.read_with(cx, |panel, _| panel.smooth.force_reduce_motion(true));
     let notch = three_tree_lines(cx);
     wheel_over_tree(cx, -3.);

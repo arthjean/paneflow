@@ -565,7 +565,7 @@ impl PaneFlowApp {
             return;
         }
         let link = cx
-            .read_from_clipboard()
+            .read_clipboard(gpui::ClipboardKind::Standard)
             .and_then(|item| item.text())
             .unwrap_or_default();
         self.devices.joining = true;

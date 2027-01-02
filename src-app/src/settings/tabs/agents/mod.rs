@@ -1400,9 +1400,10 @@ mod tests {
 
     #[gpui::test]
     fn the_agents_page_controls_draw_without_a_second_tooltip(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| AgentControlsHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| AgentControlsHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
 

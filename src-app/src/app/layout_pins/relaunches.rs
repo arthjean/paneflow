@@ -1,3 +1,4 @@
+use gpui::Platform as _;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -27,19 +28,19 @@ const PAUSE: Duration = Duration::from_millis(20);
 
 type Window = Entity<PaneFlowApp>;
 
-struct Bench<'a> {
+struct Bench {
     folder: tempfile::TempDir,
     server: Option<TestServer>,
-    rig: Rig<'a>,
+    rig: Rig,
     surface: SurfaceId,
 }
 
-impl<'a> Bench<'a> {
-    fn open(cx: &'a mut TestAppContext) -> Self {
+impl Bench {
+    fn open(cx: &mut TestAppContext) -> Self {
         Self::open_in(Rig::mount(cx))
     }
 
-    fn open_in(rig: Rig<'a>) -> Self {
+    fn open_in(mut rig: Rig) -> Self {
         let folder = tempfile::tempdir().expect("a pane folder");
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         let config = json!({"default_shell": shell, "shell_integration": false});
@@ -114,7 +115,7 @@ impl<'a> Bench<'a> {
         act: impl FnOnce(&mut PaneFlowApp, &mut Context<PaneFlowApp>) -> R,
     ) -> R {
         let done = self.rig.cx.update(|_, cx| window.update(cx, act));
-        self.rig.cx.run_until_parked();
+        self.rig.cx.run_until_parked_with_frame();
         done
     }
 
@@ -143,7 +144,7 @@ impl<'a> Bench<'a> {
                 );
             }
             std::thread::sleep(PAUSE);
-            self.rig.cx.executor().advance_clock(PAUSE);
+            self.rig.cx.advance_clock(PAUSE);
         }
     }
 
@@ -380,7 +381,7 @@ impl<'a> Bench<'a> {
         let _ = self.server().host().request_shutdown(true);
         drop(windows);
         self.server.take().expect("the server").stop();
-        self.rig.cx.run_until_parked();
+        self.rig.cx.run_until_parked_with_frame();
     }
 }
 
@@ -392,7 +393,7 @@ enum Moved {
     WholeTabByTheApi,
 }
 
-fn workspace_of_the_surface(bench: &Bench<'_>) -> u64 {
+fn workspace_of_the_surface(bench: &Bench) -> u64 {
     let state = bench.layout_of_the_server().state;
     let place = state.find_surface(bench.surface).expect("the surface");
     state.workspaces[place.workspace_index].id.0
@@ -520,7 +521,7 @@ fn typed_text_reaches_the_program_after(moved: Moved, opened: Opened, cx: &mut T
     });
     bench.rig.act(|_, window, _| window.refresh());
     bench.rig.cx.simulate_input("drawn");
-    let reads = |bench: &Bench<'_>, text: &str| {
+    let reads = |bench: &Bench, text: &str| {
         let shown = bench.server().host().text(&session);
         shown.is_ok_and(|shown| shown.text.contains(text))
     };
@@ -755,8 +756,8 @@ fn a_changes_dock_terminal_receives_input(cx: &mut TestAppContext, from_window: 
         };
         terminal.clone()
     });
-    crate::terminal::view::SharedTerminal::wait_attached(&terminal, bench.rig.cx);
-    let session = terminal.read_with(bench.rig.cx, |view, _| view.terminal.session_id.clone());
+    crate::terminal::view::SharedTerminal::wait_attached(&terminal, &mut bench.rig.cx);
+    let session = terminal.read_with(&bench.rig.cx, |view, _| view.terminal.session_id.clone());
     bench.rig.act(|app, window, cx| {
         app.focus_diff_tab(app.diff_dock.diff_active_tab, window, cx);
         window.refresh();
@@ -808,10 +809,10 @@ fn a_changes_dock_terminal_receives_input(cx: &mut TestAppContext, from_window: 
             .process,
         Some(process),
     );
-    bench
-        .rig
-        .cx
-        .write_to_clipboard(gpui::ClipboardItem::new_string("echo pasted".to_owned()));
+    bench.rig.cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        gpui::ClipboardItem::new_string("echo pasted".to_owned()),
+    );
     bench.rig.cx.dispatch_action(crate::TerminalPaste);
     bench.until(&windows, "the pasted command reaches the dock", |bench| {
         bench
@@ -852,11 +853,11 @@ fn a_changes_dock_terminal_receives_input(cx: &mut TestAppContext, from_window: 
             .rig
             .act(|_, window, cx| { terminal.read(cx).focus_handle(cx).is_focused(window) })
     );
-    crate::terminal::view::select_word(&terminal, bench.rig.cx, "pasted");
-    bench
-        .rig
-        .cx
-        .write_to_clipboard(gpui::ClipboardItem::new_string("old clipboard".to_owned()));
+    crate::terminal::view::select_word(&terminal, &mut bench.rig.cx, "pasted");
+    bench.rig.cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        gpui::ClipboardItem::new_string("old clipboard".to_owned()),
+    );
     bench
         .rig
         .cx
@@ -875,7 +876,8 @@ fn a_changes_dock_terminal_receives_input(cx: &mut TestAppContext, from_window: 
             bench
                 .rig
                 .cx
-                .read_from_clipboard()
+                .platform()
+                .read_clipboard(gpui::ClipboardKind::Standard)
                 .and_then(|item| item.text())
                 .as_deref()
                 == Some("pasted")
@@ -971,7 +973,7 @@ fn a_folder_opened_in_the_window_reads_what_is_typed_under_the_id_of_the_server(
     let surface = opened.panes().next().expect("a pane").surface.clone();
     let session = surface.session().expect("a program").clone();
     let view = bench.view_in(&drawn).expect("the terminal");
-    let reads = |bench: &Bench<'_>, text: &str| {
+    let reads = |bench: &Bench, text: &str| {
         let shown = bench.server().host().text(&session);
         shown.is_ok_and(|shown| shown.text.contains(text))
     };
@@ -1082,7 +1084,7 @@ fn a_detached_terminal_keeps_what_is_typed(cx: &mut TestAppContext, window_learn
     });
     let surface = bench.surface;
     let beta = bench.layout_of_the_server().state.workspaces[1].id;
-    let type_marks = |bench: &mut Bench<'_>, count: usize| {
+    let type_marks = |bench: &mut Bench, count: usize| {
         let view = bench.view_in(&window).expect("the terminal");
         bench.rig.cx.update(|_, cx| {
             view.update(cx, |view, _| {
@@ -1092,7 +1094,7 @@ fn a_detached_terminal_keeps_what_is_typed(cx: &mut TestAppContext, window_learn
             });
         });
     };
-    let program_reads = |bench: &mut Bench<'_>, count: usize| {
+    let program_reads = |bench: &mut Bench, count: usize| {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let shown = bench.server().host().text(&session).expect("the program");
@@ -1192,7 +1194,7 @@ fn a_burst_typed_while_the_program_is_slow_to_read_survives_a_join(cx: &mut Test
     let surface = bench.surface;
     let beta = bench.layout_of_the_server().state.workspaces[1].id;
     let line: String = ('a'..='z').cycle().take(300).collect();
-    let queued = |bench: &Bench<'_>| {
+    let queued = |bench: &Bench| {
         let report = bench.server().host().resource_report();
         let known = report
             .sessions
@@ -1202,7 +1204,7 @@ fn a_burst_typed_while_the_program_is_slow_to_read_survives_a_join(cx: &mut Test
             .and_then(|known| known.runtime)
             .map_or(0, |runtime| runtime.input_queued_bytes)
     };
-    let type_part = |bench: &mut Bench<'_>, part: std::ops::Range<usize>| {
+    let type_part = |bench: &mut Bench, part: std::ops::Range<usize>| {
         let view = bench.view_in(&window).expect("the terminal");
         bench.rig.cx.update(|_, cx| {
             view.update(cx, |view, _| {
@@ -1471,7 +1473,7 @@ fn a_late_answer_about_the_earlier_program_never_replaces_the_one_shown(cx: &mut
             .rig
             .cx
             .update(|_, cx| view.update(cx, |view, cx| view.follow_session(session, cx)));
-        bench.rig.cx.run_until_parked();
+        bench.rig.cx.run_until_parked_with_frame();
     };
     follow(&mut bench, &gone);
     std::thread::sleep(PAUSE * 10);
@@ -1750,23 +1752,39 @@ fn a_quit_that_stops_everything_closes_the_window_before_any_program_ends(cx: &m
     let mut bench = Bench::open_in(Rig::mount_rendered(cx));
     let windows = vec![bench.first_window()];
     let session = bench.attached(&windows);
-    bench.act(&windows[0], |app, cx| {
-        app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Stop);
-        app.request_quit(cx);
-        assert!(app.session_exit_pending, "the quit never starts");
-    });
-    bench.until(&windows, "the window is ready to close", |bench| {
-        assert_eq!(bench.shown_in(&windows[0]).1, HostLinkState::Attached);
-        assert!(bench.rig.cx.debug_bounds("host-link-text").is_none());
-        !bench
-            .rig
-            .cx
-            .read(|cx| windows[0].read(cx).session_exit_pending)
-    });
     let stops = || crate::tray::SERVER_STOPS_FOR_TEST.load(Ordering::Acquire);
+    let (closing, closed) = std::sync::mpsc::channel();
+    let view = bench
+        .view_in(&windows[0])
+        .expect("the window shows the pane");
+    bench.rig.cx.update(|_, cx| {
+        cx.on_app_quit(move |cx| {
+            let link = view.read(cx).terminal.host_link.clone();
+            closing.send((link, stops())).expect("the test waits");
+            async {}
+        })
+        .detach();
+    });
+    bench.rig.cx.update(|_, cx| {
+        windows[0].update(cx, |app, cx| {
+            app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Stop);
+            app.request_quit(cx);
+            assert!(app.session_exit_pending, "the quit never starts");
+        });
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while !bench.rig.has_quit() {
+        assert!(bench.rig.cx.debug_bounds("host-link-text").is_none());
+        assert!(Instant::now() < deadline, "the quit never ends");
+        bench.rig.cx.run_until_parked_with_frame();
+        std::thread::sleep(PAUSE);
+    }
+    assert_eq!(
+        closed.try_recv().expect("the quit was announced"),
+        (HostLinkState::Attached, 0),
+        "the server stops before the window closes"
+    );
     assert!(bench.runs(&session), "the program ends before the window");
-    assert_eq!(stops(), 0, "the server stops before the window closes");
-    bench.rig.shut_the_app_down();
     assert_eq!(stops(), 1);
     let _ = bench.server().host().request_shutdown(true);
     bench.server.take().expect("the server").stop();
@@ -1956,8 +1974,8 @@ fn a_window_whose_attach_is_refused_tries_once_more_then_waits_for_news(cx: &mut
             .all(|window| matches!(bench.shown_in(window).1, HostLinkState::Unavailable(_)))
     });
     for _ in 0..10 {
-        bench.rig.cx.executor().advance_clock(PATIENCE);
-        bench.rig.cx.run_until_parked();
+        bench.rig.cx.advance_clock(PATIENCE);
+        bench.rig.cx.run_until_parked_with_frame();
         std::thread::sleep(PAUSE);
     }
     assert_eq!(

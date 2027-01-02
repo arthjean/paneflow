@@ -39,7 +39,7 @@ impl Repo {
     }
 }
 
-fn listed(rig: &mut Rig<'_>) -> Vec<(String, PathBuf)> {
+fn listed(rig: &mut Rig) -> Vec<(String, PathBuf)> {
     let app = rig.app.clone();
     rig.cx.update(|_, cx| {
         let app = app.read(cx);
@@ -53,7 +53,7 @@ fn listed(rig: &mut Rig<'_>) -> Vec<(String, PathBuf)> {
     })
 }
 
-fn wait_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&mut Rig<'_>) -> bool) {
+fn wait_until(rig: &mut Rig, what: &str, done: impl Fn(&mut Rig) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done(rig) {
         assert!(
@@ -66,7 +66,7 @@ fn wait_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&mut Rig<'_>) -> bool
     }
 }
 
-fn close(rig: &mut Rig<'_>, title: &str) {
+fn close(rig: &mut Rig, title: &str) {
     rig.act(|app: &mut PaneFlowApp, window, cx| {
         let idx = app
             .workspaces

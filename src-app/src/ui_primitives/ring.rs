@@ -307,11 +307,12 @@ mod tests {
     }
 
     fn painted_layers(cx: &mut gpui::TestAppContext, value: f64) -> Vec<(GaugeLayer, GaugeShape)> {
-        let (_view, cx) = cx.add_window_view(|_, _| RingHarness { value });
+        let (_view, mut cx) = cx.add_window_view(|_, _| RingHarness { value });
+        let cx = &mut cx;
         PAINTED_STROKES.with(|painted| painted.borrow_mut().clear());
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         PAINTED_STROKES.with(|painted| {
             painted

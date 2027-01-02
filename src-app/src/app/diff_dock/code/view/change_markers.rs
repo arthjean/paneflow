@@ -538,18 +538,19 @@ pub(crate) fn popup_anchor(
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt as _;
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
 
     use super::super::tests::*;
     use super::*;
 
-    fn tracked_view<'a>(
-        cx: &'a mut TestAppContext,
+    fn tracked_view(
+        cx: &mut TestAppContext,
         base: &str,
         text: &str,
-    ) -> (Entity<CodeView>, &'a mut VisualTestContext) {
-        let (view, cx) = view(cx, text);
-        view.update(cx, |view, cx| {
+    ) -> (Entity<CodeView>, VisualTestContext) {
+        let (view, mut cx) = view(cx, text);
+        view.update(&mut cx, |view, cx| {
             view.install_base(
                 Base::Text {
                     text: base.into(),
@@ -558,14 +559,14 @@ mod tests {
                 cx,
             );
         });
-        settle_tracker(cx);
+        settle_tracker(&mut cx);
         (view, cx)
     }
 
     fn settle_tracker(cx: &mut VisualTestContext) {
         for _ in 0..4 {
-            cx.executor().advance_clock(TRACKER_DEBOUNCE);
-            cx.run_until_parked();
+            cx.advance_clock(TRACKER_DEBOUNCE);
+            cx.run_until_parked_with_frame();
         }
     }
 
@@ -578,28 +579,30 @@ mod tests {
 
     #[gpui::test]
     fn a_git_base_from_an_older_load_cannot_replace_the_current_base(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "current\n");
+        let (view, mut cx) = view(cx, "current\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.path = PathBuf::from("relative-only.rs");
             view.base = Base::Untracked;
             view.start_base_load(cx);
             view.slot.begin();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, cx| {
             assert_eq!(view.base, Base::Untracked);
             view.start_base_load(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| assert_eq!(view.base, Base::None));
     }
 
     #[gpui::test]
     fn a_base_from_an_earlier_head_move_never_replaces_a_later_one(cx: &mut TestAppContext) {
-        let (view, cx) = view(
+        let (view, mut cx) = view(
             cx, "current
 ",
         );
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.path = PathBuf::from("relative-only.rs");
             view.start_base_load(cx);
@@ -631,7 +634,8 @@ mod tests {
 
     #[gpui::test]
     fn a_tracked_base_yields_blocks_after_the_debounce(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "a\nX\nc\nd\ne\n");
+        let (view, mut cx) = view(cx, "a\nX\nc\nd\ne\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert!(view.marker_blocks().is_empty());
             view.install_base(
@@ -647,7 +651,7 @@ mod tests {
                 "nothing is diffed on the render thread"
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| {
             assert!(view.tracker.is_dirty(), "the debounce has not elapsed yet");
         });
@@ -666,7 +670,8 @@ mod tests {
 
     #[gpui::test]
     fn an_untracked_or_absent_base_keeps_the_tracker_inactive(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "a\nb\n");
+        let (view, mut cx) = view(cx, "a\nb\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             view.install_base(Base::Untracked, cx);
             view.replace_text_in_range(None, "x", window, cx);
@@ -683,7 +688,8 @@ mod tests {
     fn keystrokes_move_the_blocks_without_a_full_rediff(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let base: String = (0..200).map(|row| format!("line {row}\n")).collect();
-        let (view, cx) = tracked_view(cx, &base, &base);
+        let (view, mut cx) = tracked_view(cx, &base, &base);
+        let cx = &mut cx;
         view.update(cx, |view, _cx| {
             assert!(view.marker_blocks().is_empty());
             assert_eq!(
@@ -749,7 +755,8 @@ mod tests {
 
     #[gpui::test]
     fn a_stale_refresh_result_is_discarded_and_rescheduled(cx: &mut TestAppContext) {
-        let (view, cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             assert_eq!(blocks_of(view), vec![(BlockKind::Modified, 1..2, 1..2)]);
             view.selection = CodeSelection::at(4);
@@ -757,7 +764,7 @@ mod tests {
             view.refresh_tracker_now(cx);
             view.replace_text_in_range(None, "C", window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| {
             assert!(
                 view.tracker.is_dirty(),
@@ -773,7 +780,8 @@ mod tests {
 
     #[gpui::test]
     fn a_refresh_in_flight_when_the_base_changes_is_discarded(cx: &mut TestAppContext) {
-        let (view, cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert_eq!(blocks_of(view), vec![(BlockKind::Modified, 1..2, 1..2)]);
             let doc_lines = view.document().expect("document").line_count() as u32;
@@ -791,7 +799,7 @@ mod tests {
                 "the new base installs one dirty block"
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| {
             assert!(
                 view.tracker.is_dirty(),
@@ -810,7 +818,8 @@ mod tests {
 
     #[gpui::test]
     fn an_external_reload_resets_the_tracker_and_closes_the_popup(cx: &mut TestAppContext) {
-        let (view, cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.open_marker_popup(0, cx);
             assert!(view.popup.is_some());
@@ -832,7 +841,8 @@ mod tests {
     #[gpui::test]
     fn reverting_added_deleted_and_modified_blocks_restores_the_base(cx: &mut TestAppContext) {
         let base = "a\nb\nc\nd\n";
-        let (view, cx) = tracked_view(cx, base, "a\nB\nc\nd\n");
+        let (view, mut cx) = tracked_view(cx, base, "a\nB\nc\nd\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert!(view.revert_block(1, cx), "a modified block is replaced");
             assert_eq!(text_of(view), base);
@@ -841,14 +851,16 @@ mod tests {
         settle_tracker(cx);
         view.update(cx, |view, _cx| assert!(view.marker_blocks().is_empty()));
 
-        let (view, cx) = tracked_view(cx, base, "a\nb\nnew\nc\nd\n");
+        let (view, mut cx) = tracked_view(cx, base, "a\nb\nnew\nc\nd\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert_eq!(blocks_of(view), vec![(BlockKind::Added, 2..3, 2..2)]);
             assert!(view.revert_block(2, cx), "an added block loses its lines");
             assert_eq!(text_of(view), base);
         });
 
-        let (view, cx) = tracked_view(cx, base, "a\nd\n");
+        let (view, mut cx) = tracked_view(cx, base, "a\nd\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert_eq!(blocks_of(view), vec![(BlockKind::Deleted, 1..1, 1..3)]);
             assert!(
@@ -858,7 +870,8 @@ mod tests {
             assert_eq!(text_of(view), base);
         });
 
-        let (view, cx) = tracked_view(cx, base, "a\nB\nC\nd\n");
+        let (view, mut cx) = tracked_view(cx, base, "a\nB\nC\nd\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert_eq!(blocks_of(view), vec![(BlockKind::Modified, 1..3, 1..3)]);
             assert!(view.revert_block(2, cx));
@@ -874,7 +887,8 @@ mod tests {
     ) {
         let base = "a\nb\nc\nd\ne\n";
         let edited = "a\nB\nc\nD\ne\n";
-        let (view, cx) = tracked_view(cx, base, edited);
+        let (view, mut cx) = tracked_view(cx, base, edited);
+        let cx = &mut cx;
         let before = view.update(cx, |view, cx| {
             assert_eq!(
                 blocks_of(view),
@@ -901,7 +915,7 @@ mod tests {
             assert_eq!(view.tracker.stats().rediffs, before.rediffs);
             before
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, cx| {
             assert_eq!(
                 blocks_of(view),
@@ -944,7 +958,8 @@ mod tests {
 
     #[gpui::test]
     fn a_revert_on_a_read_only_document_or_a_plain_line_does_nothing(cx: &mut TestAppContext) {
-        let (view, cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert!(!view.revert_block(0, cx), "line 0 has no block");
             assert_eq!(text_of(view), "a\nB\nc\n");
@@ -965,7 +980,8 @@ mod tests {
         cx.executor().allow_parking();
         let base: String = (0..250).map(|row| format!("base {row}\n")).collect();
         let doc = "top\n".to_string() + &base[base.find("base 245").expect("tail")..];
-        let (view, cx) = tracked_view(cx, &base, &doc);
+        let (view, mut cx) = tracked_view(cx, &base, &doc);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             assert_eq!(blocks_of(view), vec![(BlockKind::Modified, 0..1, 0..245)]);
             view.open_marker_popup(0, cx);
@@ -979,7 +995,7 @@ mod tests {
 
             view.copy_popup_base(cx);
             let clipped = cx
-                .read_from_clipboard()
+                .read_clipboard(gpui::ClipboardKind::Standard)
                 .and_then(|item| item.text())
                 .unwrap_or_default();
             assert_eq!(clipped.lines().count(), 245, "Copy takes the whole block");
@@ -992,7 +1008,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_closes_the_popup_and_hover_alone_never_opens_it(cx: &mut TestAppContext) {
-        let (view, cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\n", "a\nB\nc\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             *view.hits.borrow_mut() = CodeHitMap {
                 marker_x: 10.0,
@@ -1087,7 +1104,8 @@ mod tests {
             ("a\nb\n", "a\nb"),
             ("a\nb\nc\n", "a\n"),
         ] {
-            let (view, cx) = tracked_view(cx, base, edited);
+            let (view, mut cx) = tracked_view(cx, base, edited);
+            let cx = &mut cx;
             view.update(cx, |view, cx| {
                 let blocks = blocks_of(view);
                 assert_eq!(blocks.len(), 1, "{base:?} -> {edited:?}: {blocks:?}");
@@ -1100,7 +1118,8 @@ mod tests {
 
     #[gpui::test]
     fn an_edit_closes_the_marker_popup_and_a_stale_revert_does_nothing(cx: &mut TestAppContext) {
-        let (view, cx) = tracked_view(cx, "a\nb\nc\nd\n", "a\nB\nc\nd\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\nd\n", "a\nB\nc\nd\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             view.open_marker_popup(0, cx);
             assert!(view.popup.is_some());
@@ -1109,7 +1128,8 @@ mod tests {
             assert!(view.popup.is_none(), "typing closes the popup");
         });
 
-        let (view, cx) = tracked_view(cx, "a\nb\nc\nd\n", "a\nB\nc\nd\n");
+        let (view, mut cx) = tracked_view(cx, "a\nb\nc\nd\n", "a\nB\nc\nd\n");
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.open_marker_popup(0, cx);
             if let Some(popup) = view.popup.as_mut() {

@@ -930,11 +930,11 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = ev.delta.pixel_delta(window.line_height());
+        let bounds = self.diff_dock.scroll.bounds();
+        let delta = ev.delta.pixel_delta(window.line_height(), bounds.size);
         let dx = f32::from(delta.x);
         if dx != 0.0 {
             let split = self.diff_dock.split;
-            let bounds = self.diff_dock.scroll.bounds();
             if ev.position.x < bounds.left()
                 || ev.position.x > bounds.right()
                 || ev.position.y < bounds.top()

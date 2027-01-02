@@ -491,9 +491,10 @@ mod tests {
 
     #[gpui::test]
     fn agents_stack_in_one_card_as_wide_as_the_page(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| LimitsHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| LimitsHarness);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(600.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let [claude, codex] = ["usage-limit-0", "usage-limit-1"]
             .map(|selector| cx.debug_bounds(selector).expect("row painted"));
         assert_eq!(claude.size.width, px(644. - 2. * kit::CARD_BORDER));

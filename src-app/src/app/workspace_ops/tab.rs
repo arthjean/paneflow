@@ -848,7 +848,8 @@ mod tests {
     fn only_the_front_surface_of_the_shown_tab_publishes_at_full_rate(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = |cx: &mut gpui::VisualTestContext| {
             cx.new(|cx| TerminalView::display_only_for_test(1, cx))
         };
@@ -898,7 +899,8 @@ mod tests {
 
     #[gpui::test]
     fn moved_panes_name_every_stacked_session(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let front = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let behind = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let other = cx.new(|cx| TerminalView::display_only_for_test(1, cx));

@@ -46,6 +46,10 @@ impl EntityInputHandler for CodeView {
         }
     }
 
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(&item, cx);
+    }
+
     fn replace_text_in_range(
         &mut self,
         range_utf16: Option<Range<usize>>,
@@ -147,7 +151,8 @@ mod tests {
 
     #[gpui::test]
     fn the_ime_reads_the_caret_from_the_painted_rows(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/ime.rs", "let alpha = 1;\nlet beta = 2;\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/ime.rs", "let alpha = 1;\nlet beta = 2;\n");
+        let cx = &mut cx;
 
         let (caret, index) = view.update_in(cx, |view, window, cx| {
             let element_bounds = view.scroll.bounds();
@@ -170,7 +175,8 @@ mod tests {
 
     #[gpui::test]
     fn the_ime_follows_the_caret_without_a_preedit(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/ime-follow.rs", "\tlet answer = 43;\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/ime-follow.rs", "\tlet answer = 43;\n");
+        let cx = &mut cx;
         let reported = |view: &Entity<CodeView>, cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| view.ime_caret.reported())
         };

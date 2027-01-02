@@ -1,3 +1,4 @@
+use gpui::Platform as _;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -23,12 +24,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 fn mount(
     cx: &mut TestAppContext,
-) -> (
-    Rig<'_>,
-    SharedTerminal,
-    Entity<TerminalView>,
-    Entity<PaneGroup>,
-) {
+) -> (Rig, SharedTerminal, Entity<TerminalView>, Entity<PaneGroup>) {
     let mut rig = Rig::mount_rendered(cx);
     let shared = SharedTerminal::start();
     let build = shared.viewer();
@@ -44,8 +40,8 @@ fn mount(
     });
     rig.cx.update(|window, _| window.activate_window());
     rig.cx.simulate_resize(size(px(1200.0), px(800.0)));
-    SharedTerminal::wait_attached(&terminal, rig.cx);
-    play(rig.cx);
+    SharedTerminal::wait_attached(&terminal, &mut rig.cx);
+    play(&mut rig.cx);
     (rig, shared, terminal, pane)
 }
 
@@ -53,11 +49,11 @@ fn play(cx: &mut VisualTestContext) {
     let until = Instant::now() + MOTION;
     while Instant::now() < until {
         redraw(cx);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         std::thread::sleep(Duration::from_millis(16));
     }
     redraw(cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn the_other_client_owns(
@@ -75,7 +71,7 @@ fn the_other_client_owns(
     );
 }
 
-fn server_applies(rig: &mut Rig<'_>, op: impl FnOnce(&paneflow_layout::State) -> Op) {
+fn server_applies(rig: &mut Rig, op: impl FnOnce(&paneflow_layout::State) -> Op) {
     rig.act(|app, _, cx| {
         let mut server = app.layout.model().clone();
         let op = op(server.state());
@@ -89,16 +85,16 @@ fn click(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
 }
 
-fn dispatch_from_a_script(rig: &mut Rig<'_>, name: &str) {
+fn dispatch_from_a_script(rig: &mut Rig, name: &str) {
     let reply = rig.act(|app, _, cx| app.client_dispatch_action_reply(name.to_owned(), cx));
     let crate::app::ipc_handler::IpcReply::Async(dispatched) = reply else {
         panic!("{name} is not a scripted action");
     };
     dispatched.detach();
-    play(rig.cx);
+    play(&mut rig.cx);
 }
 
-fn watch_window_bounds(rig: &mut Rig<'_>) {
+fn watch_window_bounds(rig: &mut Rig) {
     let app = rig.app.clone();
     rig.cx.update(|window, cx| {
         app.update(cx, |_, cx| {
@@ -127,11 +123,11 @@ const NEXT_TAB_KEYS: [&str; 2] = [
     "cmd-]",
 ];
 
-fn focus_reaches(rig: &mut Rig<'_>, target: &Entity<PaneGroup>, what: &str) {
+fn focus_reaches(rig: &mut Rig, target: &Entity<PaneGroup>, what: &str) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         if rig.cx.update(|window, cx| {
             target
                 .read(cx)
@@ -145,15 +141,15 @@ fn focus_reaches(rig: &mut Rig<'_>, target: &Entity<PaneGroup>, what: &str) {
     }
 }
 
-fn click_on(rig: &mut Rig<'_>, selector: &'static str) {
+fn click_on(rig: &mut Rig, selector: &'static str) {
     let bounds = rig
         .cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is placed"));
-    click(rig.cx, bounds.center());
+    click(&mut rig.cx, bounds.center());
 }
 
-fn act_from_outside(rig: &mut Rig<'_>, home: &std::path::Path, window: u64) {
+fn act_from_outside(rig: &mut Rig, home: &std::path::Path, window: u64) {
     let endpoint = paneflow_home::host_endpoint_path(home);
     let params = serde_json::json!({"action": "focus_left", "window_id": window});
     let acted = std::thread::spawn(move || {
@@ -169,18 +165,18 @@ fn act_from_outside(rig: &mut Rig<'_>, home: &std::path::Path, window: u64) {
     let deadline = Instant::now() + PATIENCE;
     while !acted.is_finished() {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         assert!(Instant::now() < deadline, "client.action never answered");
         std::thread::sleep(Duration::from_millis(10));
     }
     acted.join().expect("the other client");
     for _ in 0..10 {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
     }
 }
 
-fn pump_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&crate::PaneFlowApp) -> bool) {
+fn pump_until(rig: &mut Rig, what: &str, done: impl Fn(&crate::PaneFlowApp) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
@@ -192,13 +188,13 @@ fn pump_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&crate::PaneFlowApp) 
     }
 }
 
-fn finish(mut rig: Rig<'_>, shared: SharedTerminal, terminal: Entity<TerminalView>) {
+fn finish(mut rig: Rig, shared: SharedTerminal, terminal: Entity<TerminalView>) {
     rig.act(|app, _, cx| {
         app.workspaces.clear();
         cx.notify();
     });
     drop(terminal);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     shared.stop();
 }
 
@@ -211,39 +207,39 @@ fn pin_a_split_and_an_animated_close_leave_a_terminal_another_client_owns(cx: &m
     }
     let (mut rig, mut shared, terminal, _pane) = mount(cx);
     shared.take_at(77, 19);
-    let whole = requested_grid(&terminal, rig.cx);
+    let whole = requested_grid(&terminal, &mut rig.cx);
 
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
-    play(rig.cx);
+    play(&mut rig.cx);
     assert_ne!(
-        requested_grid(&terminal, rig.cx),
+        requested_grid(&terminal, &mut rig.cx),
         whole,
         "the split shrinks the pane"
     );
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_SPLIT",
         "a split that shrinks the pane does not take the terminal",
     );
 
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    play(rig.cx);
+    play(&mut rig.cx);
     assert_eq!(
-        requested_grid(&terminal, rig.cx),
+        requested_grid(&terminal, &mut rig.cx),
         whole,
         "closing the new pane gives the space back"
     );
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_CLOSED",
         "an animated close that grows and focuses the pane does not take the terminal",
     );
     assert_eq!(
-        shown_grid(&terminal, rig.cx),
+        shown_grid(&terminal, &mut rig.cx),
         (77, 19),
         "the pane keeps showing the owner's grid"
     );
@@ -262,13 +258,13 @@ fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_o
     let (mut rig, mut shared, terminal, pane) = mount(cx);
     watch_window_bounds(&mut rig);
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
-    play(rig.cx);
+    play(&mut rig.cx);
     shared.take_at(77, 19);
     let ours = rig
         .cx
         .update(|_, cx| rig.app.read(cx).layout_pane_id(&pane))
         .expect("the pane has a model id");
-    let half = requested_grid(&terminal, rig.cx);
+    let half = requested_grid(&terminal, &mut rig.cx);
 
     server_applies(&mut rig, |state| {
         let (ws, tab) = state.find_slot(ours).expect("the pane is placed");
@@ -280,22 +276,22 @@ fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_o
             ratios: vec![0.3, 0.7],
         }
     });
-    play(rig.cx);
+    play(&mut rig.cx);
     assert_ne!(
-        requested_grid(&terminal, rig.cx),
+        requested_grid(&terminal, &mut rig.cx),
         half,
         "the remote op resizes the pane"
     );
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_REMOTE_RESIZE",
         "a remote layout op that resizes the pane does not take the terminal",
     );
 
     server_applies(&mut rig, |_| Op::FocusPane { pane: ours });
-    play(rig.cx);
+    play(&mut rig.cx);
     assert!(
         rig.cx
             .update(|window, cx| pane.read(cx).focus_handle(cx).contains_focused(window, cx)),
@@ -304,27 +300,27 @@ fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_o
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_SCRIPTED_FOCUS",
         "surface.focus from a script does not take the terminal",
     );
     assert_eq!(
-        shown_grid(&terminal, rig.cx),
+        shown_grid(&terminal, &mut rig.cx),
         (77, 19),
         "the pane keeps showing the owner's grid"
     );
 
     rig.cx.simulate_resize(size(px(1100.0), px(760.0)));
-    play(rig.cx);
+    play(&mut rig.cx);
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_RESIZED_BEFORE_ANY_INPUT",
         "a window resize before any user input in the window does not take the terminal",
     );
 
-    let ours_focused = |rig: &mut Rig<'_>| {
+    let ours_focused = |rig: &mut Rig| {
         rig.cx
             .update(|window, cx| pane.read(cx).focus_handle(cx).contains_focused(window, cx))
     };
@@ -341,35 +337,36 @@ fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_o
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_SCRIPTED_FOCUS_LEFT",
         "client.dispatch_action focus_left does not take the terminal",
     );
 
-    rig.cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-        "PF_SCRIPTED_PASTE ".to_owned(),
-    ));
+    rig.cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        gpui::ClipboardItem::new_string("PF_SCRIPTED_PASTE ".to_owned()),
+    );
     dispatch_from_a_script(&mut rig, "terminal_paste");
-    shows(&terminal, rig.cx, "PF_SCRIPTED_PASTE");
+    shows(&terminal, &mut rig.cx, "PF_SCRIPTED_PASTE");
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_AFTER_THE_SCRIPTED_PASTE",
         "client.dispatch_action terminal_paste does not take the terminal",
     );
 
-    enter_the_alternate_screen(&terminal, rig.cx);
+    enter_the_alternate_screen(&terminal, &mut rig.cx);
     dispatch_from_a_script(&mut rig, "scroll_page_up");
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_AFTER_THE_SCRIPTED_PAGE_UP",
         "client.dispatch_action scroll_page_up in the alternate screen does not take the terminal",
     );
     rig.act(|_, window, cx| window.dispatch_action(Box::new(crate::ScrollPageUp), cx));
-    play(rig.cx);
+    play(&mut rig.cx);
     shared.viewer_owns("the same page up from the user takes the terminal");
     finish(rig, shared, terminal);
 }
@@ -406,13 +403,13 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
         assert!(app.split_with_pane_through_model(&beside, DropEdge::Right, &note, cx));
         note
     });
-    play(rig.cx);
+    play(&mut rig.cx);
     focus_reaches(&mut rig, &note, "the note pane");
 
     shared.take();
     rig.act(|_, window, cx| window.dispatch_action(Box::new(crate::FocusLeft), cx));
     focus_reaches(&mut rig, &pane, "the focus-left command");
-    play(rig.cx);
+    play(&mut rig.cx);
     shared.viewer_owns("the focus-left command of the user takes the terminal it focuses");
 
     click_on(&mut rig, "layout-child-1");
@@ -420,11 +417,11 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
     shared.take();
     rig.cx.simulate_keystrokes(MOVE_LEFT);
     focus_reaches(&mut rig, &pane, "a Lua action queueing focus_left");
-    play(rig.cx);
+    play(&mut rig.cx);
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_AFTER_A_LUA_FOCUS",
         "a Lua action that queues focus_left does not take the terminal",
     );
@@ -435,7 +432,7 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
         .cx
         .update(|window, _| window.window_handle().window_id().as_u64());
     act_from_outside(&mut rig, &home, window);
-    play(rig.cx);
+    play(&mut rig.cx);
     assert!(
         rig.cx
             .update(|window, cx| note.read(cx).focus_handle(cx).contains_focused(window, cx)),
@@ -444,7 +441,7 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
     the_other_client_owns(
         &shared,
         &terminal,
-        rig.cx,
+        &mut rig.cx,
         "PF_AFTER_A_CLI_FOCUS",
         "another client's client.action naming this window does not take the terminal",
     );
@@ -460,7 +457,7 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
         .cx
         .debug_bounds("layout-child-0")
         .expect("the shared pane is placed first");
-    click(rig.cx, pane.center());
+    click(&mut rig.cx, pane.center());
     shared.viewer_owns("a click in the pane takes the terminal");
 
     shared.take();
@@ -476,17 +473,17 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
         .simulate_mouse_move(dragged, Some(MouseButton::Left), Modifiers::default());
     rig.cx
         .simulate_mouse_up(dragged, MouseButton::Left, Modifiers::default());
-    play(rig.cx);
+    play(&mut rig.cx);
     shared.viewer_owns("dragging the divider takes the terminal");
 
     shared.take();
     rig.cx.simulate_resize(size(px(1100.0), px(760.0)));
-    play(rig.cx);
+    play(&mut rig.cx);
     shared.viewer_owns("resizing the focused window takes the terminal");
 
     shared.take_still_on_its_way_to_the_viewer();
     rig.cx.simulate_resize(size(px(1000.0), px(700.0)));
-    play(rig.cx);
+    play(&mut rig.cx);
     shared.viewer_owns(
         "resizing the focused window takes the terminal while another client's take is on its way",
     );
@@ -526,8 +523,8 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
     });
     rig.cx.update(|window, _| window.activate_window());
     rig.cx.simulate_resize(size(px(1200.0), px(800.0)));
-    SharedTerminal::wait_attached(&terminal, rig.cx);
-    SharedTerminal::wait_attached(&typing, rig.cx);
+    SharedTerminal::wait_attached(&terminal, &mut rig.cx);
+    SharedTerminal::wait_attached(&typing, &mut rig.cx);
     rig.act(|app, _, _| app.start_lua_config_stream());
     pump_until(&mut rig, "the server keymap reaching the window", |app| {
         app.lua_config_reachable()
@@ -537,7 +534,7 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
                     .is_some_and(|row| row.binding.action == "next_tab")
             })
     });
-    play(rig.cx);
+    play(&mut rig.cx);
     focus_reaches(&mut rig, &typing_pane, "the pane of the other tab");
 
     for (round, key) in NEXT_TAB_KEYS.into_iter().enumerate() {
@@ -549,7 +546,7 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
         let deadline = Instant::now() + PATIENCE;
         loop {
             rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
             if shared.viewer_owns_now() {
                 break;
             }
@@ -571,15 +568,15 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
         assert!(app.split_with_pane_through_model(&shared_pane, DropEdge::Right, &typing_pane, cx));
         (typing, typing_pane)
     });
-    SharedTerminal::wait_attached(&typing_beside.0, rig.cx);
-    play(rig.cx);
+    SharedTerminal::wait_attached(&typing_beside.0, &mut rig.cx);
+    play(&mut rig.cx);
     focus_reaches(&mut rig, &typing_beside.1, "the pane beside the shared one");
     shared.take();
     rig.cx.simulate_keystrokes("alt-left");
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         if shared.viewer_owns_now() {
             break;
         }
@@ -595,7 +592,7 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
         cx.notify();
     });
     drop((terminal, typing, typing_beside));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     shared.stop();
     std::fs::remove_file(paneflow_home::init_lua_path_in(&home)).expect("init.lua");
     let _ = std::fs::remove_file(home.join("paneflow.json"));
@@ -630,14 +627,14 @@ fn pin_a_held_page_key_takes_the_terminal_on_its_press_and_never_on_its_repeats(
     });
     rig.cx.update(|window, _| window.activate_window());
     rig.cx.simulate_resize(size(px(1200.0), px(800.0)));
-    SharedTerminal::wait_attached(&terminal, rig.cx);
+    SharedTerminal::wait_attached(&terminal, &mut rig.cx);
     rig.act(|app, _, _| app.start_lua_config_stream());
     pump_until(&mut rig, "the server keymap reaching the window", |app| {
         app.lua_config_reachable() && app.shortcut_for_action("scroll_page_down").is_some()
     });
-    play(rig.cx);
+    play(&mut rig.cx);
     focus_reaches(&mut rig, &pane, "the shared terminal");
-    enter_the_alternate_screen(&terminal, rig.cx);
+    enter_the_alternate_screen(&terminal, &mut rig.cx);
 
     let page_down = |held| gpui::KeyDownEvent {
         keystroke: gpui::Keystroke::parse("shift-pagedown").expect("a page key"),
@@ -647,13 +644,13 @@ fn pin_a_held_page_key_takes_the_terminal_on_its_press_and_never_on_its_repeats(
     let release = || gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("shift-pagedown").expect("a page key"),
     };
-    let settle = |rig: &mut Rig<'_>, marker: &str| {
-        echo_through(&terminal, rig.cx, &format!("{marker}_KEYS"));
+    let settle = |rig: &mut Rig, marker: &str| {
+        echo_through(&terminal, &mut rig.cx, &format!("{marker}_KEYS"));
         for _ in 0..5 {
             rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
-        echo_through(&terminal, rig.cx, &format!("{marker}_ACTIONS"));
+        echo_through(&terminal, &mut rig.cx, &format!("{marker}_ACTIONS"));
         takes.load(std::sync::atomic::Ordering::Relaxed)
     };
     let owned = |shared: &SharedTerminal| shared.current_owner() == window_link.client_id();
@@ -686,7 +683,7 @@ fn pin_a_held_page_key_takes_the_terminal_on_its_press_and_never_on_its_repeats(
         cx.notify();
     });
     drop(terminal);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     crate::control_link::forget(&endpoint);
     shared.stop();
     let _ = std::fs::remove_file(home.join("paneflow.json"));

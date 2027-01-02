@@ -41,7 +41,7 @@ impl MinimapPaint {
         let rows = visible_rows(doc.line_count(), scroll);
         let top = minimap_top(doc.line_count(), scroll);
         let mut font = code_font();
-        font.family = ".ZedMono".into();
+        font.family = "Lilex".into();
         font.weight = FontWeight::BLACK;
         let mut lines = Vec::with_capacity(rows.len());
         let mut syntax = Vec::new();

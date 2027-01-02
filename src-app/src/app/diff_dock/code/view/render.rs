@@ -581,7 +581,7 @@ mod tests {
             view.scroll.set_rows(rows);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[test]
@@ -622,16 +622,17 @@ mod tests {
         let path = dir.path().join("ro.rs");
         std::fs::write(&path, "fn main() {}\n").expect("seed");
         let seeded = seeded_view_on_disk(path, "fn main() {}\n", true);
-        let (_view, cx) = cx.add_window_view(move |_window, cx| seeded(cx));
+        let (_view, mut cx) = cx.add_window_view(move |_window, cx| seeded(cx));
+        let cx = &mut cx;
         cx.simulate_resize(size(px(2400.), px(500.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let wide = cx
             .debug_bounds(READ_ONLY_BANNER)
             .expect("the read-only banner is painted");
 
         let width = px(280.);
         cx.simulate_resize(size(width, px(500.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let narrow = cx
             .debug_bounds(READ_ONLY_BANNER)
             .expect("the read-only banner is painted");
@@ -655,7 +656,8 @@ mod tests {
         let text: String = (0..6_000)
             .map(|row| format!("val v{row} = \"{row}\"\n"))
             .collect();
-        let (view, cx) = view_named(cx, "/nonexistent/deep.kt", &text, Duration::from_secs(5));
+        let (view, mut cx) = view_named(cx, "/nonexistent/deep.kt", &text, Duration::from_secs(5));
+        let cx = &mut cx;
         frame(&view, cx);
         let before = view.update(cx, |view, _cx| {
             let highlighter = view.highlighter().expect("a highlighter");
@@ -716,7 +718,8 @@ mod tests {
         let text: String = (0..400)
             .map(|row| format!("row {row} of plain text\n"))
             .collect();
-        let (view, cx) = scrolled(cx, "/nonexistent/warm.txt", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/warm.txt", &text);
+        let cx = &mut cx;
 
         frame(&view, cx);
         assert_eq!(
@@ -745,17 +748,18 @@ mod tests {
         let text: String = (0..rows)
             .map(|row| format!("row {row} of plain text\n"))
             .collect();
-        let (view, cx) = scrolled(cx, "/nonexistent/edit.txt", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/edit.txt", &text);
+        let cx = &mut cx;
 
         view.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.materialized_lines()), 0);
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection { anchor: 0, head: 0 };
             view.replace_text_in_range(None, "z", window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             view.read_with(cx, |view, _| view.materialized_lines()),
@@ -770,7 +774,8 @@ mod tests {
             .map(|row| format!("row {row} of plain text"))
             .collect::<Vec<_>>()
             .join("\n");
-        let (view, cx) = scrolled(cx, "/nonexistent/gutter.txt", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/gutter.txt", &text);
+        let cx = &mut cx;
         scroll_to(&view, cx, 960.0);
         frame(&view, cx);
         assert_eq!(view.read_with(cx, |view, _| view.materialized_numbers()), 0);
@@ -784,7 +789,7 @@ mod tests {
             };
             view.replace_text_in_range(None, "\nrow 999 of plain text", window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let (line_count, shaped_rows, rematerialized) = view.read_with(cx, |view, _| {
             (
@@ -819,7 +824,8 @@ mod tests {
                 }
             })
             .collect();
-        let (view, cx) = scrolled(cx, "/nonexistent/twins.txt", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/twins.txt", &text);
+        let cx = &mut cx;
 
         let (even, odd, twin) = view.read_with(cx, |view, _| {
             (view.row_width(0), view.row_width(1), view.row_width(2))
@@ -842,11 +848,12 @@ mod tests {
     #[gpui::test]
     fn a_starved_fill_schedules_the_next_frame_itself(cx: &mut TestAppContext) {
         let text = rows_of_code(500);
-        let (view, cx) = view_with_budget(cx, &text, Duration::ZERO);
+        let (view, mut cx) = view_with_budget(cx, &text, Duration::ZERO);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(6_000.)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let visible = view.read_with(cx, |view, _| view.visible_row_range());
         assert!(
@@ -860,11 +867,11 @@ mod tests {
         let mut frames = 0usize;
         while stale > 0 {
             assert_eq!(
-                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                cx.update(|window, cx| window.run_next_frame_callbacks(cx)),
                 1,
                 "a starved fill must schedule its own follow-up frame"
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let left = view.read_with(cx, |view, _| view.stale_visible_rows());
             assert!(
                 left < stale,
@@ -876,7 +883,7 @@ mod tests {
         }
 
         assert_eq!(
-            cx.update(|window, cx| window.simulate_next_frame(cx)),
+            cx.update(|window, cx| window.run_next_frame_callbacks(cx)),
             0,
             "a fresh viewport must not schedule another frame"
         );
@@ -885,22 +892,27 @@ mod tests {
     #[gpui::test]
     fn a_fresh_viewport_schedules_no_frame(cx: &mut TestAppContext) {
         let text = rows_of_code(40);
-        let (view, cx) = view(cx, &text);
-        cx.run_until_parked();
+        let (view, mut cx) = view(cx, &text);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
 
         assert_eq!(view.read_with(cx, |view, _| view.stale_visible_rows()), 0);
-        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        assert_eq!(
+            cx.update(|window, cx| window.run_next_frame_callbacks(cx)),
+            0
+        );
     }
 
     #[gpui::test]
     fn a_loading_document_never_asks_for_a_frame(cx: &mut TestAppContext) {
-        let (view, cx) = view_with_budget(cx, "", Duration::ZERO);
-        cx.run_until_parked();
+        let (view, mut cx) = view_with_budget(cx, "", Duration::ZERO);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
 
         let scheduled = cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
             view.update(cx, |view, _cx| view.fill_visible_highlights(window));
-            window.simulate_next_frame(cx)
+            window.run_next_frame_callbacks(cx)
         });
         assert_eq!(
             scheduled, 0,
@@ -914,20 +926,25 @@ mod tests {
         while text.len() <= crate::diff::MAX_HIGHLIGHT_BYTES {
             text.push_str("pub fn f() -> i32 { 1 }\n");
         }
-        let (view, cx) = view_named(cx, "/nonexistent/huge.rs", &text, Duration::ZERO);
-        cx.run_until_parked();
+        let (view, mut cx) = view_named(cx, "/nonexistent/huge.rs", &text, Duration::ZERO);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
 
         assert_eq!(view.read_with(cx, |view, _| view.stale_visible_rows()), 0);
-        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        assert_eq!(
+            cx.update(|window, cx| window.run_next_frame_callbacks(cx)),
+            0
+        );
     }
 
     #[gpui::test]
     fn a_tab_indented_row_is_as_wide_as_its_four_column_expansion(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(
+        let (view, mut cx) = scrolled(
             cx,
             "/nonexistent/tabs.txt",
             "\tx\n    x\na\tb\na   b\nabcd\te\nabcd    e\n",
         );
+        let cx = &mut cx;
         let widths = view.read_with(cx, |view, _| {
             (0..6).map(|row| view.row_width(row)).collect::<Vec<_>>()
         });
@@ -948,7 +965,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         use gpui::{point, px};
-        let (view, cx) = scrolled(cx, "/nonexistent/tab-caret.txt", "a\tbcd\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/tab-caret.txt", "a\tbcd\n");
+        let cx = &mut cx;
         view.read_with(cx, |view, _| {
             let doc = view.document().expect("document");
             assert_eq!(doc.line_string(0).as_deref(), Some("a\tbcd"));
@@ -976,7 +994,8 @@ mod tests {
 
     #[gpui::test]
     fn the_caret_after_a_tab_is_revealed_at_its_expanded_column(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/tab-reveal.txt", "\t\tx\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/tab-reveal.txt", "\t\tx\n");
+        let cx = &mut cx;
         view.read_with(cx, |view, _| {
             let doc = view.document().expect("document");
             assert_eq!(

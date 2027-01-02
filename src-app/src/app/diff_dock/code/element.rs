@@ -1549,7 +1549,8 @@ mod tests {
     fn a_warm_shape_hit_shares_the_cached_line_instead_of_copying_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _| {
             let rope = ropey::Rope::from_str("\tlet answer = 42;");
             let runs = [TextRun {

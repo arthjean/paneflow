@@ -32,8 +32,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const TYPED: &str = "=";
 const LAB: &str = "lab";
 
-struct Lab<'a> {
-    cx: &'a mut VisualTestContext,
+struct Lab {
+    cx: VisualTestContext,
     app: Entity<PaneFlowApp>,
     home: tempfile::TempDir,
     server: Option<TestServer>,
@@ -41,20 +41,21 @@ struct Lab<'a> {
     workspace: u64,
 }
 
-impl<'a> Lab<'a> {
-    fn open(cx: &'a mut TestAppContext) -> Self {
+impl Lab {
+    fn open(cx: &mut TestAppContext) -> Self {
         Self::open_with(cx, SilenceLimits::default())
     }
 
-    fn open_with(cx: &'a mut TestAppContext, limits: SilenceLimits) -> Self {
+    fn open_with(cx: &mut TestAppContext, limits: SilenceLimits) -> Self {
         cx.executor().allow_parking();
         cx.update(crate::keybindings::register_editing_keys);
         cx.update(|cx| {
             cx.set_global(DisplayOnlyTerminals);
             cx.set_global(FakeHost::default());
         });
-        let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-        cx.run_until_parked();
+        let (app, mut cx) =
+            cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.cached_config.tab_placement = Some(TabPlacement::Left);
@@ -67,7 +68,7 @@ impl<'a> Lab<'a> {
             });
             window.activate_window();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let home = tempfile::tempdir().unwrap();
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
@@ -85,7 +86,7 @@ impl<'a> Lab<'a> {
         );
         let relay = Arc::new(Relay::default());
         let (network, far) = (Arc::clone(&relay), server.endpoint.clone());
-        app.update(cx, |app, _| {
+        app.update(&mut cx, |app, _| {
             let wake = app.app_wake.clone();
             app.remote_hosts.replace(HostList {
                 hosts: vec![Host {
@@ -117,7 +118,7 @@ impl<'a> Lab<'a> {
                     .values()
                     .any(|view| view.tabs[0].panes[0].surface.session.is_some())
         });
-        lab.workspace = lab.app.update(lab.cx, |app, cx| {
+        lab.workspace = lab.app.update(&mut lab.cx, |app, cx| {
             let id = app.remote_hosts.hosts[0].rows()[0].workspace_id;
             app.remote_hosts.select(LAB, id);
             cx.notify();
@@ -141,11 +142,11 @@ impl<'a> Lab<'a> {
     fn pump(&mut self, what: &str, done: impl Fn(&PaneFlowApp, &gpui::App) -> bool) {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            self.app.update(self.cx, |app, cx| {
+            self.app.update(&mut self.cx, |app, cx| {
                 app.process_layout_client(cx);
                 cx.notify();
             });
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             let app = self.app.clone();
             if self.cx.update(|_, cx| done(app.read(cx), cx)) {
                 return;
@@ -237,7 +238,7 @@ impl<'a> Lab<'a> {
         let terminal = self.terminal_of(pane);
         self.cx
             .update(|window, cx| window.focus(&terminal.read(cx).focus_handle(cx), cx));
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn open_the_palette(&mut self) -> gpui::FocusHandle {
@@ -245,7 +246,7 @@ impl<'a> Lab<'a> {
         self.cx.update(|window, cx| {
             app.update(cx, |app, cx| app.open_command_palette(window, cx));
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         assert_eq!(self.pane_with_the_focus(), None);
         self.focused().expect("the palette has the focus")
     }
@@ -267,7 +268,7 @@ impl<'a> Lab<'a> {
 
     fn stop_typing_for_a_while(&mut self) {
         std::thread::sleep(Duration::from_millis(1100));
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn one_step(&mut self) {
@@ -415,7 +416,7 @@ impl<'a> Lab<'a> {
     fn cut_the_control_link(&mut self) {
         self.relay.offline.store(true, Ordering::Release);
         self.app
-            .read_with(self.cx, |app, _| app.remote_hosts.drop_link_for_test(LAB));
+            .read_with(&self.cx, |app, _| app.remote_hosts.drop_link_for_test(LAB));
         self.pump("the host reconnecting", |app, _| {
             app.remote_hosts.hosts[0].reconnecting()
         });
@@ -469,11 +470,11 @@ impl<'a> Lab<'a> {
         seen
     }
 
-    fn leave(self) {
-        self.app.update(self.cx, |app, _| {
+    fn leave(mut self) {
+        self.app.update(&mut self.cx, |app, _| {
             app.remote_hosts.replace(HostList::default())
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 }
 
@@ -495,11 +496,11 @@ fn a_port_opened_on_the_server_shows_under_its_workspace_and_survives_a_cut(
         host.input(&session, None, text.into())
             .expect("the program reads");
     };
-    assert_eq!(lab.app.read_with(lab.cx, |app, _| line(app)), None);
+    assert_eq!(lab.app.read_with(&lab.cx, |app, _| line(app)), None);
 
     say(&lab, listen_until_a_line_comes());
     lab.pump("the port under its workspace", |app, _| line(app).is_some());
-    let shown = lab.app.read_with(lab.cx, |app, _| line(app)).unwrap();
+    let shown = lab.app.read_with(&lab.cx, |app, _| line(app)).unwrap();
     let program = std::env::current_exe().unwrap();
     let program = program.file_stem().unwrap().to_str().unwrap();
     assert!(shown.starts_with(&format!("{program} :")), "{shown}");
@@ -524,7 +525,7 @@ fn a_control_cut_leaves_the_focus_the_panes_and_their_streams_alone(cx: &mut Tes
     let pane = lab.pane_with_the_focus().unwrap();
     lab.run_in(pane, "before");
     let terminal = lab.terminal_of(pane);
-    terminal.update(lab.cx, |view, _| view.hold_a_selection_for_test());
+    terminal.update(&mut lab.cx, |view, _| view.hold_a_selection_for_test());
     let views = lab.views();
     let palette = lab.open_the_palette();
     let dialed = lab.relay.dialed.load(Ordering::Acquire);
@@ -679,7 +680,7 @@ fn a_workspace_closed_during_a_cut_does_not_put_the_user_in_a_local_shell(cx: &m
     lab.pump_a_moment();
     assert!(
         lab.app
-            .read_with(lab.cx, |app, _| app.remote_hosts.active()),
+            .read_with(&lab.cx, |app, _| app.remote_hosts.active()),
         "the window went to a local shell while the user was typing"
     );
     assert!(lab.read(|page, _, _| page.terminals.is_empty()));
@@ -703,7 +704,7 @@ fn a_cut_leaves_the_user_in_the_local_workspace(cx: &mut TestAppContext) {
             )
         })
     });
-    lab.cx.run_until_parked();
+    lab.cx.run_until_parked_with_frame();
     let local = lab.focused().expect("the local pane has the focus");
     lab.cut_the_control_link();
     lab.come_back();
@@ -798,9 +799,9 @@ fn a_slow_return_never_moves_the_focus_to_the_pane_of_another_window(cx: &mut Te
                 "the return moved the user to the pane of another window"
             );
             step += 1;
-            let settled = lab
-                .app
-                .read_with(lab.cx, |app, _| app.remote_hosts.hosts[0].sync.is_settled());
+            let settled = lab.app.read_with(&lab.cx, |app, _| {
+                app.remote_hosts.hosts[0].sync.is_settled()
+            });
             if settled && step > 60 && settled_since.is_none() {
                 settled_since = Some(Instant::now());
             }
@@ -889,7 +890,7 @@ fn a_refused_layout_action_leaves_every_workspace_of_the_server_open(cx: &mut Te
                 .is_some_and(|(_, ws)| ws.active_tab().is_some_and(|tab| tab.zoomed.is_some()))
     });
     let workspace = lab.workspace;
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         let route = app.remote_hosts.current.clone().unwrap();
         route.apply(
             &mut app.remote_hosts,
@@ -897,7 +898,7 @@ fn a_refused_layout_action_leaves_every_workspace_of_the_server_open(cx: &mut Te
         );
     });
     lab.pump("the refusal", |app, _| app.toast.is_some());
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         app.remote_hosts.local();
         app.remote_hosts.select(LAB, workspace);
         assert!(
@@ -1038,7 +1039,7 @@ fn a_server_restart_does_not_move_a_terminal_search_into_the_pane(cx: &mut TestA
     let first = lab.shown_panes()[0];
     lab.click_into(first);
     lab.cx.dispatch_action(crate::ToggleSearch);
-    lab.cx.run_until_parked();
+    lab.cx.run_until_parked_with_frame();
     assert_eq!(lab.pane_with_the_focus(), None, "the search has the focus");
     let views = lab.views();
     lab.relay.offline.store(true, Ordering::Release);
@@ -1286,7 +1287,7 @@ fn a_pane_whose_stream_alone_went_silent_catches_up(cx: &mut TestAppContext) {
     lab.wait_for_the_output(pane, "meanwhile");
     assert!(
         lab.app
-            .read_with(lab.cx, |app, _| !app.remote_hosts.hosts[0].reconnecting()),
+            .read_with(&lab.cx, |app, _| !app.remote_hosts.hosts[0].reconnecting()),
         "the control link was never silent"
     );
     let text = lab.text_of(pane);
@@ -1343,10 +1344,10 @@ struct Gesture {
     alt: bool,
 }
 
-impl Lab<'_> {
+impl Lab {
     fn cell_of(&mut self, pane: u64) -> (gpui::Point<gpui::Pixels>, f32, f32) {
         let terminal = self.terminal_of(pane);
-        terminal.read_with(self.cx, |view, _| view.first_cell_for_test())
+        terminal.read_with(&self.cx, |view, _| view.first_cell_for_test())
     }
 
     fn selected_in_the_window(&mut self, pane: u64, gesture: &Gesture) -> Option<String> {
@@ -1376,9 +1377,9 @@ impl Lab<'_> {
             button,
             click_count: gesture.clicks,
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         let terminal = self.terminal_of(pane);
-        terminal.read_with(self.cx, |view, _| view.selected_text_for_test())
+        terminal.read_with(&self.cx, |view, _| view.selected_text_for_test())
     }
 }
 
@@ -1515,7 +1516,7 @@ fn a_window_selects_during_a_cut_the_text_its_server_gives_for_the_same_gesture(
         assert_eq!(server.selected(gesture), *expected, "at the server");
     }
     assert_eq!(
-        terminal.read_with(lab.cx, |view, _| view.terminal.host_link.clone()),
+        terminal.read_with(&lab.cx, |view, _| view.terminal.host_link.clone()),
         HostLinkState::Reconnecting
     );
 
@@ -1526,7 +1527,7 @@ fn a_window_selects_during_a_cut_the_text_its_server_gives_for_the_same_gesture(
 }
 
 fn told(lab: &mut Lab) -> Option<String> {
-    lab.app.read_with(lab.cx, |app, _| {
+    lab.app.read_with(&lab.cx, |app, _| {
         app.toast.as_ref().map(|toast| toast.message.clone())
     })
 }
@@ -1534,7 +1535,7 @@ fn told(lab: &mut Lab) -> Option<String> {
 fn press_close_pane_as_the_page_is_read_again(lab: &mut Lab, pane: u64, patience: Duration) {
     let target = lab.terminal_of(pane).entity_id().as_u64();
     let workspace = lab.workspace;
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         let host = &mut app.remote_hosts.hosts[0];
         host.sync.wanted.insert(workspace);
         host.receive(super::super::Incoming::RemoteAction {
@@ -1610,7 +1611,7 @@ fn shortcuts_dropped_together_are_told_in_one_message(cx: &mut TestAppContext) {
     let panes = lab.shown_panes();
     press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
     let target = lab.terminal_of(panes[0]).entity_id().as_u64();
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         app.remote_hosts.hosts[0].receive(super::super::Incoming::RemoteAction {
             target,
             action: "toggle_floating_pane".into(),
@@ -1622,7 +1623,7 @@ fn shortcuts_dropped_together_are_told_in_one_message(cx: &mut TestAppContext) {
         Some("2 shortcuts did nothing: the connection was lost")
     );
     lab.app
-        .read_with(lab.cx, |app, _| assert!(app.toast_queue.is_empty()));
+        .read_with(&lab.cx, |app, _| assert!(app.toast_queue.is_empty()));
     lab.leave();
 }
 
@@ -1639,8 +1640,8 @@ fn a_shortcut_of_a_pane_left_before_its_page_came_closes_nothing_and_says_so(
     let panes = lab.shown_panes();
     press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
     lab.click_into(panes[1]);
-    lab.app.update(lab.cx, |_, cx| cx.notify());
-    lab.cx.run_until_parked();
+    lab.app.update(&mut lab.cx, |_, cx| cx.notify());
+    lab.cx.run_until_parked_with_frame();
     assert_eq!(
         told(&mut lab).as_deref(),
         Some("The pane was not closed: you moved away first")
@@ -1660,7 +1661,8 @@ fn a_shortcut_of_a_workspace_left_before_its_page_came_says_so(cx: &mut TestAppC
     let mut lab = Lab::open(cx);
     let panes = lab.shown_panes();
     press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
-    lab.app.update(lab.cx, |app, _| app.remote_hosts.local());
+    lab.app
+        .update(&mut lab.cx, |app, _| app.remote_hosts.local());
     lab.pump("the message", |app, _| app.toast.is_some());
     assert_eq!(
         told(&mut lab).as_deref(),
@@ -1679,7 +1681,7 @@ fn a_shortcut_that_waits_too_long_says_so_without_any_other_event(cx: &mut TestA
     let workspace = lab.workspace;
     let waits = Duration::from_millis(200);
     press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], waits);
-    lab.app.update(lab.cx, |app, cx| {
+    lab.app.update(&mut lab.cx, |app, cx| {
         let sync = &mut app.remote_hosts.hosts[0].sync;
         sync.wanted.remove(&workspace);
         sync.reading.insert(workspace);
@@ -1687,8 +1689,8 @@ fn a_shortcut_that_waits_too_long_says_so_without_any_other_event(cx: &mut TestA
     });
     assert_eq!(told(&mut lab), None);
     std::thread::sleep(waits);
-    lab.cx.executor().advance_clock(waits);
-    lab.cx.run_until_parked();
+    lab.cx.advance_clock(waits);
+    lab.cx.run_until_parked_with_frame();
     assert_eq!(
         told(&mut lab).as_deref(),
         Some("The pane was not closed: the server took too long")
@@ -1722,7 +1724,7 @@ fn a_notification_of_another_server_is_shown_once_unless_its_page_is_looked_at(
         let host = lab.server.as_ref().unwrap().host();
         host.input(&session, None, format!("{print} note\r").into())
             .unwrap();
-        let link = lab.app.read_with(lab.cx, |app, _| {
+        let link = lab.app.read_with(&lab.cx, |app, _| {
             let sync = &app.remote_hosts.hosts[0].sync;
             sync.link.as_ref().unwrap().control().unwrap()
         });

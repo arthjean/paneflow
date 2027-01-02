@@ -323,7 +323,8 @@ mod tests {
     fn a_moved_tab_takes_its_session_to_the_destination_workspace(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let session = paneflow_config::schema::SessionId::new();
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         terminal.update(cx, |view, _| view.terminal.session_id = session.clone());
@@ -367,7 +368,8 @@ mod tests {
 
     #[gpui::test]
     fn paginate_total_drives_us025_offset_guard(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"a\nb\nc\n", cx);
         let backend = backend_of(&terminal, cx);
@@ -438,7 +440,8 @@ mod tests {
 
     #[gpui::test]
     fn a_refused_pty_write_is_reported_instead_of_sent(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         cx.update(|_, cx| {
             let view = terminal.read(cx);
@@ -465,7 +468,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use paneflow_host::InputOrigin;
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         cx.update(|_, cx| {
             let view = terminal.read(cx);
@@ -487,7 +491,8 @@ mod tests {
     fn a_pane_carries_the_title_owner_foreground_and_records_the_host_published(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let session = cx.update(|_, cx| terminal.read(cx).terminal.session_id.clone());
         let facts = serde_json::json!({
@@ -610,7 +615,8 @@ mod tests {
     fn an_idle_pane_is_named_shell_and_a_program_without_its_extension(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         for (program, name) in [("pwsh.exe", "shell"), ("cargo.exe", "cargo")] {
             let facts = serde_json::json!({"foreground": {"pid": 4242, "name": program}});
@@ -623,7 +629,8 @@ mod tests {
     fn the_full_command_is_read_in_the_background_and_names_only_its_own_process(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let shows = |cx: &mut gpui::VisualTestContext, pid: u32| {
             let facts = serde_json::json!({"foreground": {"pid": pid, "name": "cargo"}});
@@ -638,19 +645,19 @@ mod tests {
         shows(cx, 4242);
         read(cx);
         assert_eq!(automatic_name(cx, &terminal), "cargo", "nothing waits");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(automatic_name(cx, &terminal), "cargo-build-4242");
 
         shows(cx, 4243);
         assert_eq!(automatic_name(cx, &terminal), "cargo");
         read(cx);
         shows(cx, 4244);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(automatic_name(cx, &terminal), "cargo", "a late answer");
 
         terminal.update(cx, |view, _| view.terminal.remote = true);
         read(cx);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             automatic_name(cx, &terminal),
             "cargo",
@@ -662,7 +669,8 @@ mod tests {
     fn a_pane_title_names_a_pane_by_its_user_name_and_ignores_a_blank_one(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         publish_facts(cx, &terminal, Some("Exploration"), serde_json::json!({}));
         terminal.update(cx, |view, _| {
@@ -681,7 +689,8 @@ mod tests {
     fn a_pane_title_shows_a_program_title_even_after_its_owner_exits(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         publish_facts(
             cx,
@@ -713,7 +722,8 @@ mod tests {
     fn a_pane_title_hides_a_shell_title_unless_generated_titles_are_not_preferred(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let cwd = under_home(&["dev", "x"]);
         let facts = serde_json::json!({
@@ -737,7 +747,8 @@ mod tests {
 
     #[gpui::test]
     fn a_pane_title_names_a_recognized_program_by_its_catalog_name(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let claude = crate::agent_launcher::TerminalAgent::from_binary("claude").expect("claude");
         let cwd = under_home(&["web"]);
@@ -771,7 +782,8 @@ mod tests {
     fn a_pane_title_reads_the_reported_directory_then_the_program_s_own(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let web = under_home(&["web"]);
         publish_facts(
@@ -801,7 +813,8 @@ mod tests {
     #[cfg(windows)]
     #[gpui::test]
     fn a_pane_title_ignores_the_console_s_executable_path_title(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let dev = under_home(&["dev"]);
         publish_facts(
@@ -819,7 +832,8 @@ mod tests {
 
     #[gpui::test]
     fn a_pane_title_falls_back_to_the_program_alone_then_to_shell(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         publish_facts(
             cx,
@@ -839,7 +853,8 @@ mod tests {
     fn a_pane_title_writes_directories_home_relative_and_wsl_paths_as_linux_paths(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let home = crate::pane_text::home_text().expect("a home").to_string();
         let mut cases = vec![
@@ -921,7 +936,8 @@ mod tests {
     fn surface_reads_are_prepared_without_waiting_on_a_stalled_runtime(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"alpha\nbravo needle\ncharlie\n", cx);
         let held = backend_of(&terminal, cx).hold_runtime_for_test();
@@ -949,7 +965,8 @@ mod tests {
 
     #[gpui::test]
     fn a_runtime_timeout_is_a_jsonrpc_error_not_an_empty_result(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"some output\n", cx);
         let backend = backend_of(&terminal, cx);
@@ -974,7 +991,8 @@ mod tests {
     fn a_deferred_answer_to_a_departed_client_ends_without_panicking(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"output\n", cx);
         backend_of(&terminal, cx).stall_runtime_for_test(Duration::from_millis(200));
@@ -987,7 +1005,8 @@ mod tests {
 
     #[gpui::test]
     fn the_read_budget_covers_the_serialized_envelope(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let terminal = display_terminal(cx);
         let row = "\"\\".repeat(40);
         let rows = (paneflow_ipc_client::scrollback::MAX_IPC_TEXT_BYTES / row.len()) + 8;

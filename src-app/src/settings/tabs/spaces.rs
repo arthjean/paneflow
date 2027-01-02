@@ -507,6 +507,7 @@ impl PaneFlowApp {
             directories: false,
             multiple: false,
             prompt: Some("Choose image".into()),
+            starting_directory: None,
         });
         self.space_avatar_import = SpaceAvatarImport {
             busy: Some(id.clone()),

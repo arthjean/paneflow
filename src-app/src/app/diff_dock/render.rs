@@ -1004,7 +1004,7 @@ mod tests {
             assert_eq!(role, Role::Tab, "{title}");
             assert_eq!(node.label(), Some(title));
             assert_eq!(node.is_selected(), Some(selected), "{title}");
-            assert_eq!(node.position_in_set(), Some(index + 1), "{title}");
+            assert_eq!(node.position_in_set(), Some(index), "{title}");
             assert_eq!(node.size_of_set(), Some(tabs.len()), "{title}");
             assert_eq!(
                 node.description(),

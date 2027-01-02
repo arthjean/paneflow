@@ -217,7 +217,8 @@ mod tests {
 
     #[gpui::test]
     fn min_main_axis_sums_matching_direction_subtrees(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let a = test_pane(cx, 1);
         let b = test_pane(cx, 1);
         let c = test_pane(cx, 1);
@@ -248,7 +249,8 @@ mod tests {
 
     #[gpui::test]
     fn min_main_axis_uses_max_for_cross_direction_subtrees(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let a = test_pane(cx, 1);
         let b = test_pane(cx, 1);
         let c = test_pane(cx, 1);

@@ -277,7 +277,9 @@ mod tests {
         unsafe { ActivateKeyboardLayout(*french, 0) };
         assert_eq!(unsafe { GetKeyboardLayout(0) }, *french);
 
-        let mapper = gpui_platform::current_platform(true).keyboard_mapper();
+        let mapper = gpui_platform::current_platform(true)
+            .keyboard_layout()
+            .mapper();
         let sent = |us_key: &str| {
             let us = Keystroke {
                 modifiers: Modifiers::none(),

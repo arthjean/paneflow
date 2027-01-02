@@ -1,11 +1,15 @@
 use super::*;
 
-fn wheel_pixels(delta: &ScrollDelta, char_w: f32) -> Point<f32> {
+fn wheel_pixels(delta: &ScrollDelta, char_w: f32, viewport: gpui::Size<Pixels>) -> Point<f32> {
     match delta {
         ScrollDelta::Pixels(pixels) => Point::new(f32::from(pixels.x), f32::from(pixels.y)),
         ScrollDelta::Lines(lines) => Point::new(
             lines.x * char_w,
             super::super::rows::rows_to_px(f64::from(lines.y)) as f32,
+        ),
+        ScrollDelta::Pages(pages) => Point::new(
+            pages.x * f32::from(viewport.width),
+            pages.y * f32::from(viewport.height),
         ),
     }
 }
@@ -23,7 +27,7 @@ impl CodeView {
             return;
         }
         let geometry = self.geometry.get();
-        let delta = wheel_pixels(&ev.delta, geometry.char_w);
+        let delta = wheel_pixels(&ev.delta, geometry.char_w, bounds.size);
         self.sync_scroll_line_count();
         self.dismiss_reveal();
         let mut moved = self.smooth.wheel(&self.scroll, ev);
@@ -261,10 +265,11 @@ mod tests {
 
     #[gpui::test]
     fn a_wheel_notch_scrolls_three_rows(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/wheel.rs", &rows_of_code(500));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/wheel.rs", &rows_of_code(500));
+        let cx = &mut cx;
 
         cx.simulate_event(wheel(ScrollDelta::Lines(point(0.0, -3.0))));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             view.read_with(cx, |view, _| view.scroll_offset_y()),
@@ -276,10 +281,11 @@ mod tests {
 
     #[gpui::test]
     fn a_trackpad_delta_scrolls_its_exact_pixels(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/trackpad.rs", &rows_of_code(500));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/trackpad.rs", &rows_of_code(500));
+        let cx = &mut cx;
 
         cx.simulate_event(wheel(ScrollDelta::Pixels(point(px(0.), px(-7.5)))));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(view.read_with(cx, |view, _| view.scroll_offset_y()), 7.5);
     }
@@ -289,30 +295,32 @@ mod tests {
         let mut text = "x".repeat(400);
         text.push('\n');
         text.push_str(&rows_of_code(200));
-        let (view, cx) = scrolled(cx, "/nonexistent/wide.rs", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/wide.rs", &text);
+        let cx = &mut cx;
 
         let char_w = view.read_with(cx, |view, _| view.geometry.get().char_w);
         assert!(char_w > 0.0, "the test text system must measure a column");
 
         cx.simulate_event(wheel(ScrollDelta::Lines(point(-1.0, 0.0))));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let (h_offset, rows) = view.read_with(cx, |view, _| (view.h_offset, view.scroll_rows()));
         assert_eq!(h_offset, char_w, "one notch is one column, not one line");
         assert_eq!(rows, 0.0, "a horizontal notch must not scroll vertically");
 
         cx.simulate_event(wheel(ScrollDelta::Lines(point(-2.0, 0.0))));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.h_offset), 3.0 * char_w);
     }
 
     #[gpui::test]
     fn a_document_shorter_than_the_viewport_absorbs_the_notch(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/short.rs", &rows_of_code(3));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/short.rs", &rows_of_code(3));
+        let cx = &mut cx;
         let (notifications, _subscription) = notification_counter(&view, cx);
 
         cx.simulate_event(wheel(ScrollDelta::Lines(point(0.0, -3.0))));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(view.read_with(cx, |view, _| view.scroll_offset_y()), 0.0);
         assert_eq!(
@@ -324,7 +332,8 @@ mod tests {
 
     #[gpui::test]
     fn notches_in_one_frame_coalesce_into_a_single_notification(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/coalesce.rs", &rows_of_code(500));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/coalesce.rs", &rows_of_code(500));
+        let cx = &mut cx;
         let (notifications, _subscription) = notification_counter(&view, cx);
 
         cx.update(|window, cx| {
@@ -335,7 +344,7 @@ mod tests {
                 );
             }
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             view.read_with(cx, |view, _| view.scroll_rows()),
@@ -353,13 +362,14 @@ mod tests {
     fn the_last_row_of_a_huge_file_lands_on_the_viewport_floor(cx: &mut TestAppContext) {
         let line_count = 300_000usize;
         let text = rows_of_code(line_count);
-        let (view, cx) = scrolled(cx, "/nonexistent/huge.txt", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/huge.txt", &text);
+        let cx = &mut cx;
 
         view.update(cx, |view, cx| {
             view.scroll.set_rows(view.scroll.max_rows());
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let (last, first, floor) = view.read_with(cx, |view, _| {
             let last = view.document().expect("a loaded document").line_count() - 1;
@@ -376,7 +386,7 @@ mod tests {
         );
 
         view.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.row_top(last)),
             first,
@@ -387,7 +397,7 @@ mod tests {
             view.scroll.set_rows(view.scroll.rows() - 1.0);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.row_top(last)),
             first + CODE_ROW_HEIGHT,
@@ -397,7 +407,8 @@ mod tests {
 
     #[gpui::test]
     fn the_scrollbar_drives_the_owned_position(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/bar.rs", &rows_of_code(2_000));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/bar.rs", &rows_of_code(2_000));
+        let cx = &mut cx;
 
         let thumb_h = view.update(cx, |view, cx| {
             let thumb = view
@@ -421,7 +432,7 @@ mod tests {
             ));
             f32::from(thumb.size.height)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after_click = view.read_with(cx, |view, _| view.scroll_rows());
         assert!(after_click > 0.0, "a track click must move the position");
 
@@ -463,7 +474,8 @@ mod tests {
 
     #[gpui::test]
     fn a_move_without_the_left_button_ends_the_drag(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/drag.rs", &rows_of_code(500));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/drag.rs", &rows_of_code(500));
+        let cx = &mut cx;
 
         view.update(cx, |view, cx| {
             let thumb = view
@@ -507,7 +519,8 @@ mod tests {
 
     #[gpui::test]
     fn multi_click_chains_then_resets(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "let foo = 1;\nnext");
+        let (view, mut cx) = view(cx, "let foo = 1;\nnext");
+        let cx = &mut cx;
 
         view.update(cx, |view, _cx| {
             let at = point(px(4.), px(4.));
@@ -536,7 +549,8 @@ mod tests {
 
     #[gpui::test]
     fn a_word_drag_extends_by_whole_words(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "alpha beta gamma");
+        let (view, mut cx) = view(cx, "alpha beta gamma");
+        let cx = &mut cx;
 
         view.update(cx, |view, cx| {
             view.selection = CodeSelection {

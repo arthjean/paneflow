@@ -383,14 +383,14 @@ mod tests {
 
     use super::*;
 
-    fn open<'a>(
-        cx: &'a mut TestAppContext,
+    fn open(
+        cx: &mut TestAppContext,
         base: &Path,
         line: &str,
-    ) -> (Entity<PathPicker>, &'a mut VisualTestContext) {
+    ) -> (Entity<PathPicker>, VisualTestContext) {
         let cwd = Some(base.to_string_lossy().into_owned());
         let line = line.to_owned();
-        let (picker, cx) = cx.add_window_view(|window, cx| {
+        let (picker, mut cx) = cx.add_window_view(|window, cx| {
             PathPicker::new(
                 cwd,
                 &line,
@@ -400,11 +400,11 @@ mod tests {
                 cx,
             )
         });
-        picker.update_in(cx, |picker, window, cx| {
+        picker.update_in(&mut cx, |picker, window, cx| {
             let focus = picker.focus_handle(cx);
             window.focus(&focus, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (picker, cx)
     }
 
@@ -449,12 +449,13 @@ mod tests {
     #[gpui::test]
     fn tab_enters_the_selected_folder_and_enter_inserts_the_path(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "$ cat ");
+        let (picker, mut cx) = open(cx, dir.path(), "$ cat ");
+        let cx = &mut cx;
         let inserted = insertions(&picker, cx);
         assert_eq!(values(&picker, cx), ["readme.md", "src/"]);
 
         cx.simulate_input("sr");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         picker.read_with(cx, |picker, cx| {
             assert_eq!(
                 picker.input.read(cx).completion_shown().as_deref(),
@@ -462,18 +463,19 @@ mod tests {
             );
         });
         cx.simulate_keystrokes("tab");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(values(&picker, cx), ["src/", "src/main.rs"]);
 
         cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*inserted.borrow(), [insertion(0, "src/main.rs")]);
     }
 
     #[gpui::test]
     fn the_word_before_the_cursor_fills_the_field_and_is_continued(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "$ cat src/ma");
+        let (picker, mut cx) = open(cx, dir.path(), "$ cat src/ma");
+        let cx = &mut cx;
         let inserted = insertions(&picker, cx);
         picker.read_with(cx, |picker, cx| {
             assert_eq!(picker.input.read(cx).value(), "src/ma");
@@ -482,38 +484,40 @@ mod tests {
         assert_eq!(values(&picker, cx), ["src/main.rs"]);
 
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*inserted.borrow(), [insertion(0, "in.rs")]);
     }
 
     #[gpui::test]
     fn a_replaced_word_is_erased_before_the_path(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "$ cat src/");
+        let (picker, mut cx) = open(cx, dir.path(), "$ cat src/");
+        let cx = &mut cx;
         let inserted = insertions(&picker, cx);
         picker.update(cx, |picker, cx| {
             picker
                 .input
                 .update(cx, |input, cx| input.set_value("read", cx))
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*inserted.borrow(), [insertion(4, "readme.md")]);
     }
 
     #[gpui::test]
     fn a_word_that_names_nothing_leaves_the_field_empty(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "$ zzz");
+        let (picker, mut cx) = open(cx, dir.path(), "$ zzz");
+        let cx = &mut cx;
         let inserted = insertions(&picker, cx);
         picker.read_with(cx, |picker, cx| {
             assert_eq!(picker.input.read(cx).value(), "");
         });
         cx.simulate_input("new.txt");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             *inserted.borrow(),
             [insertion(0, "new.txt")],
@@ -524,7 +528,8 @@ mod tests {
     #[gpui::test]
     fn arrows_stop_at_the_ends_and_typing_selects_the_first_row(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "");
+        let (picker, mut cx) = open(cx, dir.path(), "");
+        let cx = &mut cx;
         let selected =
             |cx: &mut VisualTestContext| picker.read_with(cx, |picker, _| picker.selected);
         cx.simulate_keystrokes("down down down");
@@ -534,14 +539,15 @@ mod tests {
         cx.simulate_keystrokes("pagedown");
         assert_eq!(selected(cx), 1);
         cx.simulate_input("r");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(selected(cx), 0);
     }
 
     #[gpui::test]
     fn a_still_pointer_does_not_take_the_selection(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "");
+        let (picker, mut cx) = open(cx, dir.path(), "");
+        let cx = &mut cx;
         picker.update(cx, |picker, cx| {
             let still = point(px(5.), px(5.));
             picker.point_at(1, still, cx);
@@ -555,7 +561,8 @@ mod tests {
     #[gpui::test]
     fn the_previous_rows_stay_until_a_slow_folder_has_had_its_grace(cx: &mut TestAppContext) {
         let dir = project();
-        let (picker, cx) = open(cx, dir.path(), "");
+        let (picker, mut cx) = open(cx, dir.path(), "");
+        let cx = &mut cx;
         let slow = dir.path().join("src");
         picker.update(cx, |picker, cx| {
             picker.folders.insert(slow, None);
@@ -563,11 +570,11 @@ mod tests {
                 .input
                 .update(cx, |input, cx| input.set_value("src/", cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(values(&picker, cx), ["readme.md", "src/"]);
 
-        cx.executor().advance_clock(LOADING_GRACE);
-        cx.run_until_parked();
+        cx.advance_clock(LOADING_GRACE);
+        cx.run_until_parked_with_frame();
         picker.read_with(cx, |picker, _| {
             assert_eq!(picker.listing, Listing::Status(Status::Loading));
         });

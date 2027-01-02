@@ -131,7 +131,8 @@ mod tests {
 
     #[gpui::test]
     fn a_tooltip_breaks_paths_branches_and_urls_after_their_separators(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         assert_wrap_cases(cx, TOOLTIP_TEXT, tooltip_pad_x(), StyledText::new, |text| {
             tooltip_shell().child(text).into_any_element()
         });
@@ -139,7 +140,8 @@ mod tests {
 
     #[gpui::test]
     fn a_row_label_truncates_on_one_line_instead_of_wrapping(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let title = "a branch named feat/gpui-upgrade with a long description";
         let lines = wrapped_lines(
             cx,
@@ -160,7 +162,8 @@ mod tests {
 
     #[gpui::test]
     fn a_token_without_break_opportunity_breaks_between_grapheme_clusters(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let unit = "e\u{301}👍🏽🇯🇵👩\u{200d}💻ab";
         let mut token = String::new();
         while token.chars().count() < 200 {
@@ -178,7 +181,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_cjk_punctuation_stays_with_the_character_before_it(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         for (text, fits, first, second) in [
             ("aaa 你好！", "aaa 你好", "aaa 你", "好！"),
             ("aaa こんにちは。", "aaa こんにちは", "aaa こんにち", "は。"),

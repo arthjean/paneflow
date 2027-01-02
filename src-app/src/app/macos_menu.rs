@@ -247,13 +247,13 @@ mod tests {
             .map(|index| Some(format!("K{index}")))
             .collect();
         cx.update(|cx| super::install_macos_menu_bar(&labels, cx));
-        let names: Vec<String> = cx
+        let names: Vec<gpui::SharedString> = cx
             .update(|cx| cx.get_menus())
             .unwrap()
             .into_iter()
             .flat_map(|menu| menu.items)
             .filter_map(|item| match item {
-                gpui::OwnedMenuItem::Action { name, .. } => Some(name),
+                gpui::MenuItem::Action { name, .. } => Some(name),
                 _ => None,
             })
             .collect();

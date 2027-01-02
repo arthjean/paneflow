@@ -4,18 +4,18 @@ use super::*;
 use crate::app::layout_bridge::remote_grid::LOCAL_ONLY;
 use crate::pane_group::PaneGroup;
 
-impl Lab<'_> {
+impl Lab {
     pub(super) fn show_the_local_workspace(&mut self) {
-        self.app.update(self.cx, |app, cx| {
+        self.app.update(&mut self.cx, |app, cx| {
             app.remote_hosts.local();
             cx.notify();
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn drawn_panes(&mut self) -> Vec<Entity<PaneGroup>> {
         self.painted("main-panel");
-        self.app.read_with(self.cx, |app, _| {
+        self.app.read_with(&self.cx, |app, _| {
             app.shown_tab()
                 .map(crate::workspace::Tab::collect_panes)
                 .unwrap_or_default()
@@ -23,7 +23,7 @@ impl Lab<'_> {
     }
 
     fn local_surfaces(&self) -> Vec<(u64, u64)> {
-        self.app.read_with(self.cx, |app, cx| {
+        self.app.read_with(&self.cx, |app, cx| {
             crate::workspace::panes_across(&app.workspaces)
                 .iter()
                 .flat_map(|pane| pane.read(cx).terminals().cloned().collect::<Vec<_>>())
@@ -49,7 +49,7 @@ impl Lab<'_> {
     fn act(&mut self, action: impl gpui::Action) {
         self.painted("main-panel");
         self.cx.dispatch_action(action);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn divider(&mut self) -> Bounds<Pixels> {
@@ -63,7 +63,7 @@ impl Lab<'_> {
         self.cx.simulate_mouse_move(end, Some(button), none);
         self.painted("main-panel");
         self.cx.simulate_mouse_up(end, button, none);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 }
 
@@ -103,7 +103,7 @@ fn the_panes_of_another_server_are_split_zoomed_floated_and_closed_like_local_on
     lab.at_the_far_end("the zoom", |tab| tab.zoomed == Some(SlotId(added)));
     let zoomed = lab.drawn_panes().into_iter().filter(|pane| {
         lab.app
-            .read_with(lab.cx, |_, cx| pane.read(cx).place().zoomed)
+            .read_with(&lab.cx, |_, cx| pane.read(cx).place().zoomed)
     });
     assert_eq!(zoomed.count(), 1);
     lab.act(crate::ToggleZoom);
@@ -114,7 +114,7 @@ fn the_panes_of_another_server_are_split_zoomed_floated_and_closed_like_local_on
         tab.layer_of(SlotId(added)).is_some()
     });
     lab.painted("main-panel");
-    let layer = lab.app.read_with(lab.cx, |app, _| {
+    let layer = lab.app.read_with(&lab.cx, |app, _| {
         app.shown_tab()
             .and_then(|tab| Some(tab.floating.first()?.id))
     });
@@ -166,7 +166,7 @@ fn files_and_diffs_stay_with_the_workspaces_of_this_machine(cx: &mut TestAppCont
     let first = lab.shown_panes()[0];
     lab.click_into(first);
     lab.act(crate::ToggleDiffDock);
-    let (said, open) = lab.app.read_with(lab.cx, |app, _| {
+    let (said, open) = lab.app.read_with(&lab.cx, |app, _| {
         (app.toast_messages(), app.diff_dock_visible())
     });
     assert_eq!(said, [LOCAL_ONLY]);
@@ -181,10 +181,10 @@ fn a_terminal_of_another_server_opens_beside_another_in_its_pane(cx: &mut TestAp
     }
     let mut lab = Lab::open(cx);
     let first = lab.drawn_panes()[0].clone();
-    first.update(lab.cx, |_, cx| {
+    first.update(&mut lab.cx, |_, cx| {
         cx.emit(crate::pane_group::PaneEvent::NewTab);
     });
-    lab.cx.run_until_parked();
+    lab.cx.run_until_parked_with_frame();
     lab.at_the_far_end("the second terminal of the pane", |tab| {
         tab.slots()
             .next()
@@ -194,11 +194,11 @@ fn a_terminal_of_another_server_opens_beside_another_in_its_pane(cx: &mut TestAp
     let first = lab.drawn_panes()[0].clone();
     let count = lab
         .app
-        .read_with(lab.cx, |_, cx| first.read(cx).terminals().count());
+        .read_with(&lab.cx, |_, cx| first.read(cx).terminals().count());
     assert_eq!(count, 2);
     assert!(
         lab.app
-            .read_with(lab.cx, |app, _| app.toast_messages())
+            .read_with(&lab.cx, |app, _| app.toast_messages())
             .is_empty()
     );
     lab.leave();
@@ -210,13 +210,13 @@ fn the_tabs_of_another_server_stand_above_its_panes_and_open_from_there(cx: &mut
         return;
     }
     let mut lab = Lab::open(cx);
-    lab.app.update(lab.cx, |app, cx| {
+    lab.app.update(&mut lab.cx, |app, cx| {
         app.cached_config.tab_placement = Some(TabPlacement::Above);
         cx.notify();
     });
     let id = lab.workspace;
-    let tabs = |lab: &mut Lab<'_>| -> Vec<String> {
-        lab.app.read_with(lab.cx, |app, _| {
+    let tabs = |lab: &mut Lab| -> Vec<String> {
+        lab.app.read_with(&lab.cx, |app, _| {
             let layout = app.remote_hosts.hosts[0].layout(id).unwrap();
             let names = layout.tabs.iter();
             names
@@ -238,7 +238,7 @@ fn the_tabs_of_another_server_stand_above_its_panes_and_open_from_there(cx: &mut
     let first = lab.painted(&both[0]).expect("the first tab");
     let title = point(first.left() + px(40.), first.center().y);
     lab.cx.simulate_click(title, Modifiers::none());
-    lab.cx.run_until_parked();
+    lab.cx.run_until_parked_with_frame();
     lab.at_the_far_end("the first tab again", |tab| tab.slot_count() == 2);
     lab.wait_for_panes(2);
     assert_eq!(lab.drawn_panes().len(), 2);
@@ -251,16 +251,17 @@ fn the_dock_of_a_local_workspace_leaves_with_it_and_comes_back(cx: &mut TestAppC
         return;
     }
     let mut lab = Lab::open(cx);
-    let dock = |lab: &mut Lab<'_>| {
+    let dock = |lab: &mut Lab| {
         lab.painted("main-panel");
-        lab.app.read_with(lab.cx, |app, _| app.diff_dock_visible())
+        lab.app.read_with(&lab.cx, |app, _| app.diff_dock_visible())
     };
     lab.show_the_local_workspace();
-    lab.app.update(lab.cx, |app, cx| app.toggle_diff_dock(cx));
+    lab.app
+        .update(&mut lab.cx, |app, cx| app.toggle_diff_dock(cx));
     assert!(dock(&mut lab));
 
     let workspace = lab.workspace;
-    lab.app.update(lab.cx, |app, cx| {
+    lab.app.update(&mut lab.cx, |app, cx| {
         app.remote_hosts.select(LAB, workspace);
         cx.notify();
     });

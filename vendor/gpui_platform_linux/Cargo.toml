@@ -1,0 +1,210 @@
+# gpui_platform_linux from zed-industries/gpui f0c6aacdf3262c9a172a24f59b60290f699981f8
+# (crates/gpui_platform_linux), applied through the root
+# `[patch."https://github.com/zed-industries/gpui"]`. The GPUI workspace
+# inheritance is written out with the values that revision's workspace
+# manifest gives, its `[lints]` table is dropped because the GPUI lint set does
+# not exist here, and the dev-dependencies are left out. Bump this copy together with the
+# GPUI revision in src-app/Cargo.toml.
+#
+# The changes to the upstream sources are:
+# - src/linux/x11/window.rs: `normal_size_hints` adds the client inset to the
+#   minimum size upstream writes to WM_NORMAL_HINTS, and `set_client_inset`
+#   refreshes it whenever _GTK_FRAME_EXTENTS changes. Without the transparent
+#   inset, a client-decorated window could shrink below its minimum visible
+#   size.
+# - src/linux/wayland/client.rs: the wl_seat Capabilities handler releases
+#   the wl_keyboard or wl_pointer whose capability went away, leaving its
+#   window the way a Leave would, and creates one only when the seat gains it.
+#   Upstream kept a removed device (stale hover and focus) and re-created the
+#   keyboard and text input on every capability change, dropping the IME
+#   state.
+# - src/linux/wayland/presentation.rs (new) gives every Wayland window the
+#   sacrificial-surface presentation probe of vendor/gpui_renderer_wgpu and a
+#   `ShmPresenter` (up to three wl_shm buffers, ARGB8888 premultiplied or
+#   XRGB8888, reused only once the compositor released them), through
+#   `WgpuRenderer::new_with_presentation` in src/linux/wayland/window.rs.
+# - src/linux/wayland/window.rs: a client inset that changes after the last
+#   configure (the app sets it while drawing, and the decoration mode can
+#   flip from server-side to client-side between two configures) is applied
+#   at the next frame: the surface grows or shrinks by the inset difference
+#   and `set_window_geometry` moves with it, through `reflow_client_inset`.
+#   Upstream only updated the geometry on a configure, so a window that got
+#   no later configure (a second window on sway) kept a geometry covering the
+#   whole surface and showed its transparent inset as an opaque black frame.
+# - src/linux/wayland/client.rs: the wl_pointer axis handling (axis_source,
+#   axis, axis_discrete, axis_value120, axis_stop, frame, and a reset on
+#   leave) feeds `paneflow_scroll::AxisInterpreter`, the tested pure
+#   frame-grouping and phase logic of the path dependency `paneflow-scroll`
+#   (crates/paneflow-scroll/src/wayland_axis.rs). A finger or continuous
+#   stroke now reaches the app as Started, Moved, then Ended on axis_stop;
+#   upstream marked every scroll event Moved and ignored axis_stop, so the
+#   app could not tell when the fingers lifted. Wheel deltas, the times-3
+#   pixel factor, Shift routing and the axis inversion are unchanged; a frame
+#   whose values are all 0 no longer emits an empty event.
+# - src/linux/x11/client.rs and src/linux/x11/window.rs: each XInput2 slave
+#   pointer is classified when it is listed, and again on an XI property
+#   event (the root window now selects XIEventMask::PROPERTY), from its
+#   "libinput Scroll Methods Available" and "libinput Scrolling Pixel
+#   Distance" properties, through `paneflow_scroll::X11ScrollInterpreter`
+#   (crates/paneflow-scroll/src/x11_scroll.rs). A device that scrolls with
+#   two fingers or the edge reaches the app as pixel deltas (valuator steps
+#   times the pixel distance times 3, the Wayland factor) with Started, Moved,
+#   then Ended on the motion whose scroll valuators do not move, which the
+#   libinput driver sends when the fingers lift. Upstream turned every scroll
+#   valuator into line deltas marked Moved, so a touchpad scrolled like a
+#   wheel and its end was never seen. Any other device, including synaptics,
+#   evdev and Xwayland pointers, keeps the upstream line deltas. Leave, focus
+#   out and device change reset the stroke without an Ended.
+# - src/linux/keyboard.rs: `LinuxKeyboardMapper` maps the US digit row to what
+#   the same keys send on the active XKB layout, with and without Shift, and
+#   `LinuxKeyboardLayout::mapper` returns it for a Wayland or X11 connection.
+#   Upstream returns `DummyKeyboardMapper`, and a `Keystroke` carries no
+#   keycode, so an app could not tell which key bears a digit on a layout that
+#   types digits with Shift (AZERTY). Only a caller that asks for key
+#   equivalents sees a difference.
+# - src/linux/x11/client.rs: the XkbStateNotify handler reports a layout change
+#   before it looks for the focused window. Upstream returned first when no
+#   window had the focus, so switching the layout from another window left the
+#   app with the previous layout and its keyboard mapper.
+# - rustfmt.toml is a copy of the GPUI root rustfmt.toml (edition and style
+#   edition 2024). The Windows CI leg runs `cargo fmt --all --check`, which
+#   also formats this path dependency, so the copy keeps upstream's rules
+#   written out instead of relying on the style edition rustfmt infers from
+#   this manifest, and upstream text is never reformatted to pass the gate.
+# Drop this copy once the pinned GPUI revision carries these changes.
+
+[package]
+name = "gpui_platform_linux"
+version = "0.3.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/gpui_platform_linux.rs"
+doctest = false
+
+[features]
+default = ["keyring", "wayland", "x11"]
+keyring = ["dep:oo7"]
+test-support = ["gpui/test-support", "gpui_renderer_wgpu?/test-support"]
+# Shape text with cosmic-text. Without it, every character has the same width.
+text-system = ["gpui_renderer_wgpu"]
+wayland = [
+    "dep:accesskit_unix",
+    "gpui_renderer_wgpu",
+    "text-system",
+    "ashpd/wayland",
+
+    "calloop-wayland-source",
+    "wayland-backend",
+    "wayland-client",
+    "wayland-cursor",
+    "wayland-protocols",
+    "wayland-protocols-plasma",
+    "wayland-protocols-wlr",
+    "filedescriptor",
+    "memmap2",
+    "xkbcommon",
+    "open",
+    "gpui/wayland",
+    "uuid/v5",
+]
+x11 = [
+    "gpui/x11",
+    "dep:accesskit_unix",
+    "gpui_renderer_wgpu",
+    "text-system",
+    "ashpd",
+
+    "as-raw-xcb-connection",
+    "x11rb",
+    "xkbcommon/x11",
+    "xim",
+    "open",
+]
+
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "illumos"))'.dependencies]
+accesskit = { version = "0.25.2", features = ["enumn"] }
+accesskit_unix = { version = "0.24", optional = true }
+anyhow = "1.0.86"
+async-process = "2.6"
+bytemuck = "1"
+futures = "0.3.34"
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "f0c6aacdf3262c9a172a24f59b60290f699981f8", default-features = false }
+gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "f0c6aacdf3262c9a172a24f59b60290f699981f8" }
+gpui_renderer_wgpu = { git = "https://github.com/zed-industries/gpui", rev = "f0c6aacdf3262c9a172a24f59b60290f699981f8", optional = true, features = ["font-kit"] }
+http_client = { git = "https://github.com/zed-industries/gpui", rev = "f0c6aacdf3262c9a172a24f59b60290f699981f8", package = "gpui_http_client" }
+libc = "0.2"
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = "0.13.0"
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+url = "2.2"
+uuid = { version = "1.1", features = ["serde"] }
+paneflow-scroll = { path = "../../crates/paneflow-scroll" }
+
+oo7 = { version = "0.7.3", default-features = false, optional = true, features = [
+    "async-std",
+    "native_crypto",
+] }
+
+# Always used
+calloop = "0.14.3"
+notify-rust = "4"
+raw-window-handle = "0.6"
+
+# Display backends, which illumos doesn't support
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# Used in both windowing options
+ashpd = { version = "0.14", default-features = false, features = [
+    "async-io",
+    "inhibit",
+    "open_uri",
+    "file_chooser",
+    "settings",
+], optional = true }
+open = { version = "5.2.0", optional = true }
+xkbcommon = { version = "0.9", default-features = false, optional = true }
+
+# Wayland
+calloop-wayland-source = { version = "0.4.1", optional = true }
+filedescriptor = { version = "0.8.2", optional = true }
+memmap2 = { version = "0.9.0", optional = true }
+wayland-backend = { version = "0.3.15", features = [
+    "client_system",
+    "dlopen",
+    "log",
+], optional = true }
+wayland-client = { version = "0.31.11", optional = true }
+wayland-cursor = { version = "0.31.11", optional = true }
+wayland-protocols = { version = "0.32.9", features = [
+    "client",
+    "staging",
+    "unstable",
+], optional = true }
+wayland-protocols-plasma = { version = "0.3.9", features = [
+    "client",
+], optional = true }
+wayland-protocols-wlr = { version = "0.3.9", features = [
+    "client",
+], optional = true }
+
+# X11
+as-raw-xcb-connection = { version = "1", optional = true }
+x11rb = { version = "0.13.1", features = [
+    "allow-unsafe-code",
+    "xkb",
+    "randr",
+    "shape",
+    "xinput",
+    "cursor",
+    "resource_manager",
+    "sync",
+    "dri3",
+], optional = true }
+# WARNING: If you change this, you must also publish a new version of zed-xim to crates.io
+xim = { git = "https://github.com/zed-industries/xim-rs.git", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8", features = [
+    "x11rb-xcb",
+    "x11rb-client",
+], package = "zed-xim", version = "0.4.0-zed", optional = true }

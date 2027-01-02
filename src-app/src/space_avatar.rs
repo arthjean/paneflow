@@ -143,7 +143,7 @@ fn plate_image(index: Option<usize>, size: f32) -> Arc<gpui::Image> {
         .or_insert_with(|| {
             let plate = index.map_or(DEFAULT_PLATE, |index| COLOR_PLATES[index].1);
             Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
+                gpui::ImageFormat::PNG,
                 plate_png(plate, pixels),
             ))
         })

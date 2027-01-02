@@ -7,7 +7,7 @@ use crate::{PaneFlowApp, SplitVertically};
 
 const LEAVES: [&str; 3] = ["escape", "Not now", "backdrop"];
 
-fn window_with_an_incompatible_pane(cx: &mut TestAppContext) -> Rig<'_> {
+fn window_with_an_incompatible_pane(cx: &mut TestAppContext) -> Rig {
     let mut rig = Rig::mount_rendered(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -24,24 +24,24 @@ fn window_with_an_incompatible_pane(cx: &mut TestAppContext) -> Rig<'_> {
         });
     });
     rig.cx.simulate_resize(size(px(1600.), px(900.)));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     rig
 }
 
-fn center(rig: &mut Rig<'_>, control: &'static str) -> Point<Pixels> {
+fn center(rig: &mut Rig, control: &'static str) -> Point<Pixels> {
     rig.cx
         .debug_bounds(control)
         .unwrap_or_else(|| panic!("{control} is not on screen"))
         .center()
 }
 
-fn click(rig: &mut Rig<'_>, control: &'static str) {
+fn click(rig: &mut Rig, control: &'static str) {
     let target = center(rig, control);
     rig.cx.simulate_click(target, Modifiers::none());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn leave(rig: &mut Rig<'_>, way: &str) {
+fn leave(rig: &mut Rig, way: &str) {
     match way {
         "escape" => rig.cx.simulate_keystrokes("escape"),
         "backdrop" => rig
@@ -49,10 +49,10 @@ fn leave(rig: &mut Rig<'_>, way: &str) {
             .simulate_click(point(px(20.), px(880.)), Modifiers::none()),
         _ => click(rig, "server-restart-dismiss"),
     }
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn dialog_open(rig: &mut Rig<'_>) -> bool {
+fn dialog_open(rig: &mut Rig) -> bool {
     rig.cx.debug_bounds("server-restart-dismiss").is_some()
 }
 
@@ -90,7 +90,7 @@ fn pin_a_notice_that_the_window_cannot_work_stays_open_every_way(cx: &mut TestAp
     }
     let mut rig = window_with_an_incompatible_pane(cx);
     notify(Outdated::NoCommonRevision);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     for way in LEAVES {
         leave(&mut rig, way);
         assert!(dialog_open(&mut rig), "{way}");
@@ -109,12 +109,12 @@ fn pin_settings_offer_to_update_an_old_server_until_it_is_replaced(cx: &mut Test
         app.open_settings_at(crate::SettingsSection::General, window, cx);
     });
     rig.cx.simulate_resize(size(px(1600.), px(1400.)));
-    rig.cx.run_until_parked();
-    let offered = |rig: &mut Rig<'_>| rig.cx.debug_bounds("general-update-server").is_some();
+    rig.cx.run_until_parked_with_frame();
+    let offered = |rig: &mut Rig| rig.cx.debug_bounds("general-update-server").is_some();
     assert!(!offered(&mut rig), "a current server is not mentioned");
 
     server_out_of_date(true);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(offered(&mut rig));
     for way in ["escape", "backdrop", "Cancel"] {
         click(&mut rig, "general-update-server");
@@ -125,7 +125,7 @@ fn pin_settings_offer_to_update_an_old_server_until_it_is_replaced(cx: &mut Test
 
     click(&mut rig, "general-update-server");
     server_out_of_date(false);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(!dialog_open(&mut rig), "a replaced server needs no update");
     assert!(!offered(&mut rig));
 }
@@ -139,7 +139,7 @@ fn pin_the_window_tells_that_an_idle_server_was_updated(cx: &mut TestAppContext)
     rig.workspace("alpha");
     server_updated("9.8.7".into());
     rig.act(|_, window, cx| PaneFlowApp::watch_server_revision(window, cx));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(
         rig.cx
             .debug_bounds("Updated the Paneflow server to 9.8.7")

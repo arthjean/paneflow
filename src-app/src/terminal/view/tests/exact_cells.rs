@@ -23,8 +23,17 @@ fn at(
 }
 
 fn clipboard(cx: &mut gpui::VisualTestContext) -> Option<String> {
-    cx.run_until_parked();
-    cx.read_from_clipboard().and_then(|item| item.text())
+    cx.run_until_parked_with_frame();
+    cx.platform()
+        .read_clipboard(gpui::ClipboardKind::Standard)
+        .and_then(|item| item.text())
+}
+
+fn copied(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    settle_until(cx, "the copied text", |cx| {
+        clipboard(cx).is_some_and(|text| text != "kept")
+    });
+    clipboard(cx)
 }
 
 fn copied_by_a_drag(
@@ -32,12 +41,23 @@ fn copied_by_a_drag(
     from: gpui::Point<gpui::Pixels>,
     to: gpui::Point<gpui::Pixels>,
 ) -> Option<String> {
+    drag(cx, from, to);
+    copied(cx)
+}
+
+fn drag(
+    cx: &mut gpui::VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
     let none = gpui::Modifiers::default();
-    cx.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+    cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        ClipboardItem::new_string("kept".to_owned()),
+    );
     cx.simulate_mouse_down(from, MouseButton::Left, none);
     cx.simulate_mouse_move(to, Some(MouseButton::Left), none);
     cx.simulate_mouse_up(to, MouseButton::Left, none);
-    clipboard(cx)
 }
 
 fn copied_by_clicks(
@@ -45,8 +65,20 @@ fn copied_by_clicks(
     position: gpui::Point<gpui::Pixels>,
     click_count: usize,
 ) -> Option<String> {
+    click(cx, position, click_count);
+    copied(cx)
+}
+
+fn click(
+    cx: &mut gpui::VisualTestContext,
+    position: gpui::Point<gpui::Pixels>,
+    click_count: usize,
+) {
     let modifiers = gpui::Modifiers::default();
-    cx.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+    cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        ClipboardItem::new_string("kept".to_owned()),
+    );
     cx.simulate_event(gpui::MouseDownEvent {
         position,
         modifiers,
@@ -60,7 +92,6 @@ fn copied_by_clicks(
         button: MouseButton::Left,
         click_count,
     });
-    clipboard(cx)
 }
 
 fn sized_terminal(
@@ -71,17 +102,16 @@ fn sized_terminal(
     Entity<TerminalView>,
     Entity<TerminalHost>,
     (usize, usize),
-    &mut gpui::VisualTestContext,
+    gpui::VisualTestContext,
 ) {
-    let (terminal, host, cx) = pumped_terminal_printing(cx, "");
-    let window = cx.update(|window, _| window.window_handle());
-    cx.simulate_window_scale_factor_change(window, scale);
-    terminal.update(cx, |view, cx| {
+    let (terminal, host, mut cx) = pumped_terminal_printing(cx, "");
+    cx.simulate_scale_factor_change(scale);
+    terminal.update(&mut cx, |view, cx| {
         view.terminal.font_size_override = Some(font_size);
         cx.notify();
     });
     assert_eq!(cx.update(|window, _| window.scale_factor()), scale);
-    let grid = wait_for_the_grid(&terminal, cx);
+    let grid = wait_for_the_grid(&terminal, &mut cx);
     (terminal, host, grid, cx)
 }
 
@@ -107,7 +137,8 @@ const SIZES: [(f32, f32); 6] = [
 fn the_clipboard_holds_the_cells_under_the_pointer_at_every_size(cx: &mut gpui::TestAppContext) {
     let mut roundings = Vec::new();
     for (scale, font_size) in SIZES {
-        let (terminal, _host, (columns, rows), cx) = sized_terminal(cx, scale, font_size);
+        let (terminal, _host, (columns, rows), mut cx) = sized_terminal(cx, scale, font_size);
+        let cx = &mut cx;
         let cell = terminal.read_with(cx, |view, _| view.cell_width.as_f32());
         roundings.push(cell.round() - cell);
         let size = format!("a {cell} px cell, {columns} columns");
@@ -208,7 +239,8 @@ fn the_clipboard_holds_the_cells_under_the_pointer_at_every_size(cx: &mut gpui::
 #[gpui::test]
 fn a_link_ends_at_the_edge_of_its_last_cell_at_every_size(cx: &mut gpui::TestAppContext) {
     for (scale, font_size) in SIZES {
-        let (terminal, _host, (columns, _), cx) = sized_terminal(cx, scale, font_size);
+        let (terminal, _host, (columns, _), mut cx) = sized_terminal(cx, scale, font_size);
+        let cx = &mut cx;
         let first = columns - 4;
         paint(
             &terminal,
@@ -239,70 +271,86 @@ fn a_press_on_a_line_that_left_the_screen_never_selects_the_line_that_took_its_p
     let printed: String = (0..256)
         .map(|index| format!("INFO   message {index}\r\n"))
         .collect();
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
-    paint(&terminal, cx, &printed);
-    drawn_row(&terminal, cx, "INFO");
-    let from = at(&terminal, cx, 0, 0.1);
-    let to = at(&terminal, cx, 0, 17.9);
-    publish_without_drawing(&terminal, cx, b"INFO   message 256\r\n");
-    assert_eq!(copied_by_a_drag(cx, from, to).as_deref(), Some("kept"));
-    redraw(cx);
-    assert!(copied_by_a_drag(cx, from, to).is_some_and(|text| text.starts_with("INFO   message ")));
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
+    paint(&terminal, &mut cx, &printed);
+    drawn_row(&terminal, &mut cx, "INFO");
+    let from = at(&terminal, &mut cx, 0, 0.1);
+    let to = at(&terminal, &mut cx, 0, 17.9);
+    publish_without_drawing(&terminal, &mut cx, b"INFO   message 256\r\n");
+    drag(&mut cx, from, to);
+    assert_eq!(clipboard(&mut cx).as_deref(), Some("kept"));
+    redraw(&mut cx);
+    assert!(
+        copied_by_a_drag(&mut cx, from, to).is_some_and(|text| text.starts_with("INFO   message "))
+    );
 }
 
 #[gpui::test]
 fn a_drag_that_ends_on_a_counter_selects_the_count_once_it_is_drawn(cx: &mut gpui::TestAppContext) {
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
-    paint(&terminal, cx, "\x1b[2J\x1b[3;1Hbuilding 41 of 99");
-    let from = at(&terminal, cx, 2, 0.1);
-    let to = at(&terminal, cx, 2, 10.9);
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
+    paint(&terminal, &mut cx, "\x1b[2J\x1b[3;1Hbuilding 41 of 99");
+    let from = at(&terminal, &mut cx, 2, 0.1);
+    let to = at(&terminal, &mut cx, 2, 10.9);
     let none = gpui::Modifiers::default();
     cx.simulate_mouse_down(from, MouseButton::Left, none);
-    redraw(cx);
-    publish_a_change(&terminal, cx, b"\x1b[3;10H42");
+    redraw(&mut cx);
+    publish_a_change(&terminal, &mut cx, b"\x1b[3;10H42");
     cx.simulate_mouse_move(to, Some(MouseButton::Left), none);
-    settle_until(cx, "the count under the pointer", |cx| {
+    settle_until(&mut cx, "the count under the pointer", |cx| {
         selected_text(&terminal, cx).as_deref() == Some("building 42")
     });
     cx.simulate_mouse_up(to, MouseButton::Left, none);
-    assert_eq!(clipboard(cx).as_deref(), Some("building 42"));
+    assert_eq!(copied(&mut cx).as_deref(), Some("building 42"));
 }
 
 #[gpui::test]
 fn a_drag_missed_at_its_release_is_not_resumed_by_a_later_click(cx: &mut gpui::TestAppContext) {
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
-    paint(&terminal, cx, "\x1b[2J\x1b[3;1Hbuilding 41 of 99");
-    let from = at(&terminal, cx, 2, 0.1);
-    let word = at(&terminal, cx, 2, 7.9);
-    let to = at(&terminal, cx, 2, 10.9);
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
+    paint(&terminal, &mut cx, "\x1b[2J\x1b[3;1Hbuilding 41 of 99");
+    let from = at(&terminal, &mut cx, 2, 0.1);
+    let word = at(&terminal, &mut cx, 2, 7.9);
+    let to = at(&terminal, &mut cx, 2, 10.9);
     let none = gpui::Modifiers::default();
     cx.simulate_mouse_down(from, MouseButton::Left, none);
     cx.simulate_mouse_move(word, Some(MouseButton::Left), none);
-    assert_eq!(selected_text(&terminal, cx).as_deref(), Some("building"));
-    redraw(cx);
+    assert_eq!(
+        selected_text(&terminal, &mut cx).as_deref(),
+        Some("building")
+    );
+    redraw(&mut cx);
 
-    publish_a_change(&terminal, cx, b"\x1b[3;10H42");
+    publish_a_change(&terminal, &mut cx, b"\x1b[3;10H42");
     cx.simulate_mouse_move(to, Some(MouseButton::Left), none);
-    assert_eq!(selected_text(&terminal, cx).as_deref(), Some("building"));
-    cx.run_until_parked();
-    publish_a_change(&terminal, cx, b"\x1b[3;10H43");
+    assert_eq!(
+        selected_text(&terminal, &mut cx).as_deref(),
+        Some("building")
+    );
+    cx.run_until_parked_with_frame();
+    publish_a_change(&terminal, &mut cx, b"\x1b[3;10H43");
     cx.simulate_mouse_up(to, MouseButton::Left, none);
-    assert_eq!(clipboard(cx).as_deref(), Some("building"));
+    assert_eq!(copied(&mut cx).as_deref(), Some("building"));
 
-    settle_until(cx, "the last count", |cx| {
+    settle_until(&mut cx, "the last count", |cx| {
         terminal.read_with(cx, |view, _| {
             *view.painted_rows.lock().unwrap() == view.terminal.session_backend().published_rows()
         })
     });
-    assert_eq!(copied_by_clicks(cx, to, 4).as_deref(), Some("building"));
-    assert_eq!(selected_text(&terminal, cx).as_deref(), Some("building"));
+    assert_eq!(
+        copied_by_clicks(&mut cx, to, 4).as_deref(),
+        Some("building")
+    );
+    assert_eq!(
+        selected_text(&terminal, &mut cx).as_deref(),
+        Some("building")
+    );
 }
 
 #[gpui::test]
 fn a_hover_past_the_last_cell_is_not_reported_to_the_program(cx: &mut gpui::TestAppContext) {
     use paneflow_api::methods::surface::{MouseAction, SurfaceEvent};
 
-    let (terminal, _host, (columns, rows), cx) = sized_terminal(cx, 1.25, 13.0);
+    let (terminal, _host, (columns, rows), mut cx) = sized_terminal(cx, 1.25, 13.0);
+    let cx = &mut cx;
     paint(&terminal, cx, "\x1b[2J\x1b[Hready\x1b[?1003h\x1b[?1006h");
     let motions = |cx: &mut gpui::VisualTestContext| {
         let sent = terminal.read_with(cx, |view, _| view.terminal.pending_surface_events());
@@ -335,19 +383,19 @@ fn a_hover_past_the_last_cell_is_not_reported_to_the_program(cx: &mut gpui::Test
 #[gpui::test]
 fn a_link_rewritten_in_place_opens_its_new_address(cx: &mut gpui::TestAppContext) {
     let link = |uri: usize| format!("\x1b[3;1H{}", links(uri..uri + 1).trim_end());
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
-    terminal.update(cx, |view, _| view.open_url = record_the_address);
-    paint(&terminal, cx, &format!("\x1b[2J{}\x1b[5;1H1", link(0)));
-    let position = at(&terminal, cx, 2, 1.5);
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
+    terminal.update(&mut cx, |view, _| view.open_url = record_the_address);
+    paint(&terminal, &mut cx, &format!("\x1b[2J{}\x1b[5;1H1", link(0)));
+    let position = at(&terminal, &mut cx, 2, 1.5);
     cx.simulate_mouse_move(position, None, link_modifiers());
     assert_eq!(
-        hovered_uri(&terminal, cx).as_deref(),
+        hovered_uri(&terminal, &mut cx).as_deref(),
         Some("https://example.com/0")
     );
-    paint(&terminal, cx, &format!("{}\x1b[5;1H2", link(1)));
+    paint(&terminal, &mut cx, &format!("{}\x1b[5;1H2", link(1)));
     cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
     cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
-    settle_until(cx, "the opened link", |_| {
+    settle_until(&mut cx, "the opened link", |_| {
         !OPENED.lock().unwrap().is_empty()
     });
     assert_eq!(*OPENED.lock().unwrap(), ["https://example.com/1"]);
@@ -355,7 +403,7 @@ fn a_link_rewritten_in_place_opens_its_new_address(cx: &mut gpui::TestAppContext
 
 #[gpui::test]
 fn a_local_page_of_a_remote_pane_is_asked_for_through_a_forward(cx: &mut gpui::TestAppContext) {
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = std::rc::Rc::clone(&asked);
     cx.update(|_, cx| {
@@ -366,24 +414,24 @@ fn a_local_page_of_a_remote_pane_is_asked_for_through_a_forward(cx: &mut gpui::T
         })
         .detach();
     });
-    terminal.update(cx, |view, _| {
+    terminal.update(&mut cx, |view, _| {
         view.terminal.remote = true;
         view.open_url = |url| panic!("{url} opened on this computer");
     });
     let link = "\x1b[3;1H\x1b]8;;http://127.0.0.1:3000/app\x1b\\open\x1b]8;;\x1b\\";
-    paint(&terminal, cx, &format!("\x1b[2J{link}\x1b[5;1H1"));
-    let position = at(&terminal, cx, 2, 1.5);
+    paint(&terminal, &mut cx, &format!("\x1b[2J{link}\x1b[5;1H1"));
+    let position = at(&terminal, &mut cx, 2, 1.5);
     cx.simulate_mouse_move(position, None, link_modifiers());
-    assert!(hovered_uri(&terminal, cx).is_some());
+    assert!(hovered_uri(&terminal, &mut cx).is_some());
     cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
     cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
-    settle_until(cx, "the asked page", |_| !asked.borrow().is_empty());
+    settle_until(&mut cx, "the asked page", |_| !asked.borrow().is_empty());
     assert_eq!(*asked.borrow(), ["http://localhost:9/app"]);
 }
 
 #[gpui::test]
 fn a_workspace_link_opens_in_the_window(cx: &mut gpui::TestAppContext) {
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = std::rc::Rc::clone(&asked);
     cx.update(|_, cx| {
@@ -394,22 +442,28 @@ fn a_workspace_link_opens_in_the_window(cx: &mut gpui::TestAppContext) {
         })
         .detach();
     });
-    terminal.update(cx, |view, _| {
+    terminal.update(&mut cx, |view, _| {
         view.open_url = |url| panic!("{url} left the window");
     });
     let link = "paneflow://workspace/4?host=ab";
-    paint(&terminal, cx, &format!("\x1b[2J\x1b[3;1H{link}\x1b[5;1H1"));
-    let position = at(&terminal, cx, 2, 1.5);
+    paint(
+        &terminal,
+        &mut cx,
+        &format!("\x1b[2J\x1b[3;1H{link}\x1b[5;1H1"),
+    );
+    let position = at(&terminal, &mut cx, 2, 1.5);
     cx.simulate_mouse_move(position, None, link_modifiers());
     cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
     cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
-    settle_until(cx, "the asked workspace", |_| !asked.borrow().is_empty());
+    settle_until(&mut cx, "the asked workspace", |_| {
+        !asked.borrow().is_empty()
+    });
     assert_eq!(*asked.borrow(), [link]);
 }
 
 #[gpui::test]
 fn a_file_link_of_a_remote_pane_is_asked_for_on_its_host(cx: &mut gpui::TestAppContext) {
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = std::rc::Rc::clone(&asked);
     cx.update(|_, cx| {
@@ -422,7 +476,7 @@ fn a_file_link_of_a_remote_pane_is_asked_for_on_its_host(cx: &mut gpui::TestAppC
         })
         .detach();
     });
-    terminal.update(cx, |view, _| {
+    terminal.update(&mut cx, |view, _| {
         view.terminal.remote = true;
         view.open_url = |url| panic!("{url} opened on this computer");
     });
@@ -433,19 +487,19 @@ fn a_file_link_of_a_remote_pane_is_asked_for_on_its_host(cx: &mut gpui::TestAppC
     ];
     paint(
         &terminal,
-        cx,
+        &mut cx,
         &format!("\x1b[2J\x1b[H{}", printed.join("\r\n")),
     );
     for (row, expected) in ["/srv/my plot.png", "out/plot.png", "http://localhost:9/app"]
         .into_iter()
         .enumerate()
     {
-        let position = at(&terminal, cx, row, 1.5);
+        let position = at(&terminal, &mut cx, row, 1.5);
         cx.simulate_mouse_move(position, None, link_modifiers());
-        assert!(hovered_uri(&terminal, cx).is_some(), "{expected}");
+        assert!(hovered_uri(&terminal, &mut cx).is_some(), "{expected}");
         cx.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
         cx.simulate_mouse_up(position, MouseButton::Left, link_modifiers());
-        settle_until(cx, expected, |_| !asked.borrow().is_empty());
+        settle_until(&mut cx, expected, |_| !asked.borrow().is_empty());
         assert_eq!(std::mem::take(&mut *asked.borrow_mut()), [expected]);
     }
 }
@@ -456,7 +510,8 @@ fn a_program_reads_the_cell_under_the_pointer_at_every_size(cx: &mut gpui::TestA
     use paneflow_terminal_ghostty as ghostty;
 
     for (scale, font_size) in SIZES {
-        let (terminal, _host, (columns, rows), cx) = sized_terminal(cx, scale, font_size);
+        let (terminal, _host, (columns, rows), mut cx) = sized_terminal(cx, scale, font_size);
+        let cx = &mut cx;
         paint(&terminal, cx, "\x1b[2J\x1b[Hready\x1b[?1000h\x1b[?1006h");
         let (cell, line, size) = terminal.read_with(cx, |view, _| {
             (
@@ -549,7 +604,7 @@ fn quick_looked(
 fn quick_look_finds_the_files_on_screen_in_reading_order(cx: &mut gpui::TestAppContext) {
     use crate::terminal::LinkedFile;
 
-    let (terminal, _host, cx) = pumped_terminal_printing(cx, "");
+    let (terminal, _host, mut cx) = pumped_terminal_printing(cx, "");
     let folder = tempfile::tempdir().unwrap();
     std::fs::create_dir(folder.path().join("out")).unwrap();
     for name in ["out/plot.png", "notes.md", "main.rs", "linked.bin"] {
@@ -560,15 +615,15 @@ fn quick_look_finds_the_files_on_screen_in_reading_order(cx: &mut gpui::TestAppC
     let address = address.trim_start_matches('/');
     paint(
         &terminal,
-        cx,
+        &mut cx,
         &format!(
             "\x1b[2J\x1b[Hsaved out/plot.png, notes.md\r\n\x1b]8;;file:///{address}\x1b\\here\x1b]8;;\x1b\\ gone.md https://a.example/b.png\r\nmain.rs:3 and notes.md"
         ),
     );
-    terminal.update(cx, |view, _| {
+    terminal.update(&mut cx, |view, _| {
         view.terminal.current_cwd = Some(folder.path().to_string_lossy().into_owned());
     });
-    let found = quick_looked(&terminal, cx);
+    let found = quick_looked(&terminal, &mut cx);
     let names: Vec<_> = found
         .iter()
         .map(|file| match file {
@@ -593,29 +648,29 @@ fn quick_look_finds_the_files_on_screen_in_reading_order(cx: &mut gpui::TestAppC
     let folder_shown = folder.path().join("out");
     paint(
         &terminal,
-        cx,
+        &mut cx,
         &format!(
             "\x1b[2J\x1b[Hcd {}\r\n...\\out ../gone/out ...\\gone.md C:\\...\\gone\\a.rs",
             folder_shown.display()
         ),
     );
     assert_eq!(
-        quick_looked(&terminal, cx),
+        quick_looked(&terminal, &mut cx),
         [],
         "a folder or a missing file"
     );
 
-    terminal.update(cx, |view, _| view.terminal.remote = true);
+    terminal.update(&mut cx, |view, _| view.terminal.remote = true);
     paint(
         &terminal,
-        cx,
+        &mut cx,
         "\x1b[2J\x1b[H\x1b]8;;file://devbox/srv/my%20plot.png\x1b\\open\x1b]8;;\x1b\\ out/a.log:3 plain",
     );
     assert_eq!(
-        quick_looked(&terminal, cx),
+        quick_looked(&terminal, &mut cx),
         ["/srv/my plot.png", "out/a.log"].map(|path| LinkedFile::OnItsHost(path.into()))
     );
 
-    terminal.update(cx, |view, _| view.terminal.on_another_host = true);
-    assert!(quick_looked(&terminal, cx).is_empty());
+    terminal.update(&mut cx, |view, _| view.terminal.on_another_host = true);
+    assert!(quick_looked(&terminal, &mut cx).is_empty());
 }

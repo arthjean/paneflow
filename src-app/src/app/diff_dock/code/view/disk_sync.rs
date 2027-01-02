@@ -581,6 +581,7 @@ fn event_is_relevant(result: &notify::Result<notify::Event>, target: &std::ffi::
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt as _;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::tests::*;
@@ -599,19 +600,20 @@ mod tests {
 
     #[gpui::test]
     fn an_external_reload_that_drops_lines_rebinds_the_position(cx: &mut TestAppContext) {
-        let (view, cx) = scrolled(cx, "/nonexistent/reload.rs", &rows_of_code(500));
+        let (view, mut cx) = scrolled(cx, "/nonexistent/reload.rs", &rows_of_code(500));
+        let cx = &mut cx;
 
         view.update(cx, |view, cx| {
             view.scroll.set_rows(view.scroll.max_rows());
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(view.read_with(cx, |view, _| view.scroll_rows()) > 400.0);
 
         view.update(cx, |view, cx| {
             view.adopt_disk_text(&rows_of_code(25), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let (rows, max_rows, viewport_h) = view.read_with(cx, |view, _| {
             (
@@ -632,7 +634,8 @@ mod tests {
 
     #[gpui::test]
     fn saving_writes_the_file_and_settles_the_dirty_mark(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
 
         view.update_in(cx, |view, window, cx| {
@@ -642,7 +645,7 @@ mod tests {
             view.save_action(&CeSave, window, cx);
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "one\ntwo\n");
         view.update_in(cx, |view, window, cx| {
@@ -661,7 +664,8 @@ mod tests {
 
     #[gpui::test]
     fn a_save_is_refused_when_the_file_changed_underneath(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
 
         view.update_in(cx, |view, window, cx| {
@@ -674,7 +678,7 @@ mod tests {
             view.save_action(&CeSave, window, cx);
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -690,7 +694,8 @@ mod tests {
 
     #[gpui::test]
     fn saving_during_a_conflict_writes_nothing_until_keep_mine(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(4);
@@ -705,7 +710,7 @@ mod tests {
 
         view.update_in(cx, |view, window, cx| view.save_action(&CeSave, window, cx));
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -725,7 +730,8 @@ mod tests {
         use super::super::render::{CONFLICT_BUTTONS, CONFLICT_TEXT};
         use gpui::{Modifiers, px, size};
 
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(4);
@@ -739,7 +745,7 @@ mod tests {
         });
         let width = px(280.);
         cx.simulate_resize(size(width, px(500.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let text = cx
             .debug_bounds(CONFLICT_TEXT)
             .expect("the banner text is painted");
@@ -761,7 +767,7 @@ mod tests {
             .debug_bounds("code-conflict-keep")
             .expect("Keep mine is painted");
         cx.simulate_click(keep.center(), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| {
             assert!(!view.has_conflict(), "Keep mine resolves the conflict");
         });
@@ -771,7 +777,8 @@ mod tests {
     fn a_save_during_a_reload_waits_and_never_writes_over_the_new_disk_text(
         cx: &mut TestAppContext,
     ) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "agent rewrote it\n").expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -796,7 +803,7 @@ mod tests {
             );
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -811,7 +818,8 @@ mod tests {
 
     #[gpui::test]
     async fn a_probe_started_before_a_save_is_ignored_after_it(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         let stale_stamp = FileStamp::read(&path);
         let generation = view.update(cx, |view, _cx| view.disk_generation);
@@ -822,7 +830,7 @@ mod tests {
             view.save_action(&CeSave, window, cx);
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
             "one\nsaved\n"
@@ -858,7 +866,8 @@ mod tests {
     async fn a_close_time_save_reports_a_conflict_and_keeps_the_file_dirty(
         cx: &mut TestAppContext,
     ) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(4);
@@ -895,7 +904,8 @@ mod tests {
 
     #[gpui::test]
     async fn a_close_time_save_of_a_clean_or_saved_file_succeeds(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         cx.executor().allow_parking();
 
@@ -918,7 +928,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.spawn(|mut cx| async move { probe_disk(&weak, &mut cx, &path, false).await })
             .await;
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
@@ -926,11 +936,12 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         WATCHER_OFF.with(|off| off.set(true));
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         let settle = async |view: &Entity<CodeView>, cx: &mut VisualTestContext| {
             for _ in 0..200 {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let settled =
                     view.update(cx, |view, _| !matches!(view.state, CodeLoadState::Loading));
                 if settled {
@@ -996,7 +1007,8 @@ mod tests {
 
     #[gpui::test]
     async fn a_reload_marks_a_giant_line_read_only(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "short\n", false);
+        let (dir, view, mut cx) = file_view(cx, "short\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         let giant = format!("{}\n", "y".repeat(10_001));
         std::fs::write(&path, &giant).expect("giant line");
@@ -1014,7 +1026,8 @@ mod tests {
 
     #[gpui::test]
     async fn an_unreadable_rewrite_of_a_dirty_buffer_is_a_conflict(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(4);
@@ -1032,7 +1045,8 @@ mod tests {
 
     #[gpui::test]
     async fn a_clean_buffer_follows_a_switch_to_crlf_and_saves_it(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "one\r\ntwo\r\n").expect("crlf rewrite");
 
@@ -1047,7 +1061,7 @@ mod tests {
             view.replace_text_in_range(None, "three\n", window, cx);
             view.save_action(&CeSave, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -1057,14 +1071,15 @@ mod tests {
 
     #[gpui::test]
     async fn a_write_before_the_watcher_starts_is_still_reloaded(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "written while the watcher was starting\n").expect("early write");
         cx.executor().allow_parking();
 
         view.update(cx, |view, cx| view.start_watcher(cx));
         for _ in 0..300 {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if view.update(cx, |view, _cx| {
                 text_of(view) == "written while the watcher was starting\n"
             }) {
@@ -1084,7 +1099,8 @@ mod tests {
 
     #[gpui::test]
     fn a_write_after_my_save_is_caught_by_the_next_save(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(4);
@@ -1092,14 +1108,14 @@ mod tests {
             view.save_action(&CeSave, window, cx);
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         std::fs::write(&path, "another process wrote a longer file\n").expect("external");
         view.update_in(cx, |view, window, cx| {
             view.replace_text_in_range(None, "second\n", window, cx);
             view.save_action(&CeSave, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -1110,14 +1126,15 @@ mod tests {
 
     #[gpui::test]
     async fn an_external_write_reloads_through_the_watcher(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", true);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", true);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         std::fs::write(&path, "one\nAGENT\ntwo\n").expect("agent write");
         for _ in 0..300 {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if view.update(cx, |view, _cx| text_of(view) == "one\nAGENT\ntwo\n") {
                 break;
             }
@@ -1140,7 +1157,8 @@ mod tests {
 
     #[gpui::test]
     fn a_reload_that_races_an_edit_recomputes_once_then_conflicts(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "ONE!\nTWO!\n").expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -1180,7 +1198,8 @@ mod tests {
 
     #[gpui::test]
     fn a_reload_that_settles_on_a_dirty_document_keeps_the_user_text(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "ONE!\nTWO!\n").expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -1217,7 +1236,8 @@ mod tests {
 
     #[gpui::test]
     fn a_forced_reload_still_overwrites_the_document_the_user_edited(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "ONE!\nTWO!\n").expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -1258,7 +1278,7 @@ mod tests {
             drop(view);
             weak
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(weak.upgrade().is_none(), "the tab is gone");
 
         let carried = cx
@@ -1274,7 +1294,8 @@ mod tests {
 
     #[gpui::test]
     fn an_external_write_reloads_a_clean_document(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, "ONE!\nTWO!\n").expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -1312,7 +1333,8 @@ mod tests {
         lines[5] = "fn agent_a() {}".to_string();
         lines[25] = "fn agent_b() {}".to_string();
         let incoming = lines.join("\n") + "\n";
-        let (dir, view, cx) = file_view(cx, &original, false);
+        let (dir, view, mut cx) = file_view(cx, &original, false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::write(&path, &incoming).expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -1345,7 +1367,8 @@ mod tests {
         }
         incoming_lines[15] = "second distant hunk".to_string();
         let incoming = incoming_lines.join("\n") + "\n";
-        let (dir, view, cx) = file_view_named(cx, "main.txt", &original, false);
+        let (dir, view, mut cx) = file_view_named(cx, "main.txt", &original, false);
+        let cx = &mut cx;
         let path = dir.path().join("main.txt");
         std::fs::write(&path, &incoming).expect("agent write");
         let stamp = FileStamp::read(&path);
@@ -1368,7 +1391,8 @@ mod tests {
 
     #[gpui::test]
     fn an_identical_external_reload_pushes_no_transaction(cx: &mut TestAppContext) {
-        let (_dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (_dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             let before = view.history.mark();
             view.adopt_disk_text("one\r\ntwo\r\n", cx);
@@ -1379,7 +1403,8 @@ mod tests {
 
     #[gpui::test]
     fn a_crlf_reload_preserves_the_document_line_ending(cx: &mut TestAppContext) {
-        let (_dir, view, cx) = file_view(cx, "one\r\ntwo\r\n", false);
+        let (_dir, view, mut cx) = file_view(cx, "one\r\ntwo\r\n", false);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.adopt_disk_text("one\r\nTWO\r\n", cx);
             let doc = view.document().expect("document");
@@ -1389,7 +1414,8 @@ mod tests {
 
     #[gpui::test]
     fn a_read_only_reload_temporarily_unlocks_and_restores_the_document(cx: &mut TestAppContext) {
-        let (_dir, view, cx) = file_view(cx, "old\n", false);
+        let (_dir, view, mut cx) = file_view(cx, "old\n", false);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.state
                 .document_mut()
@@ -1406,12 +1432,13 @@ mod tests {
 
     #[gpui::test]
     fn a_whole_document_reload_remeasures_the_longest_line(cx: &mut TestAppContext) {
-        let (_dir, view, cx) = file_view(cx, "this line starts longest\nx\n", false);
+        let (_dir, view, mut cx) = file_view(cx, "this line starts longest\nx\n", false);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.adopt_disk_text("a\na much longer replacement line\n", cx);
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| {
             assert_eq!(
                 view.document().expect("document").longest_line_columns(),
@@ -1422,7 +1449,8 @@ mod tests {
 
     #[gpui::test]
     fn an_external_write_on_a_dirty_document_raises_a_conflict(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
 
         view.update_in(cx, |view, window, cx| {
@@ -1440,18 +1468,19 @@ mod tests {
 
         view.update(cx, |view, cx| view.resolve_keep_mine(cx));
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update_in(cx, |view, window, cx| {
             assert!(!view.has_conflict());
             view.save_action(&CeSave, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "one\nmine\n");
     }
 
     #[gpui::test]
     fn keep_mine_never_overrides_a_write_the_banner_did_not_show(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(4);
@@ -1467,7 +1496,7 @@ mod tests {
 
         view.update_in(cx, |view, window, cx| view.save_action(&CeSave, window, cx));
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -1479,7 +1508,8 @@ mod tests {
 
     #[gpui::test]
     fn a_deleted_file_is_flagged_and_saving_recreates_it(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
         std::fs::remove_file(&path).expect("delete");
 
@@ -1493,7 +1523,7 @@ mod tests {
             view.save_action(&CeSave, window, cx);
         });
         cx.executor().allow_parking();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "one\n");
         view.update(cx, |view, _cx| assert_eq!(view.disk, DiskState::InSync));
@@ -1504,13 +1534,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("watched.rs");
         std::fs::write(&path, "watched\n").expect("fixture");
-        let (view, cx) = view(cx, "seed\n");
+        let (view, mut cx) = view(cx, "seed\n");
+        let cx = &mut cx;
         cx.executor().allow_parking();
 
         view.update(cx, |view, cx| view.open(path, cx));
         let mut loaded = false;
         for _ in 0..100 {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             loaded = view.update(cx, |view, _cx| {
                 view.document()
                     .and_then(|doc| doc.line_string(0))
@@ -1542,7 +1573,8 @@ mod tests {
         let second_path = second.path().join("second.rs");
         std::fs::write(&first_path, "first\n").expect("first fixture");
         std::fs::write(&second_path, "second\n").expect("second fixture");
-        let (view, cx) = view(cx, "seed\n");
+        let (view, mut cx) = view(cx, "seed\n");
+        let cx = &mut cx;
         cx.executor().allow_parking();
 
         view.update(cx, |view, cx| {
@@ -1550,7 +1582,7 @@ mod tests {
             view.open(second_path.clone(), cx);
         });
         for _ in 0..100 {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if view.update(cx, |view, _cx| {
                 view.document()
                     .and_then(|doc| doc.line_string(0))

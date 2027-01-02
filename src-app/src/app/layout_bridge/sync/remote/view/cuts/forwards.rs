@@ -32,15 +32,15 @@ fn answer(client: &mut TcpStream, line: &str) -> String {
     answer
 }
 
-impl Lab<'_> {
+impl Lab {
     fn open_the_forward_prompt(&mut self) {
         self.painted("main-panel");
         self.cx.dispatch_action(crate::ForwardPort);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn type_in_the_palette(&mut self, text: &str) -> Vec<(String, Option<String>)> {
-        self.app.update(self.cx, |app, cx| {
+        self.app.update(&mut self.cx, |app, cx| {
             app.command_palette_filter(text, cx);
             app.command_palette_entries(cx)
         })
@@ -51,7 +51,7 @@ impl Lab<'_> {
         self.cx.update(|window, cx| {
             app.update(cx, |app, cx| app.command_palette_choose(label, window, cx));
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn wait_for_the_toast(&mut self, message: &str) {
@@ -61,7 +61,7 @@ impl Lab<'_> {
     }
 
     fn forwarded_ports(&self) -> Vec<Option<u16>> {
-        self.app.read_with(self.cx, |app, _| {
+        self.app.read_with(&self.cx, |app, _| {
             let rows = app.remote_hosts.forwards(None);
             rows.iter().map(|row| row.port()).collect()
         })
@@ -124,7 +124,7 @@ fn a_port_of_the_host_answers_on_this_computer_until_its_forward_is_closed(
     assert_eq!(lab.type_in_the_palette("nowhere"), []);
     let notice = lab
         .app
-        .read_with(lab.cx, |app, cx| app.palette_empty_notice(cx));
+        .read_with(&lab.cx, |app, cx| app.palette_empty_notice(cx));
     assert_eq!(notice, "Type a port on Lab, such as 8080");
     let new = format!("Forward localhost:{port}");
     assert_eq!(
@@ -171,7 +171,7 @@ fn a_port_of_the_host_answers_on_this_computer_until_its_forward_is_closed(
     assert_eq!(lab.forwarded_ports().len(), 1);
 
     lab.cx.dispatch_action(crate::ClosePortForward);
-    lab.cx.run_until_parked();
+    lab.cx.run_until_parked_with_frame();
     lab.choose_in_the_palette(&format!("localhost:{here}"));
     lab.wait_for_the_toast(&format!("Closed localhost:{here}"));
     assert_eq!(lab.forwarded_ports(), []);
@@ -192,7 +192,7 @@ fn a_forward_survives_a_cut_and_ends_with_its_host(cx: &mut TestAppContext) {
     let here = lab.forward(&format!("localhost:{first}"));
     lab.forward(&format!("127.0.0.1:{second}"));
     lab.cut_the_control_link();
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         let rows = app.port_forwards_to_close();
         let details = rows
             .iter()
@@ -214,7 +214,7 @@ fn a_forward_survives_a_cut_and_ends_with_its_host(cx: &mut TestAppContext) {
     assert_eq!(answer(&mut client, "again"), "echo again\n");
     assert_eq!(lab.tunnels_on_the_host().len(), 2);
 
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         let wake = app.app_wake.clone();
         app.remote_hosts.toggle(LAB, wake);
     });
@@ -233,12 +233,12 @@ fn a_local_link_of_a_remote_pane_opens_through_a_forward(cx: &mut TestAppContext
     let port = echoing_program();
     let pane = lab.shown_panes()[0];
     let terminal = lab.terminal_of(pane);
-    let follow = |lab: &mut Lab<'_>, path: &str| {
+    let follow = |lab: &mut Lab, path: &str| {
         let address = Address::of_a_local_page(&format!("http://0.0.0.0:{port}{path}")).unwrap();
-        terminal.update(lab.cx, |_, cx| {
+        terminal.update(&mut lab.cx, |_, cx| {
             cx.emit(TerminalEvent::OpenForwardedPage(address));
         });
-        lab.cx.run_until_parked();
+        lab.cx.run_until_parked_with_frame();
     };
     follow(&mut lab, "/first");
     lab.pump("the page", |_, cx| !cx.global::<OpenedPages>().0.is_empty());
@@ -283,8 +283,8 @@ fn a_local_workspace_has_no_port_to_forward(cx: &mut TestAppContext) {
     });
     lab.open_the_forward_prompt();
     lab.cx.dispatch_action(crate::ClosePortForward);
-    lab.cx.run_until_parked();
-    let said = lab.app.read_with(lab.cx, |app, _| {
+    lab.cx.run_until_parked_with_frame();
+    let said = lab.app.read_with(&lab.cx, |app, _| {
         assert!(!app.command_palette_is_open());
         app.toast_messages()
     });

@@ -115,18 +115,19 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let watched = WatchedView::new("SidebarView");
-        let (root, cx) = cx.add_window_view({
+        let (root, mut cx) = cx.add_window_view({
             let watched = watched.clone();
             move |_, cx| FadingRoot {
                 sidebar: cx.new(|_| CountedSidebar { watched }),
                 opacity: 1.,
             }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert_eq!(watched.renders.get(), 1);
 
         root.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             watched.renders.get(),
             1,
@@ -138,14 +139,14 @@ mod tests {
                 root.opacity = opacity;
                 cx.notify();
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(
                 watched.renders.get(),
                 2 + step,
                 "the cached sidebar repaints in the frame that changes its opacity to {opacity}"
             );
             assert_eq!(
-                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                cx.update(|window, cx| window.run_next_frame_callbacks(cx)),
                 0,
                 "the repaint needs no follow-up frame"
             );
@@ -226,7 +227,7 @@ mod tests {
         let painted_badge = Rc::new(Cell::new(""));
         let label = cx.new(|_| Label("Rename"));
         let badge = cx.new(|_| Label("idle"));
-        let (root, cx) = cx.add_window_view({
+        let (root, mut cx) = cx.add_window_view({
             let (sidebar_watch, root_watch) = (sidebar_watch.clone(), root_watch.clone());
             let (shown, painted_badge) = (shown.clone(), painted_badge.clone());
             let (label, badge) = (label.clone(), badge.clone());
@@ -247,7 +248,8 @@ mod tests {
                 }
             }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         frames_rendered(cx, &[]);
         assert_eq!(shown.get(), "Rename");
         assert_eq!(painted_badge.get(), "idle");
@@ -255,7 +257,7 @@ mod tests {
         let sidebar_renders = sidebar_watch.renders.get();
         for _ in 0..2 {
             root.update(cx, |_, cx| cx.notify());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(
             sidebar_watch.renders.get(),
@@ -267,7 +269,7 @@ mod tests {
             label.0 = "Rename space";
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             shown.get(),
             "Rename space",
@@ -279,7 +281,7 @@ mod tests {
             badge.0 = "thinking";
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             root_watch.renders.get() > root_renders,
             "an entity read only while painting the deferred menu still wakes the window after a cache reuse"

@@ -518,6 +518,7 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt as _;
     use std::cell::RefCell;
     use std::time::Instant;
 
@@ -589,15 +590,15 @@ mod tests {
         fn open(
             endpoint: impl FnOnce(&TestServer) -> paneflow_wire::Endpoint,
             cx: &mut TestAppContext,
-        ) -> (Self, &mut VisualTestContext) {
+        ) -> (Self, VisualTestContext) {
             Self::open_surface(endpoint, None, cx)
         }
 
-        fn open_surface<'a>(
+        fn open_surface(
             endpoint: impl FnOnce(&TestServer) -> paneflow_wire::Endpoint,
             variant: Option<&str>,
-            cx: &'a mut TestAppContext,
-        ) -> (Self, &'a mut VisualTestContext) {
+            cx: &mut TestAppContext,
+        ) -> (Self, VisualTestContext) {
             cx.executor().allow_parking();
             let home = tempfile::tempdir().unwrap();
             let shell_folder = tempfile::tempdir().unwrap();
@@ -660,7 +661,7 @@ mod tests {
                 paneflow_config::schema::SurfaceDefinition::default()
             };
             let through = Some((id, link.clone()));
-            let (view, cx) = cx.add_window_view(|_, cx| {
+            let (view, mut cx) = cx.add_window_view(|_, cx| {
                 TerminalView::attach_existing(
                     workspace,
                     None,
@@ -691,7 +692,7 @@ mod tests {
                 _home: home,
             };
             let view = pane.view.clone();
-            pane.until("the window never attached", cx, |_, cx| {
+            pane.until("the window never attached", &mut cx, |_, cx| {
                 view.read_with(cx, |view, _| {
                     view.terminal.host_link == HostLinkState::Attached
                 })
@@ -702,7 +703,7 @@ mod tests {
             let view = pane.view.clone();
             pane.until(
                 "the shell never got the size of the window",
-                cx,
+                &mut cx,
                 |pane, cx| {
                     let shown = view.read_with(cx, |view, _| view.window_size_for_test());
                     let told = pane.server.host().inspect(&pane.session).unwrap();
@@ -718,7 +719,7 @@ mod tests {
             } else {
                 "echo re''ady\r"
             });
-            pane.until("the shell never answered", cx, |pane, _| {
+            pane.until("the shell never answered", &mut cx, |pane, _| {
                 let text = pane.text();
                 text.contains("ready") && text.ends_with(['>', '$', '#', '%'])
             });
@@ -745,7 +746,7 @@ mod tests {
         ) {
             let deadline = Instant::now() + PATIENCE;
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 if done(self, cx) {
                     return;
                 }
@@ -848,7 +849,7 @@ mod tests {
         let before = layout()["surfaces"].as_array().unwrap().len();
         let left_read = left_session.clone();
         let viewer_read = viewer_session.clone();
-        let (root, cx) = cx.add_window_view(|_, cx| {
+        let (root, mut cx) = cx.add_window_view(|_, cx| {
             let pane = |id, session, definition, cx: &mut Context<DropPanes>| {
                 cx.new(|cx| {
                     TerminalView::attach_existing(
@@ -867,6 +868,7 @@ mod tests {
                 viewer: pane(viewer_id, viewer_session, &viewer, cx),
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(960.), px(480.)));
         let (left, right, viewer) = root.read_with(cx, |root, _| {
             (root.left.clone(), root.right.clone(), root.viewer.clone())
@@ -885,7 +887,7 @@ mod tests {
         }
         let deadline = Instant::now() + PATIENCE;
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let appeared = server.host().text(&left_read).unwrap().text.contains(name);
             let attached = [&left, &right, &viewer].iter().all(|view| {
                 view.read_with(cx, |view, _| {
@@ -929,14 +931,14 @@ mod tests {
         drag(cx, end);
         cx.update(|window, cx| assert!(cx.stop_active_drag(window)));
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!dropped.exists());
 
         drag(cx, end);
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         let deadline = Instant::now() + PATIENCE;
         while !dropped.exists() {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert!(
                 Instant::now() < deadline && notices.borrow().is_empty(),
                 "the browser did not receive the file: {:?}",
@@ -953,7 +955,7 @@ mod tests {
         cx.simulate_mouse_up(view_end, MouseButton::Left, Modifiers::default());
         let deadline = Instant::now() + PATIENCE;
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let text = server.host().text(&viewer_read).unwrap().text;
             if text.contains("from the left browser") {
                 break;
@@ -1018,7 +1020,8 @@ mod tests {
         if ran_in_its_own_home(a_file_of_another_machine_is_copied_when_the_folder_takes_it) {
             return;
         }
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let cx = &mut cx;
         fs::write(pane.shell_folder.path().join("far.txt"), "from far away").unwrap();
         let carried = drag_the_first_row_out(&mut pane, "far.txt", cx);
 
@@ -1043,7 +1046,8 @@ mod tests {
         if ran_in_its_own_home(a_folder_of_another_machine_is_copied_whole) {
             return;
         }
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let cx = &mut cx;
         let notes = pane.shell_folder.path().join("notes");
         fs::create_dir_all(notes.join("deep")).unwrap();
         fs::write(notes.join("deep").join("note.txt"), "a note").unwrap();
@@ -1062,7 +1066,8 @@ mod tests {
             return;
         }
         let endpoint = |server: &TestServer| server.endpoint.as_path().into();
-        let (mut pane, cx) = Pane::open_surface(endpoint, Some("files.browser"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(endpoint, Some("files.browser"), cx);
+        let cx = &mut cx;
         let near = pane.shell_folder.path().join("near.txt");
         fs::write(&near, "from here").unwrap();
         let carried = drag_the_first_row_out(&mut pane, "near.txt", cx);
@@ -1085,12 +1090,14 @@ mod tests {
         if ran_in_its_own_home(a_file_brought_back_to_another_pane_is_copied_by_the_servers) {
             return;
         }
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let cx = &mut cx;
         fs::write(pane.shell_folder.path().join("back.txt"), "back again").unwrap();
         let carried = drag_the_first_row_out(&mut pane, "back.txt", cx);
         let shown = carried.shown_paths().unwrap();
         assert!(!shown[0].exists());
-        let (mut other, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let (mut other, mut cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let cx = &mut cx;
         let position = point(px(60.), px(60.));
         cx.simulate_event(FileDropEvent::Entered {
             position,
@@ -1112,7 +1119,8 @@ mod tests {
         if ran_in_its_own_home(a_copy_that_fails_says_why_and_leaves_nothing) {
             return;
         }
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let cx = &mut cx;
         fs::write(pane.shell_folder.path().join("lost.txt"), "lost").unwrap();
         let carried = drag_the_first_row_out(&mut pane, "lost.txt", cx);
         pane.link.close();
@@ -1130,11 +1138,12 @@ mod tests {
         if ran_in_its_own_home(a_system_that_needs_the_file_at_once_gets_only_what_is_here) {
             return;
         }
-        let (mut pane, cx) = Pane::open_surface(
+        let (mut pane, mut cx) = Pane::open_surface(
             |server| server.endpoint.as_path().into(),
             Some("files.browser"),
             cx,
         );
+        let cx = &mut cx;
         let near = pane.shell_folder.path().join("near.txt");
         fs::write(&near, "from here").unwrap();
         pane.type_in("r");
@@ -1174,7 +1183,8 @@ mod tests {
 
     #[gpui::test]
     fn a_desktop_drop_reaches_a_browser_on_another_server(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
+        let cx = &mut cx;
         fs::write(pane.desktop.path().join(PHOTO), "a photo").unwrap();
         pane.drop_from_the_desktop(&[PHOTO], cx);
         pane.until(
@@ -1192,7 +1202,8 @@ mod tests {
 
     #[gpui::test]
     fn a_desktop_drop_replaces_a_viewer_on_another_server(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("viewer.file"), cx);
+        let (mut pane, mut cx) = Pane::open_surface(on_another_machine, Some("viewer.file"), cx);
+        let cx = &mut cx;
         fs::write(pane.desktop.path().join(PHOTO), "Uploaded photo marker").unwrap();
         fs::write(
             pane.desktop.path().join("ignored.txt"),
@@ -1209,7 +1220,8 @@ mod tests {
 
     #[gpui::test]
     fn what_is_dropped_on_a_terminal_of_another_server_is_copied_there(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open(on_another_machine, cx);
+        let (mut pane, mut cx) = Pane::open(on_another_machine, cx);
+        let cx = &mut cx;
         fs::write(pane.desktop.path().join(PHOTO), "a photo").unwrap();
         let notes = pane.desktop.path().join("my notes");
         fs::create_dir_all(notes.join("deep")).unwrap();
@@ -1234,7 +1246,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drop_that_cannot_be_copied_says_why_and_pastes_nothing(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open(on_another_machine, cx);
+        let (mut pane, mut cx) = Pane::open(on_another_machine, cx);
+        let cx = &mut cx;
         fs::write(pane.desktop.path().join("here"), "here").unwrap();
         let before = pane.text();
 
@@ -1261,7 +1274,8 @@ mod tests {
 
     #[gpui::test]
     fn an_image_pasted_in_a_terminal_of_another_server_is_sent_to_it(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open(on_another_machine, cx);
+        let (mut pane, mut cx) = Pane::open(on_another_machine, cx);
+        let cx = &mut cx;
         let image = pane.desktop.path().join("image.png");
         fs::write(&image, "pixels").unwrap();
         pane.view.update(cx, |view, cx| {
@@ -1278,7 +1292,8 @@ mod tests {
 
     #[gpui::test]
     fn what_is_dropped_on_a_terminal_of_this_machine_stays_where_it_is(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open(|server| server.endpoint.as_path().into(), cx);
+        let (mut pane, mut cx) = Pane::open(|server| server.endpoint.as_path().into(), cx);
+        let cx = &mut cx;
         fs::write(pane.desktop.path().join(PHOTO), "a photo").unwrap();
         pane.drop_from_the_desktop(&[PHOTO], cx);
         let folder = pane.desktop.path().file_name().unwrap().to_owned();
@@ -1293,7 +1308,8 @@ mod tests {
     fn an_invisible_character_or_a_broken_link_of_this_machine_is_still_pasted(
         cx: &mut TestAppContext,
     ) {
-        let (mut pane, cx) = Pane::open(|server| server.endpoint.as_path().into(), cx);
+        let (mut pane, mut cx) = Pane::open(|server| server.endpoint.as_path().into(), cx);
+        let cx = &mut cx;
         let desktop = pane.desktop.path();
         let hidden = "a\u{202e}b";
         fs::write(desktop.join(hidden), "").unwrap();
@@ -1317,14 +1333,15 @@ mod tests {
     fn a_server_that_takes_no_files_is_told_instead_of_pasting_a_path_of_this_machine(
         cx: &mut TestAppContext,
     ) {
-        let (pane, cx) = Pane::open(on_another_machine, cx);
+        let (pane, mut cx) = Pane::open(on_another_machine, cx);
+        let cx = &mut cx;
         let before = pane.text();
         let given = Given::Paths(vec![pane.desktop.path().join("here")]);
         pane.view.update(cx, |view, cx| {
             assert!(view.terminal.names_files_elsewhere());
             view.paste_paths_here(&given, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*pane.notices.borrow(), [SERVER_TOO_OLD]);
         assert_eq!(pane.text(), before);
         pane.close(cx);

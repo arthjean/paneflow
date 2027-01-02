@@ -1514,7 +1514,7 @@ mod tests {
     ) -> (
         gpui::Entity<Harness>,
         Rc<RefCell<Vec<&'static str>>>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         harness_in(cx, size(px(800.), px(600.)), Placement::TopLeft)
     }
@@ -1522,13 +1522,13 @@ mod tests {
     fn harness_with(
         cx: &mut TestAppContext,
         build: fn() -> ActionMenu<&'static str>,
-    ) -> &mut VisualTestContext {
-        let (view, _, cx) = harness(cx);
-        view.update(cx, |view, cx| {
+    ) -> VisualTestContext {
+        let (view, _, mut cx) = harness(cx);
+        view.update(&mut cx, |view, cx| {
             view.build = build;
             cx.notify();
         });
-        redraw(cx);
+        redraw(&mut cx);
         cx
     }
 
@@ -1539,11 +1539,11 @@ mod tests {
     ) -> (
         gpui::Entity<Harness>,
         Rc<RefCell<Vec<&'static str>>>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         let picked = Rc::new(RefCell::new(Vec::new()));
         let shared = picked.clone();
-        let (view, cx) = cx.add_window_view(move |_, cx| Harness {
+        let (view, mut cx) = cx.add_window_view(move |_, cx| Harness {
             open: false,
             picked: shared,
             outer: cx.focus_handle(),
@@ -1555,19 +1555,19 @@ mod tests {
             let outer = view.read(cx).outer.clone();
             window.focus(&outer, cx);
         });
-        redraw(cx);
-        view.update(cx, |view, cx| {
+        redraw(&mut cx);
+        view.update(&mut cx, |view, cx| {
             view.open = true;
             cx.notify();
         });
-        redraw(cx);
+        redraw(&mut cx);
         (view, picked, cx)
     }
 
     fn redraw(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
 
@@ -1577,7 +1577,8 @@ mod tests {
 
     #[gpui::test]
     fn checks_and_chevrons_share_the_end_column_at_the_row_inset(cx: &mut TestAppContext) {
-        let cx = harness_with(cx, with_a_switch);
+        let mut cx = harness_with(cx, with_a_switch);
+        let cx = &mut cx;
         let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
             cx.debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{selector} is drawn"))
@@ -1628,7 +1629,8 @@ mod tests {
 
     #[gpui::test]
     fn typing_filters_the_rows_and_enter_runs_the_first_match(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.build = six_items;
             cx.notify();
@@ -1651,7 +1653,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_clears_the_query_before_it_closes_the_menu(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.build = six_items;
             cx.notify();
@@ -1675,7 +1678,8 @@ mod tests {
 
     #[gpui::test]
     fn alt_and_a_letter_runs_a_mnemonic_in_a_searchable_menu(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.build = six_items;
             cx.notify();
@@ -1692,7 +1696,8 @@ mod tests {
 
     #[gpui::test]
     fn an_open_menu_takes_focus_runs_a_mnemonic_and_gives_focus_back(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         assert!(!outer_focused(&view, cx), "the open menu holds focus");
         cx.simulate_keystrokes("r");
         redraw(cx);
@@ -1703,7 +1708,8 @@ mod tests {
 
     #[gpui::test]
     fn a_submenu_item_outside_the_parent_menu_reaches_its_handler(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         let parent = cx.debug_bounds("move").expect("submenu row is painted");
         cx.simulate_click(parent.center(), Modifiers::default());
         redraw(cx);
@@ -1723,7 +1729,8 @@ mod tests {
         window_size: gpui::Size<gpui::Pixels>,
         placement: Placement,
     ) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
-        let (_, _, cx) = harness_in(cx, window_size, placement);
+        let (_, _, mut cx) = harness_in(cx, window_size, placement);
+        let cx = &mut cx;
         cx.simulate_keystrokes("m");
         redraw(cx);
         let parent = cx.debug_bounds("move").expect("submenu row is painted");
@@ -1799,7 +1806,8 @@ mod tests {
 
     #[gpui::test]
     fn the_keyboard_walks_into_a_submenu_and_back(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("m");
         redraw(cx);
         assert!(cx.debug_bounds("left").is_some(), "m opens the submenu");
@@ -1814,7 +1822,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_and_a_press_outside_dismiss_without_running_anything(cx: &mut TestAppContext) {
-        let (view, picked, cx) = harness(cx);
+        let (view, picked, mut cx) = harness(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape");
         redraw(cx);
         assert!(!view.read_with(cx, |view, _| view.open));

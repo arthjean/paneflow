@@ -22,7 +22,7 @@ fn stored(path: &Path) -> PaneFlowConfig {
     paneflow_config::loader::try_parse_and_validate(&text).expect("a valid config")
 }
 
-fn wait_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&mut Rig<'_>) -> bool) {
+fn wait_until(rig: &mut Rig, what: &str, done: impl Fn(&mut Rig) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done(rig) {
         assert!(
@@ -35,7 +35,7 @@ fn wait_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&mut Rig<'_>) -> bool
     }
 }
 
-fn shown_semantic_tokens(rig: &mut Rig<'_>) -> bool {
+fn shown_semantic_tokens(rig: &mut Rig) -> bool {
     let app = rig.app.clone();
     rig.cx
         .update(|_, cx| app.read(cx).cached_config.editor.semantic_tokens_enabled())
@@ -146,7 +146,7 @@ fn refuse_the_config(path: &Path) -> [crate::administrator_files::Restored; 2] {
 }
 
 #[cfg(windows)]
-fn offered(rig: &mut Rig<'_>) -> Vec<crate::ToastAction> {
+fn offered(rig: &mut Rig) -> Vec<crate::ToastAction> {
     let app = rig.app.clone();
     rig.cx.update(|_, cx| {
         let app = app.read(cx);
@@ -187,7 +187,7 @@ fn pin_a_setting_refused_for_lack_of_rights_names_the_file_and_copies_the_comman
     rig.act(|app, window, cx| app.run_toast_action(&actions[0], window, cx));
     let copied = rig
         .cx
-        .update(|_, cx| cx.read_from_clipboard())
+        .update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
         .and_then(|item| item.text())
         .expect("a copied command");
     let named = copied
@@ -234,7 +234,7 @@ fn pin_a_refused_theme_reset_names_the_file_once_until_a_save_succeeds(cx: &mut 
     }
     let path = write_config("{}");
     let mut rig = Rig::mount(cx);
-    let named = |rig: &mut Rig<'_>| {
+    let named = |rig: &mut Rig| {
         rig.toasts()
             .iter()
             .filter(|toast| toast.contains(&path.display().to_string()))

@@ -9,12 +9,12 @@ use crate::ui_primitives::squircle::take_continuous_fills;
 
 const WINDOW: (f32, f32) = (1400., 900.);
 
-struct Shell<'a> {
-    rig: Rig<'a>,
+struct Shell {
+    rig: Rig,
 }
 
-impl<'a> Shell<'a> {
-    fn mount(cx: &'a mut TestAppContext, tabs: usize) -> Self {
+impl Shell {
+    fn mount(cx: &mut TestAppContext, tabs: usize) -> Self {
         let mut rig = Rig::mount_rendered(cx);
         draw_the_window_controls_in_the_app();
         rig.cx.simulate_resize(size(px(WINDOW.0), px(WINDOW.1)));
@@ -39,7 +39,7 @@ impl<'a> Shell<'a> {
     fn settle(&mut self) {
         for _ in 0..3 {
             self.rig.cx.update(|window, _| window.refresh());
-            self.rig.cx.run_until_parked();
+            self.rig.cx.run_until_parked_with_frame();
         }
     }
 
@@ -74,7 +74,7 @@ impl<'a> Shell<'a> {
         self.rig.cx.update(|window, cx| {
             window.refresh();
             take_continuous_fills();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let fills = take_continuous_fills()
                 .into_iter()
                 .filter(|(bounds, ..)| bar.contains(&bounds.center()))
@@ -116,7 +116,7 @@ impl<'a> Shell<'a> {
         self.rig.cx.update(|window, cx| {
             window.refresh();
             take_continuous_fills();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let fills = take_continuous_fills()
                 .into_iter()
                 .filter(|(fill, ..)| *fill == card)
@@ -167,7 +167,7 @@ impl<'a> Shell<'a> {
         self.rig.cx.update(|window, cx| {
             window.refresh();
             take_continuous_fills();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             take_continuous_fills()
                 .into_iter()
                 .filter(|(fill, ..)| button.contains(&fill.center()))
@@ -181,7 +181,7 @@ impl<'a> Shell<'a> {
         self.rig.cx.update(|window, cx| {
             window.refresh();
             take_continuous_fills();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let hovered = take_continuous_fills()
                 .iter()
                 .any(|(fill, ..)| button.contains(&fill.center()));
@@ -211,7 +211,7 @@ impl<'a> Shell<'a> {
         for &at in &path[1..] {
             cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn release(&mut self, at: Point<Pixels>) {
@@ -519,19 +519,11 @@ fn pin_a_pane_held_over_a_tab_of_the_bar_opens_that_tab(cx: &mut TestAppContext)
     let pane = shell.bounds("pane-tab-0").center();
     let over = shell.bounds(&format!("strip-tab-{}", tabs[0])).center();
     shell.hold(&[pane, pane + point(px(20.), px(5.)), over]);
-    shell
-        .rig
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(500));
-    shell.rig.cx.run_until_parked();
+    shell.rig.cx.advance_clock(Duration::from_millis(500));
+    shell.rig.cx.run_until_parked_with_frame();
     assert_eq!(shell.active_tab(), tabs[1], "a short stop changes nothing");
-    shell
-        .rig
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(300));
-    shell.rig.cx.run_until_parked();
+    shell.rig.cx.advance_clock(Duration::from_millis(300));
+    shell.rig.cx.run_until_parked_with_frame();
     assert_eq!(shell.active_tab(), tabs[0]);
 }
 

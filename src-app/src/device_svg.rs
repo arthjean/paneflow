@@ -101,7 +101,7 @@ fn parsed_tree(path: &'static str) -> Option<Arc<resvg::usvg::Tree>> {
             .entry(path)
             .or_insert_with(|| {
                 let data = crate::assets::Assets::get(path)?.data;
-                resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
+                resvg::usvg::Tree::from_data(&data, &Default::default(), &Default::default())
                     .map(Arc::new)
                     .inspect_err(|error| log::warn!("device svg {path}: {error}"))
                     .ok()
@@ -111,12 +111,12 @@ fn parsed_tree(path: &'static str) -> Option<Arc<resvg::usvg::Tree>> {
 }
 
 pub(crate) fn rasterize_source(source: &str, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-    let options = resvg::usvg::Options {
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_string: Box::new(|path, _| {
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|path, options, _| {
                 let data = crate::assets::Assets::get(path)?.data.into_owned();
                 if path.ends_with(".svg") {
-                    let tree = resvg::usvg::Tree::from_data(&data, &Default::default());
+                    let tree = resvg::usvg::Tree::from_data(&data, options, &Default::default());
                     return tree.ok().map(resvg::usvg::ImageKind::SVG);
                 }
                 Some(resvg::usvg::ImageKind::WEBP(Arc::new(data)))
@@ -125,7 +125,7 @@ pub(crate) fn rasterize_source(source: &str, width: u32, height: u32) -> Option<
         },
         ..Default::default()
     };
-    let tree = resvg::usvg::Tree::from_str(source, &options)
+    let tree = resvg::usvg::Tree::from_str(source, &Default::default(), &resolvers)
         .inspect_err(|error| log::warn!("device svg: {error}"))
         .ok()?;
     rasterize(&tree, width, height)

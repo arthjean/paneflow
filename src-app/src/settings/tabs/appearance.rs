@@ -535,6 +535,10 @@ impl StripGlide {
                     true,
                 )
             }
+            gpui::ScrollDelta::Pages(pages) => {
+                let along = if pages.x != 0. { pages.x } else { pages.y };
+                (-along * f32::from(handle.bounds().size.width), true)
+            }
             gpui::ScrollDelta::Pixels(pixels) => {
                 if pixels.x.abs() <= pixels.y.abs() {
                     return false;
@@ -958,12 +962,12 @@ mod tests {
         gpui::ScrollHandle,
         gpui::ScrollHandle,
         StripGlide,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let page = gpui::ScrollHandle::new();
         let strip = gpui::ScrollHandle::new();
         let glide = StripGlide::default();
-        let (_view, cx) = cx.add_window_view({
+        let (_view, mut cx) = cx.add_window_view({
             let (page, strip, glide) = (page.clone(), strip.clone(), glide.clone());
             move |_, _| ThemeStripHarness {
                 page,
@@ -974,7 +978,7 @@ mod tests {
         });
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         (page, strip, glide, cx)
     }
@@ -991,7 +995,8 @@ mod tests {
     #[gpui::test]
     fn the_chosen_theme_wears_a_ring_the_strip_does_not_clip(cx: &mut gpui::TestAppContext) {
         let builds = crate::ui_primitives::squircle::squircle_builds();
-        let (_page, strip, _glide, cx) = strip_harness(cx);
+        let (_page, strip, _glide, mut cx) = strip_harness(cx);
+        let cx = &mut cx;
         let mut names = crate::theme::palettes_with_appearance(PaletteAppearance::Dark)
             .map(|palette| palette.name);
         let mut card = |name: Option<&str>| {
@@ -1024,7 +1029,8 @@ mod tests {
     fn a_wheel_notch_over_a_theme_strip_glides_it_forty_pixels_and_leaves_the_page(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (page, strip, glide, cx) = strip_harness(cx);
+        let (page, strip, glide, mut cx) = strip_harness(cx);
+        let cx = &mut cx;
         assert!(
             strip.max_offset().x > px(0.),
             "the dark themes overflow a 300 px card, so the strip can scroll"
@@ -1053,7 +1059,8 @@ mod tests {
 
     #[gpui::test]
     fn a_theme_strip_rests_and_glides_on_whole_device_pixels(cx: &mut gpui::TestAppContext) {
-        let (_page, strip, glide, cx) = strip_harness(cx);
+        let (_page, strip, glide, mut cx) = strip_harness(cx);
+        let cx = &mut cx;
         let scale = cx.update(|window, _| window.scale_factor());
         notch_over_the_strip(
             cx,
@@ -1079,7 +1086,8 @@ mod tests {
 
     #[gpui::test]
     fn notches_in_flight_add_up_from_the_target(cx: &mut gpui::TestAppContext) {
-        let (_page, strip, glide, cx) = strip_harness(cx);
+        let (_page, strip, glide, mut cx) = strip_harness(cx);
+        let cx = &mut cx;
         for _ in 0..2 {
             notch_over_the_strip(
                 cx,
@@ -1095,11 +1103,12 @@ mod tests {
     fn a_vertical_trackpad_swipe_over_a_theme_strip_scrolls_the_page(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (page, strip, glide, cx) = strip_harness(cx);
+        let (page, strip, glide, mut cx) = strip_harness(cx);
+        let cx = &mut cx;
         notch_over_the_strip(cx, gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-60.))));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         assert!(!glide.is_moving());
         assert_eq!(strip_scrolled(&strip), 0.);
@@ -1108,7 +1117,8 @@ mod tests {
 
     #[gpui::test]
     fn a_sideways_trackpad_swipe_moves_a_theme_strip_at_once(cx: &mut gpui::TestAppContext) {
-        let (page, strip, glide, cx) = strip_harness(cx);
+        let (page, strip, glide, mut cx) = strip_harness(cx);
+        let cx = &mut cx;
         notch_over_the_strip(cx, gpui::ScrollDelta::Pixels(gpui::point(px(-25.), px(0.))));
         assert!(!glide.is_moving(), "a trackpad drives the strip directly");
         assert_eq!(strip_scrolled(&strip), 25.);
@@ -1134,8 +1144,9 @@ mod tests {
     #[gpui::test]
     fn only_the_chosen_app_icon_wears_the_ring_of_a_theme_tile(cx: &mut gpui::TestAppContext) {
         let builds = crate::ui_primitives::squircle::squircle_builds();
-        let (_, cx) = cx.add_window_view(|_, _| AppIconCardsHarness);
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(|_, _| AppIconCardsHarness);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let painted = crate::ui_primitives::squircle::squircle_builds_since(builds);
         for (selector, chosen) in [
             ("app-icon-card-Nebula", false),

@@ -298,15 +298,16 @@ mod tests {
 
     fn shapes_and_paints_of_one_frame_at(phase: f32, cx: &mut gpui::TestAppContext) -> (u64, u64) {
         PINNED_PHASE.with(|pinned| pinned.set(Some(phase)));
-        let (view, cx) = cx.add_window_view(|_, _| ShimmerRow);
+        let (view, mut cx) = cx.add_window_view(|_, _| ShimmerRow);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(400.), px(80.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         view.update(cx, |_, cx| cx.notify());
         LINE_SHAPES.with(|count| count.set(0));
         GLYPH_PAINTS.with(|count| count.set(0));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         PINNED_PHASE.with(|pinned| pinned.set(None));
         (

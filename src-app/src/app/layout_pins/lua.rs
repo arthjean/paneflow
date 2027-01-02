@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -37,15 +38,15 @@ fn seen(home: &Path) -> Value {
     call(home, "action.invoke", json!({"name": "seen"}))["result"].clone()
 }
 
-pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContext) {
+pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, VisualTestContext) {
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             let ws_id = next_workspace_id_in(None);
@@ -56,7 +57,7 @@ pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut Visua
             app.focus_active_pane(window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     (app, cx)
 }
 
@@ -69,7 +70,7 @@ pub(super) fn pump_until(
     let deadline = Instant::now() + PATIENCE;
     loop {
         cx.update(|_, cx| app.update(cx, |app, cx| app.process_lua_config_frames(cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if cx.update(|_, cx| done(app.read(cx), cx)) {
             return;
         }
@@ -81,7 +82,7 @@ pub(super) fn pump_until(
 fn wait_for(what: &str, cx: &mut VisualTestContext, done: impl Fn() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done() {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -100,12 +101,12 @@ pub(super) fn open_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext
             app.command_palette_filter(query, cx);
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn close_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| app.update(cx, |app, cx| app.close_command_palette(window, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -114,7 +115,8 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
         return;
     }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
 
     open_palette(&app, cx, "");
     let built_in = entries(&app, cx);
@@ -126,7 +128,7 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
     for (idx, (node, (label, _))) in options.iter().zip(&built_in_split).enumerate() {
         assert_eq!(node.role(), gpui::accesskit::Role::ListBoxOption, "{label}");
         assert_eq!(node.label(), Some(label.as_str()));
-        assert_eq!(node.position_in_set(), Some(idx + 1), "{label}");
+        assert_eq!(node.position_in_set(), Some(idx), "{label}");
         assert_eq!(node.size_of_set(), Some(built_in_split.len()), "{label}");
         assert_eq!(node.is_selected(), Some(idx == 0), "{label}");
         assert!(
@@ -231,7 +233,7 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
     let deadline = Instant::now() + PATIENCE;
     while seen(&home)["origin"] != "key" {
         cx.update(|_, cx| app.update(cx, |app, cx| app.process_lua_config_frames(cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if Instant::now() >= deadline {
             let (reachable, actions, toasts) = cx.update(|_, cx| {
                 let app = app.read(cx);
@@ -271,7 +273,7 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
     });
     cx.simulate_keystrokes("ctrl-alt-shift-k");
     cx.simulate_keystrokes("ctrl-alt-shift-k");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let outage = cx.update(|_, cx| {
         app.read(cx)
             .toast_messages()
@@ -294,7 +296,8 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
         "paneflow.action{ name = 'ok', title = 'Ok', run = function() end }\nlocal x = = 1\n",
     )
     .expect("init.lua");
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the load error toast", |app, _| {
@@ -347,7 +350,8 @@ fn pin_a_stopped_client_script_shows_a_toast_in_its_own_window_only(cx: &mut Tes
         return;
     }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     let endpoint = crate::control_link::current_endpoint().expect("an endpoint");
@@ -385,7 +389,8 @@ fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppCont
     if super::ran_in_its_own_home(pin_the_window_lists_and_dispatches_its_built_in_actions) {
         return;
     }
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let tabs = |app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let app = app.read(cx);
@@ -420,7 +425,7 @@ fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppCont
         dispatched,
         Ok(json!({"dispatched": true, "name": "new_tab"}))
     );
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(tabs(&app, cx), before + 1, "the built-in action ran");
 
     let refused = super::perform(cx, "dispatch_action", json!({"name": "no_such_action"}))
@@ -441,7 +446,8 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
     let path = paneflow_home::config_path_in(&home);
     let original = std::fs::read(&path).ok();
     cx.update(crate::keybindings::register_editing_keys);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "initial shortcuts", |app, _| {
@@ -465,7 +471,7 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
     );
     for stroke in ["ctrl-enter", "shift-enter"] {
         cx.simulate_keystrokes(stroke);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|_, cx| {
             let app = app.read(cx);
             assert_eq!(app.recording_shortcut, Some("new_tab"));
@@ -476,7 +482,7 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
             );
         });
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|_, cx| {
             let app = app.read(cx);
             assert!(app.recording_shortcut.is_none());
@@ -500,7 +506,7 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
     close_palette(&app, cx);
     cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
     cx.simulate_keystrokes(key);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         let view = app.read(cx).focused_terminal(cx).unwrap();
         let keys = view.read(cx).terminal.queued_key_input_for_test();
@@ -526,7 +532,8 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
     }
     let home = paneflow_home::paneflow_home().unwrap();
     cx.update(crate::keybindings::register_editing_keys);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the keymap", |app, _| {
@@ -535,22 +542,23 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
     let terminal = cx.update(|_, cx| app.read(cx).focused_terminal(cx).unwrap());
     open_palette(&app, cx, "");
     cx.simulate_keystrokes("a");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         cx.update(|_, cx| app.read(cx).command_palette_query_seen.clone()),
         "a"
     );
+    let window = cx
+        .application_handle()
+        .open_window(
+            gpui::WindowOptions {
+                focus: false,
+                ..crate::frame_policy::paced_window_options()
+            },
+            |_, cx| cx.new(|_| gpui::EmptyView),
+        )
+        .unwrap();
     let second = cx.update(|_, cx| {
         let second = cx.new(|cx| PaneFlowApp::start(Startup::Conformance, cx));
-        let window = cx
-            .open_window(
-                gpui::WindowOptions {
-                    focus: false,
-                    ..crate::frame_policy::paced_window_options()
-                },
-                |_, cx| cx.new(|_| gpui::EmptyView),
-            )
-            .unwrap();
         second.update(cx, |app, _| {
             app.lua_config.window = Some(window.into());
             app.start_lua_config_stream();
@@ -563,7 +571,7 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
         terminal.read(cx).terminal.font_size_override.is_some()
     });
     cx.update(|_, cx| second.update(cx, |app, cx| app.process_lua_config_frames(cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         cx.update(|_, cx| terminal.read(cx).terminal.font_size_override),
         Some(expected)
@@ -581,7 +589,7 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
             app.open_diff_file_tab(file, window, cx);
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.update(|window, _| {
         gpui::KeyBindingContextPredicate::parse("CodeEditor")
             .unwrap()
@@ -600,7 +608,7 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
         Some(expected + 1.)
     );
     cx.update(|_, cx| second.update(cx, |app, cx| app.process_lua_config_frames(cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.update(|_, cx| second.read(cx).settings_section.is_none()));
     assert_eq!(
         cx.update(|_, cx| terminal.read(cx).terminal.font_size_override),
@@ -616,7 +624,8 @@ fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAp
     }
     let home = paneflow_home::paneflow_home().unwrap();
     cx.update(crate::keybindings::register_editing_keys);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the keymap", |app, _| {
@@ -624,7 +633,7 @@ fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAp
     });
     let terminal = cx.update(|_, cx| app.read(cx).focused_terminal(cx).unwrap());
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::ToggleSearch), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.update(|_, cx| terminal.read(cx).search_active()));
     let press = |key: &str, cx: &mut VisualTestContext| {
         let stroke = crate::keybindings::parse_keystroke(key).unwrap();
@@ -655,7 +664,8 @@ fn pin_escape_closes_the_find_bar_from_the_field_and_from_the_terminal(cx: &mut 
     }
     let home = paneflow_home::paneflow_home().unwrap();
     cx.update(crate::keybindings::register_editing_keys);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the keymap", |app, _| {
@@ -668,7 +678,7 @@ fn pin_escape_closes_the_find_bar_from_the_field_and_from_the_terminal(cx: &mut 
     };
 
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::ToggleSearch), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input("a");
     assert!(escape(cx));
     pump_until(&app, cx, "Escape in the field", |_, cx| {
@@ -676,11 +686,11 @@ fn pin_escape_closes_the_find_bar_from_the_field_and_from_the_terminal(cx: &mut 
     });
 
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::ToggleSearch), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         let shell = gpui::Focusable::focus_handle(terminal.read(cx), cx);
         shell.focus(window, cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     assert!(cx.update(|_, cx| terminal.read(cx).search_active()));
     escape(cx);
@@ -705,7 +715,8 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
     let original = std::fs::read(&path).ok();
     cx.update(crate::keybindings::register_editing_keys);
     let secondary = cx.read(gpui::Modifiers::secondary_key);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let terminal = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             let ws_id = next_workspace_id_in(None);
@@ -717,7 +728,7 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
             terminal
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.set_global(AZERTY[0]);
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
@@ -820,7 +831,7 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
                         }
                     })
                 });
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 assert_eq!(
                     cx.update(|window, _| window
                         .context_stack()
@@ -861,7 +872,7 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
     });
 
     cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let ctrl_alt = gpui::Modifiers {
         alt: true,
         ..gpui::Modifiers::control()
@@ -932,7 +943,7 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
     for keyboard in AZERTY {
         cx.set_global(keyboard);
         cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let before = cx.update(|_, cx| size(cx));
         cx.simulate_event(keyboard.press(2, secondary));
         pump_until(&app, cx, "a larger font", |_, cx| size(cx) == before + 1.);
@@ -997,7 +1008,8 @@ fn pin_settings_warn_before_taking_a_shortcut_of_init_lua(cx: &mut TestAppContex
          paneflow.bind('ctrl-alt-+', 'untitled')\n\
          paneflow.bind('ctrl-alt-shift-m', 'new_tab')\n";
     std::fs::write(&init_lua, script).expect("init.lua");
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the actions of init.lua", |app, _| {
@@ -1035,7 +1047,7 @@ fn pin_settings_warn_before_taking_a_shortcut_of_init_lua(cx: &mut TestAppContex
     while cx.debug_bounds("lua-shortcut").is_none() {
         assert!(Instant::now() < deadline, "the page never shows the row");
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -1112,7 +1124,8 @@ fn pin_settings_know_the_shortcuts_of_init_lua_on_azerty(cx: &mut TestAppContext
     )
     .expect("init.lua");
     let secondary = cx.read(gpui::Modifiers::secondary_key);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the actions of init.lua", |app, _| {
@@ -1158,7 +1171,8 @@ fn pin_unassigning_an_action_keeps_the_shortcut_init_lua_gave_away(cx: &mut Test
          paneflow.bind('secondary-shift-d', 'dev_layout')\n",
     )
     .expect("init.lua");
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the actions of init.lua", |app, _| {
@@ -1242,9 +1256,10 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
     std::fs::write(paneflow_home::init_lua_path_in(&home), INIT_LUA).unwrap();
     cx.update(crate::keybindings::register_editing_keys);
     cx.update(crate::install_macos_menu_action_fallbacks);
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     let label = |key: &str| crate::keybindings::format_keystroke(key);
@@ -1338,7 +1353,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
                     app.process_layout_client(cx);
                 })
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if cx.update(|_, cx| done(app.read(cx), cx)) {
                 return;
             }
@@ -1422,7 +1437,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
             .into_iter()
             .flat_map(|menu| menu.items)
             .find_map(|item| match item {
-                gpui::OwnedMenuItem::Action { name, .. } if name.starts_with(title) => Some(name),
+                gpui::MenuItem::Action { name, .. } if name.starts_with(title) => Some(name),
                 _ => None,
             })
             .unwrap()
@@ -1585,35 +1600,33 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         .into_iter()
         .flat_map(|menu| menu.items)
         .find_map(|item| match item {
-            gpui::OwnedMenuItem::Action { name, action, .. }
-                if name.starts_with("Close Workspace") =>
-            {
+            gpui::MenuItem::Action { name, action, .. } if name.starts_with("Close Workspace") => {
                 Some(action)
             }
             _ => None,
         })
         .unwrap();
-    let auxiliary = cx.update(|_, cx| {
-        cx.open_window(
+    let auxiliary = cx
+        .application_handle()
+        .open_window(
             gpui::WindowOptions {
                 focus: false,
                 ..crate::frame_policy::paced_window_options()
             },
             |_, cx| cx.new(|_| gpui::EmptyView),
         )
-        .unwrap()
-    });
+        .unwrap();
     cx.update(|_, cx| {
         auxiliary
             .update(cx, |_, window, _| window.activate_window())
             .unwrap();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         assert_eq!(cx.active_window(), Some(auxiliary.into()));
         cx.dispatch_action(close.as_ref());
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         cx.update(|_, cx| cx.active_window()),
         Some(auxiliary.into()),
@@ -1670,7 +1683,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
     cx.update(|window, cx| {
         app.update(cx, |app, _| app.tab_strip.close_sidebar());
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     let new_tab = cx
         .debug_bounds("tab-strip-new-tab")

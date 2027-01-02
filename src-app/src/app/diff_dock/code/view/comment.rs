@@ -936,7 +936,7 @@ mod tests {
     fn commenting(
         cx: &mut TestAppContext,
         rows: usize,
-    ) -> (gpui::Entity<CodeView>, &mut VisualTestContext) {
+    ) -> (gpui::Entity<CodeView>, VisualTestContext) {
         cx.update(|cx| {
             crate::widgets::text_input::register_keybindings(cx);
             crate::widgets::text_area::register_keybindings(cx);
@@ -950,15 +950,16 @@ mod tests {
             .read_with(cx, |view, _| view.comment_field())
             .expect("draft field");
         field.update(cx, |field, cx| field.set_value(text, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn a_draft_reserves_rows_below_its_last_line_and_takes_the_focus(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 200);
+        let (view, mut cx) = commenting(cx, 200);
+        let cx = &mut cx;
         let before = view.read_with(cx, |view, _| view.scroll.map().total_rows());
         view.update_in(cx, |view, window, cx| view.open_comment(3..6, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let rows = comment_block_rows(COMMENT_FIELD_MIN_ROWS);
         view.read_with(cx, |view, _| {
             let map = view.scroll.map();
@@ -1008,9 +1009,10 @@ mod tests {
 
     #[gpui::test]
     fn the_block_grows_with_the_text_up_to_its_cap(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 200);
+        let (view, mut cx) = commenting(cx, 200);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_comment(3..4, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let height = |cx: &mut VisualTestContext| {
             f32::from(
                 cx.debug_bounds("code-comment-block")
@@ -1039,9 +1041,10 @@ mod tests {
 
     #[gpui::test]
     fn the_commented_lines_wash_the_text_the_gutter_and_the_block_gutter(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 30);
+        let (view, mut cx) = commenting(cx, 30);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_comment(4..6, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let palette = comment_palette();
         let bands = view.read_with(cx, |view, _| view.comment_bands());
         let reaches: Vec<_> = bands
@@ -1071,15 +1074,16 @@ mod tests {
 
     #[gpui::test]
     fn scrolling_past_a_draft_stays_continuous(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 200);
+        let (view, mut cx) = commenting(cx, 200);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_comment(3..4, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let top_before = cx.debug_bounds("code-comment-block").expect("block").top();
         view.update(cx, |view, cx| {
             view.scroll.scroll_by_pixels(CODE_ROW_HEIGHT * 2.0);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let top_after = cx.debug_bounds("code-comment-block").expect("block").top();
         assert_eq!(f32::from(top_before - top_after), CODE_ROW_HEIGHT * 2.0);
         view.read_with(cx, |view, _| {
@@ -1092,12 +1096,13 @@ mod tests {
 
     #[gpui::test]
     fn escape_and_cancel_close_the_draft_and_return_the_focus(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 50);
+        let (view, mut cx) = commenting(cx, 50);
+        let cx = &mut cx;
         let rows = view.read_with(cx, |view, _| view.scroll.map().total_rows());
         view.update_in(cx, |view, window, cx| view.open_comment(2..3, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.comment_lines()), None);
         assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
         assert_eq!(
@@ -1106,24 +1111,25 @@ mod tests {
         );
 
         view.update_in(cx, |view, window, cx| view.open_comment(2..3, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let cancel = cx.debug_bounds("code-comment-cancel").expect("cancel");
         cx.simulate_click(cancel.center(), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.comment_lines()), None);
         assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
     }
 
     #[gpui::test]
     fn typing_in_the_draft_never_edits_the_file(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 20);
+        let (view, mut cx) = commenting(cx, 20);
+        let cx = &mut cx;
         let before = view.read_with(cx, |view, _| text_of(view));
         view.update_in(cx, |view, window, cx| view.open_comment(1..2, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_input("rename");
         cx.simulate_keystrokes("enter tab backspace");
         cx.simulate_input("this");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| text_of(view)), before);
         let typed = view
             .read_with(cx, |view, _| view.comment_field())
@@ -1134,15 +1140,16 @@ mod tests {
 
     #[gpui::test]
     fn the_draft_follows_its_lines_and_closes_when_they_are_all_deleted(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 20);
+        let (view, mut cx) = commenting(cx, 20);
+        let cx = &mut cx;
         let rows = view.read_with(cx, |view, _| view.scroll.map().total_rows());
         view.update_in(cx, |view, window, cx| view.open_comment(5..7, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection { anchor: 0, head: 0 };
             view.replace_text_in_range(None, "one\ntwo\n", window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(7..9)
@@ -1156,7 +1163,7 @@ mod tests {
             };
             view.replace_text_in_range(None, "", window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.comment_lines()), None);
         assert_eq!(
             view.read_with(cx, |view, _| view.scroll.map().total_rows()),
@@ -1168,7 +1175,8 @@ mod tests {
     fn the_gutter_button_appears_after_the_hover_delay_and_follows_the_line(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = commenting(cx, 50);
+        let (view, mut cx) = commenting(cx, 50);
+        let cx = &mut cx;
         let origin = view.read_with(cx, |view, _| view.scroll.bounds().origin);
         let gutter = |row: f32| {
             point(
@@ -1177,21 +1185,21 @@ mod tests {
             )
         };
         cx.simulate_mouse_move(gutter(2.), None, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_button_line()),
             None
         );
         assert!(cx.debug_bounds("code-comment-add").is_none());
-        cx.executor().advance_clock(GUTTER_HOVER_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(GUTTER_HOVER_DELAY);
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_button_line()),
             Some(2)
         );
         assert!(cx.debug_bounds("code-comment-add").is_some());
         cx.simulate_mouse_move(gutter(4.), None, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_button_line()),
             Some(4)
@@ -1201,7 +1209,7 @@ mod tests {
             None,
             Modifiers::default(),
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_button_line()),
             None
@@ -1210,7 +1218,8 @@ mod tests {
 
     #[gpui::test]
     fn the_gutter_button_spans_a_row_between_the_number_and_the_text(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 50);
+        let (view, mut cx) = commenting(cx, 50);
+        let cx = &mut cx;
         let origin = view.read_with(cx, |view, _| view.scroll.bounds().origin);
         let gutter_w = view.read_with(cx, |view, _| view.geometry.get().gutter_w);
         cx.simulate_mouse_move(
@@ -1218,8 +1227,8 @@ mod tests {
             None,
             Modifiers::default(),
         );
-        cx.executor().advance_clock(GUTTER_HOVER_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(GUTTER_HOVER_DELAY);
+        cx.run_until_parked_with_frame();
         let button = cx.debug_bounds("code-comment-add").expect("button");
         assert_eq!(f32::from(button.size.width), CODE_ROW_HEIGHT);
         assert_eq!(f32::from(button.size.height), CODE_ROW_HEIGHT);
@@ -1232,7 +1241,7 @@ mod tests {
             None,
             Modifiers::default(),
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_button_line()),
             Some(3),
@@ -1244,7 +1253,8 @@ mod tests {
     fn a_click_on_the_button_comments_one_line_and_a_drag_comments_the_range(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = commenting(cx, 50);
+        let (view, mut cx) = commenting(cx, 50);
+        let cx = &mut cx;
         let origin = view.read_with(cx, |view, _| view.scroll.bounds().origin);
         let gutter = |row: f32| {
             point(
@@ -1253,25 +1263,25 @@ mod tests {
             )
         };
         cx.simulate_mouse_move(gutter(2.), None, Modifiers::default());
-        cx.executor().advance_clock(GUTTER_HOVER_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(GUTTER_HOVER_DELAY);
+        cx.run_until_parked_with_frame();
         let button = cx
             .debug_bounds("code-comment-add")
             .expect("button")
             .center();
         cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(2..3)
         );
 
         view.update_in(cx, |view, window, cx| view.cancel_comment(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_mouse_move(gutter(1.), None, Modifiers::default());
-        cx.executor().advance_clock(GUTTER_HOVER_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(GUTTER_HOVER_DELAY);
+        cx.run_until_parked_with_frame();
         let button = cx
             .debug_bounds("code-comment-add")
             .expect("button")
@@ -1279,7 +1289,7 @@ mod tests {
         cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(gutter(4.), Some(MouseButton::Left), Modifiers::default());
         cx.simulate_mouse_up(gutter(4.), MouseButton::Left, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(1..5)
@@ -1294,7 +1304,8 @@ mod tests {
 
     #[gpui::test]
     fn comment_selection_covers_the_selected_lines(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 30);
+        let (view, mut cx) = commenting(cx, 30);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             let doc = view.document().expect("doc");
             view.selection = CodeSelection {
@@ -1304,7 +1315,7 @@ mod tests {
             assert_eq!(view.selection_lines(), Some(11..15));
             view.comment_selection(window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(11..15)
@@ -1317,7 +1328,8 @@ mod tests {
 
     #[gpui::test]
     fn the_comment_keystroke_comments_the_selection_or_the_caret_line(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 30);
+        let (view, mut cx) = commenting(cx, 30);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             let at = view.document().expect("doc").line_to_byte(6) + 1;
             view.selection = CodeSelection {
@@ -1326,9 +1338,9 @@ mod tests {
             };
             window.focus(&view.focus, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes(COMMENT_KEYSTROKE);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(6..7)
@@ -1337,7 +1349,8 @@ mod tests {
 
     #[gpui::test]
     fn sending_reports_the_range_the_text_and_the_quoted_lines(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 30);
+        let (view, mut cx) = commenting(cx, 30);
+        let cx = &mut cx;
         let events = Rc::new(RefCell::new(Vec::new()));
         let sink = events.clone();
         let _subscription = cx.update(|_, cx| {
@@ -1348,22 +1361,22 @@ mod tests {
             })
         });
         view.update_in(cx, |view, window, cx| view.open_comment(11..15, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes(crate::widgets::text_area::SUBMIT_KEYSTROKE);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(events.borrow().is_empty(), "an empty draft sends nothing");
         type_comment(&view, cx, "   \n ");
         let send = cx.debug_bounds("code-comment-send").expect("send").center();
         cx.simulate_click(send, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(events.borrow().is_empty(), "a blank draft sends nothing");
 
         type_comment(&view, cx, "merge these");
         cx.simulate_keystrokes(crate::widgets::text_area::SUBMIT_KEYSTROKE);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let send = cx.debug_bounds("code-comment-send").expect("send").center();
         cx.simulate_click(send, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let sent = events.borrow().clone();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0], sent[1]);
@@ -1385,32 +1398,33 @@ mod tests {
 
     #[gpui::test]
     fn a_second_draft_replaces_an_empty_one_and_asks_before_dropping_text(cx: &mut TestAppContext) {
-        let (view, cx) = commenting(cx, 30);
+        let (view, mut cx) = commenting(cx, 30);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_comment(2..3, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update_in(cx, |view, window, cx| view.open_comment(8..9, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(8..9)
         );
-        assert!(!cx.has_pending_prompt());
+        assert!(!cx.platform().has_pending_prompt());
 
         type_comment(&view, cx, "keep me");
         view.update_in(cx, |view, window, cx| view.open_comment(12..13, window, cx));
-        cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Keep");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
+        assert!(cx.platform().has_pending_prompt());
+        cx.platform().simulate_prompt_answer("Keep");
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(8..9)
         );
 
         view.update_in(cx, |view, window, cx| view.open_comment(12..13, window, cx));
-        cx.run_until_parked();
-        cx.simulate_prompt_answer("Replace");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
+        cx.platform().simulate_prompt_answer("Replace");
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| view.comment_lines()),
             Some(12..13)

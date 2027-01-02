@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use paneflow_tray::{Bar, Glyph, Pixels};
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::{Options, Resolvers, Tree};
 
 const WHITE: &[u8] = include_bytes!("../../assets/icons/tray/white.svg");
 const BLACK: &[u8] = include_bytes!("../../assets/icons/tray/black.svg");
@@ -13,8 +13,10 @@ const DOT_GAP: f32 = 0.09;
 
 fn logo(bar: Bar) -> Option<&'static Tree> {
     static TREES: OnceLock<[Option<Tree>; 2]> = OnceLock::new();
-    let trees = TREES
-        .get_or_init(|| [WHITE, BLACK].map(|svg| Tree::from_data(svg, &Options::default()).ok()));
+    let trees = TREES.get_or_init(|| {
+        [WHITE, BLACK]
+            .map(|svg| Tree::from_data(svg, &Options::default(), &Resolvers::default()).ok())
+    });
     match bar {
         Bar::Dark => trees[0].as_ref(),
         Bar::Light => trees[1].as_ref(),
@@ -23,7 +25,7 @@ fn logo(bar: Bar) -> Option<&'static Tree> {
 
 pub(super) fn paint(glyph: Glyph, bar: Bar, side: u32) -> Option<Pixels> {
     let tree = logo(bar)?;
-    let drawn = tree.root().abs_bounding_box();
+    let drawn = tree.root().abs_bounding_box()?;
     let room = side as f32;
     let scale = room / drawn.width().max(drawn.height());
     let place = |start: f32, length: f32| (room - length * scale) / 2. - start * scale;

@@ -3,7 +3,7 @@ use gpui::Modifiers;
 use super::*;
 use crate::app::layout_bridge::sync::{Incoming, RemoteWorkspace};
 
-impl Lab<'_> {
+impl Lab {
     fn detach(&mut self, pane: u64) -> u64 {
         let surface = self.surface_of(pane);
         call(
@@ -22,17 +22,17 @@ impl Lab<'_> {
     }
 
     pub(super) fn painted(&mut self, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
-        self.app.update(self.cx, |_, cx| cx.notify());
-        self.cx.run_until_parked();
+        self.app.update(&mut self.cx, |_, cx| cx.notify());
+        self.cx.run_until_parked_with_frame();
         let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        self.cx.update(|window, cx| window.draw(cx));
         self.cx.debug_bounds(selector)
     }
 
     pub(super) fn click(&mut self, selector: &str) {
         let target = self.painted(selector).expect(selector).center();
         self.cx.simulate_click(target, Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn ask_to_close(&mut self) {
@@ -40,11 +40,11 @@ impl Lab<'_> {
         self.cx.update(|window, cx| {
             app.update(cx, |app, cx| app.close_shown_workspace(window, cx));
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn closes_sent(&mut self) -> usize {
-        self.app.read_with(self.cx, |app, _| {
+        self.app.read_with(&self.cx, |app, _| {
             let sent = app.remote_hosts.hosts[0].sync.changes_sent();
             sent.iter()
                 .filter(|change| *change == "close_workspace")
@@ -148,12 +148,12 @@ fn closing_a_workspace_of_another_server_names_its_detached_terminals_first(
     assert!(lab.painted("selection-close-detached").is_some());
     assert_eq!(lab.closes_sent(), 0);
     lab.cx.simulate_keystrokes("escape");
-    lab.cx.run_until_parked();
+    lab.cx.run_until_parked_with_frame();
     assert!(lab.painted("selection-close-detached").is_none());
 
     let first = lab.shown_panes()[0];
     let target = lab.terminal_of(first).entity_id().as_u64();
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         let host = &mut app.remote_hosts.hosts[0];
         let asked = host.receive(Incoming::RemoteAction {
             target,
@@ -192,7 +192,7 @@ fn a_server_that_does_not_send_its_detached_terminals_closes_a_workspace_as_befo
     let second = lab.shown_panes()[1];
     let surface = lab.detach(second);
     let workspace = lab.workspace;
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         let host = &mut app.remote_hosts.hosts[0];
         let view = host.sync.views.get_mut(&workspace).unwrap();
         view.layout.0.remove("detached");

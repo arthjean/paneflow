@@ -1,13 +1,16 @@
 # GPUI upgrades and controls
 
-## Updating Zed
+## Updating GPUI
 
-Pin every `zed-industries/zed` dependency in `src-app/Cargo.toml`, including
-dev-dependencies, to the same revision. Other repositories such as
-`tree-sitter-cpp` and `wgpu` have independent pins. Keep `font-kit` enabled
-on `gpui_platform` for macOS or glyph bitmaps render empty.
+Pin every `zed-industries/gpui` dependency in `src-app/Cargo.toml`, including
+dev-dependencies, and in the manifests of the vendored GPUI crates to the same
+revision. Read `release_notes/` in the GPUI repository for the changes between
+the two revisions. Other repositories such as `tree-sitter-cpp` have
+independent pins. Keep `font-kit` enabled on `gpui_platform` for macOS or
+glyph bitmaps render empty.
 
-Re-vendor `vendor/gpui_wgpu` and `vendor/gpui_linux` from that revision.
+Re-vendor `vendor/gpui_renderer_wgpu` and `vendor/gpui_platform_linux` from
+that revision.
 Update their manifests and reapply the changes listed in their headers.
 When the required cosmic-text version changes, refresh `vendor/cosmic-text`
 too. Cargo reports the old patch as unused.

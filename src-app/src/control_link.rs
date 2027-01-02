@@ -448,6 +448,7 @@ pub(crate) fn perform(payload: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt as _;
     use std::time::Instant;
 
     use paneflow_host::CreateSession;
@@ -584,15 +585,15 @@ mod tests {
         ) {}
     }
 
-    fn window_already_connected<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn window_already_connected(
+        cx: &mut gpui::TestAppContext,
         endpoint: &Path,
         history: paneflow_api::history::History,
     ) -> (
         Link,
         Receiver<LinkEvent>,
         gpui::Entity<crate::PaneFlowApp>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let mut hello = LinkHello::new(APP_KIND, "test", "1");
         hello.history = history;
@@ -613,7 +614,7 @@ mod tests {
             crate::PaneFlowApp::watch_server_revision(window, cx);
             crate::PaneFlowApp::start(crate::app::bootstrap::Startup::Conformance, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (link, events, app, cx)
     }
 
@@ -646,19 +647,20 @@ mod tests {
             }],
         )
         .expect("fixture history");
-        let (link, events, app, cx) = window_already_connected(cx, &server.endpoint, history);
+        let (link, events, app, mut cx) = window_already_connected(cx, &server.endpoint, history);
+        let cx = &mut cx;
         link.call("demo.newer", json!({}), WAIT)
             .expect_err("the server is too old for this action");
         heard(&events, |event| {
             matches!(event, LinkEvent::RevisionTooLow { .. })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));
         link.drop_connection_for_test();
         heard(&events, |event| {
             matches!(event, LinkEvent::Connected { resumed: true, .. })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             cx.update(|_, cx| app.read(cx).server_restart.is_some()),
             "reconnecting to the same old server closed a notice that is still true"
@@ -671,7 +673,7 @@ mod tests {
                 revision: needed,
             },
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             cx.update(|_, cx| app.read(cx).server_restart.is_none()),
             "a server new enough for the action left its notice open"
@@ -685,20 +687,21 @@ mod tests {
         cx.executor().allow_parking();
         let home = paneflow_home::paneflow_home().expect("isolated test home");
         let server = crate::test_server::TestServer::start(&home);
-        let (_window, _events, app, cx) = window_already_connected(
+        let (_window, _events, app, mut cx) = window_already_connected(
             cx,
             &server.endpoint,
             paneflow_api::history::History::shipped(),
         );
+        let cx = &mut cx;
         let mut hello = LinkHello::new(APP_KIND, "test", "1");
         let newer = hello.history.newest() + 1;
         hello.history =
             paneflow_api::history::History::new(newer, newer, vec![]).expect("fixture history");
         assert!(Link::open(&server.endpoint, hello, answer_event).is_err());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (sent, received) = channel();
         let link = Link::open(
             &server.endpoint,
@@ -710,14 +713,14 @@ mod tests {
         )
         .expect("compatible connection");
         received.recv_timeout(WAIT).expect("connected");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             cx.update(|_, cx| app.read(cx).server_restart.is_none()),
             "a new connection left a stale confirmation open"
         );
         for resumed in [true, false] {
             answer_event(&link, LinkEvent::NoCommonRevision);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));
             answer_event(
                 &link,
@@ -727,7 +730,7 @@ mod tests {
                     revision: paneflow_api::history::API_REVISION,
                 },
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert!(
                 cx.update(|_, cx| app.read(cx).server_restart.is_none()),
                 "a compatible reconnect left a stale notice open"
@@ -795,7 +798,7 @@ mod tests {
         });
         let deadline = Instant::now() + WAIT;
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if let Ok(answer) = answered.try_recv() {
                 return answer;
             }
@@ -821,8 +824,10 @@ mod tests {
             !served.is_empty(),
             "the server's own endpoint carries the home fingerprint"
         );
-        let (_app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-        cx.run_until_parked();
+        let (_app, mut cx) =
+            cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert_eq!(
             endpoints_named_after(&home),
             served,

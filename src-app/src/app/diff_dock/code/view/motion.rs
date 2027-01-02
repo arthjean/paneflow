@@ -348,7 +348,8 @@ mod tests {
 
     #[gpui::test]
     fn the_header_reads_the_caret_as_one_based_line_and_column(cx: &mut TestAppContext) {
-        let (editor, cx) = view(cx, "let foo = 1;\nbb\nlast line");
+        let (editor, mut cx) = view(cx, "let foo = 1;\nbb\nlast line");
+        let cx = &mut cx;
 
         editor.update_in(cx, |view, window, cx| {
             assert_eq!(view.cursor_line_column(), (1, 1));
@@ -369,7 +370,8 @@ mod tests {
             assert_eq!(view.cursor_line_column(), (3, 10), "end of `last line`");
         });
 
-        let (loading, cx) = view(cx, "");
+        let (loading, mut cx) = view(cx, "");
+        let cx = &mut cx;
         loading.update(cx, |view, _cx| {
             assert!(view.document().is_none());
             assert_eq!(view.cursor_line_column(), (1, 1));
@@ -378,7 +380,8 @@ mod tests {
 
     #[gpui::test]
     fn the_navigation_actions_walk_the_document(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "let foo = 1;\nbb\nlast line");
+        let (view, mut cx) = view(cx, "let foo = 1;\nbb\nlast line");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.right(&CeRight, window, cx);
@@ -405,7 +408,8 @@ mod tests {
 
     #[gpui::test]
     fn shift_extends_and_select_all_takes_the_document(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "abc\ndef");
+        let (view, mut cx) = view(cx, "abc\ndef");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.select_right(&CeSelectRight, window, cx);
@@ -424,7 +428,8 @@ mod tests {
 
     #[gpui::test]
     fn vertical_motion_restores_the_goal_column(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "aaaaaaa\nbb\ncccccccc");
+        let (view, mut cx) = view(cx, "aaaaaaa\nbb\ncccccccc");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.place_caret(5, false, cx);
@@ -437,7 +442,8 @@ mod tests {
 
     #[gpui::test]
     fn the_caret_clamps_and_a_new_caret_clears_the_selection(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "one\ntwo");
+        let (view, mut cx) = view(cx, "one\ntwo");
+        let cx = &mut cx;
 
         view.update(cx, |view, cx| {
             view.place_caret(9_999, false, cx);

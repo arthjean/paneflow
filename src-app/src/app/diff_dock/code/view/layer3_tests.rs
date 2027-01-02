@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -71,11 +72,11 @@ fn fake_config(enabled: bool, scenario: &str, project: &Project) -> PaneFlowConf
     config(enabled, &command, fake::args(scenario, &project.state))
 }
 
-fn open<'a>(
-    cx: &'a mut TestAppContext,
+fn open(
+    cx: &mut TestAppContext,
     config: PaneFlowConfig,
     project: &Project,
-) -> (Entity<CodeView>, &'a mut VisualTestContext) {
+) -> (Entity<CodeView>, VisualTestContext) {
     let trust = project.trust.clone();
     cx.update(move |cx| {
         crate::config_snapshot::publish(&config, cx);
@@ -90,7 +91,7 @@ fn open<'a>(
         view.set_workspace_root(Some(root));
         view
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     (view, cx)
 }
 
@@ -101,7 +102,7 @@ fn wait_until(
 ) {
     let deadline = Instant::now() + DEADLINE;
     loop {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if done(cx) {
             return;
         }
@@ -164,7 +165,7 @@ fn notice(view: &Entity<CodeView>, cx: &mut VisualTestContext) -> Option<ServerN
 }
 
 fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx));
 }
 
 fn type_at(view: &Entity<CodeView>, at: usize, text: &str, cx: &mut VisualTestContext) {
@@ -184,7 +185,8 @@ fn logged(state: &Path, method: &str) -> usize {
 fn tokens_from_the_server_color_a_field_and_a_local_with_their_own_roles(cx: &mut TestAppContext) {
     let project = project();
     let config = fake_config(true, "tokens", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "layer-3 tokens", |cx| has_layer3(&view, cx));
     let row = painted(&view, 1, cx);
     assert_eq!(color_at(&row, 8), role("variable"), "the local `total`");
@@ -205,7 +207,8 @@ fn an_edit_shifts_tokens_paints_none_on_edited_rows_then_the_next_response_repla
 ) {
     let project = project();
     let config = fake_config(true, "tokens", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "layer-3 tokens", |cx| has_layer3(&view, cx));
 
     type_at(&view, 0, "\n", cx);
@@ -235,7 +238,8 @@ fn a_crash_removes_layer_3_and_shows_a_stopped_banner_with_the_last_stderr_line(
 ) {
     let project = project();
     let config = fake_config(true, "tokens-then-crash", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "layer-3 tokens", |cx| has_layer3(&view, cx));
 
     type_at(&view, 0, "x", cx);
@@ -263,7 +267,8 @@ fn restart_starts_the_server_again_reopens_the_document_and_removes_the_banner(
 ) {
     let project = project();
     let config = fake_config(true, "crash-until-allowed", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "the crashed state", |cx| {
         matches!(server_state(&view, cx), Some(ServerState::Crashed { .. }))
     });
@@ -290,7 +295,8 @@ fn restart_starts_the_server_again_reopens_the_document_and_removes_the_banner(
 fn an_initialize_error_shows_a_failed_banner_with_the_message(cx: &mut TestAppContext) {
     let project = project();
     let config = fake_config(true, "init-error", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "the failed state", |cx| {
         matches!(server_state(&view, cx), Some(ServerState::Failed { .. }))
     });
@@ -304,7 +310,8 @@ fn an_initialize_error_shows_a_failed_banner_with_the_message(cx: &mut TestAppCo
 fn a_missing_server_is_named_once_per_root_in_a_session(cx: &mut TestAppContext) {
     let project = project();
     let config = config(true, "paneflow-no-such-language-server", Vec::new());
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     let banner = notice(&view, cx).expect("a missing banner");
     assert!(
         banner.text.contains("paneflow-no-such-language-server"),
@@ -324,7 +331,7 @@ fn a_missing_server_is_named_once_per_root_in_a_session(cx: &mut TestAppContext)
             view
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(notice(&other, cx), None, "the same root does not ask again");
     assert!(other.read_with(cx, |view, _| matches!(
         view.language_server_link(),
@@ -336,7 +343,8 @@ fn a_missing_server_is_named_once_per_root_in_a_session(cx: &mut TestAppContext)
 fn a_server_without_semantic_tokens_shows_no_banner_and_gets_no_request(cx: &mut TestAppContext) {
     let project = project();
     let config = fake_config(true, "no-tokens", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "the running state", |cx| {
         server_state(&view, cx) == Some(ServerState::Running)
     });
@@ -355,7 +363,8 @@ fn a_server_without_semantic_tokens_shows_no_banner_and_gets_no_request(cx: &mut
 fn turning_semantic_tokens_off_removes_layer_3_at_the_next_paint(cx: &mut TestAppContext) {
     let project = project();
     let config = fake_config(true, "tokens", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "layer-3 tokens", |cx| has_layer3(&view, cx));
 
     let off = fake_config(false, "tokens", &project);
@@ -380,7 +389,8 @@ fn turning_semantic_tokens_off_removes_layer_3_at_the_next_paint(cx: &mut TestAp
 fn with_semantic_tokens_off_an_edit_allocates_no_layer_3_storage(cx: &mut TestAppContext) {
     let project = project();
     let config = fake_config(false, "tokens", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     type_at(&view, 0, "// edit\n", cx);
     draw(cx);
     assert!(!has_layer3(&view, cx));
@@ -395,7 +405,8 @@ fn with_semantic_tokens_off_an_edit_allocates_no_layer_3_storage(cx: &mut TestAp
 fn tokens_for_an_older_revision_never_reach_the_layer_3_store(cx: &mut TestAppContext) {
     let project = project();
     let config = fake_config(true, "tokens", &project);
-    let (view, cx) = open(cx, config, &project);
+    let (view, mut cx) = open(cx, config, &project);
+    let cx = &mut cx;
     wait_until(cx, "layer-3 tokens", |cx| has_layer3(&view, cx));
     type_at(&view, 0, "\n", cx);
     let before = layer3(&view, 2, cx);

@@ -992,7 +992,7 @@ mod tests {
 
     fn focus_editor(view: &Entity<CodeView>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn type_query(view: &Entity<CodeView>, cx: &mut VisualTestContext, query: &str) {
@@ -1003,7 +1003,7 @@ mod tests {
                 input.focus_handle.focus(window, cx);
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         frame(view, cx);
     }
 
@@ -1020,14 +1020,15 @@ mod tests {
     #[gpui::test]
     fn secondary_f_opens_the_bar_prefilled_with_a_one_line_selection(cx: &mut TestAppContext) {
         setup(cx);
-        let (view, cx) = scrolled(cx, "/nonexistent/find.rs", &seventeen_alphas());
+        let (view, mut cx) = scrolled(cx, "/nonexistent/find.rs", &seventeen_alphas());
+        let cx = &mut cx;
         focus_editor(&view, cx);
         view.update(cx, |view, cx| {
             view.selection = CodeSelection { anchor: 4, head: 9 };
             cx.notify();
         });
         cx.simulate_keystrokes("secondary-f");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         frame(&view, cx);
         let (value, focused) = view.read_with(cx, |view, cx| {
             let find = view.find_bar().expect("secondary-f opened the bar");
@@ -1051,7 +1052,7 @@ mod tests {
             };
             view.open_find(&CeFind, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let value = view.read_with(cx, |view, cx| {
             view.find_bar().expect("open").query.read(cx).value()
         });
@@ -1061,7 +1062,8 @@ mod tests {
     #[gpui::test]
     fn typing_highlights_every_match_and_counts_them(cx: &mut TestAppContext) {
         setup(cx);
-        let (view, cx) = scrolled(cx, "/nonexistent/count.rs", &seventeen_alphas());
+        let (view, mut cx) = scrolled(cx, "/nonexistent/count.rs", &seventeen_alphas());
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(view.document().expect("doc").line_to_byte(2));
             view.open_find(&CeFind, window, cx);
@@ -1089,22 +1091,23 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         setup(cx);
-        let (view, cx) = scrolled(cx, "/nonexistent/step.rs", &seventeen_alphas());
+        let (view, mut cx) = scrolled(cx, "/nonexistent/step.rs", &seventeen_alphas());
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_find(&CeFind, window, cx));
         type_query(&view, cx, "alpha");
         assert_eq!(status(&view, cx), "1 of 17");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(status(&view, cx), "2 of 17");
         let selected = view.read_with(cx, |view, _| view.selection());
         let line = view.read_with(cx, |view, _| view.document().expect("doc").line_to_byte(1));
         assert_eq!(selected, line + 4..line + 9, "the match is selected");
         cx.simulate_keystrokes("shift-enter shift-enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(status(&view, cx), "17 of 17", "previous wraps around");
         let text_before = view.read_with(cx, |view, _| super::super::tests::text_of(view));
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(view.read_with(cx, |view, _| view.find_bar().is_none()));
         let focus = view.read_with(cx, |view, _| view.focus.clone());
         assert!(cx.update(|window, _| focus.is_focused(window)));
@@ -1118,24 +1121,26 @@ mod tests {
     #[gpui::test]
     fn match_case_and_regex_toggles_change_the_matches(cx: &mut TestAppContext) {
         setup(cx);
-        let (view, cx) = scrolled(cx, "/nonexistent/toggles.rs", "Alpha alpha\nbeta 12\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/toggles.rs", "Alpha alpha\nbeta 12\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_find(&CeFind, window, cx));
         type_query(&view, cx, "alpha");
         assert_eq!(status(&view, cx), "1 of 2");
         view.update(cx, |view, cx| view.toggle_find_option(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(status(&view, cx), "1 of 1");
         type_query(&view, cx, "\\d+");
         assert_eq!(status(&view, cx), "No results", "a plain query is literal");
         view.update(cx, |view, cx| view.toggle_find_option(true, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(status(&view, cx), "1 of 1");
     }
 
     #[gpui::test]
     fn an_invalid_regex_shows_the_parser_message_and_highlights_nothing(cx: &mut TestAppContext) {
         setup(cx);
-        let (view, cx) = scrolled(cx, "/nonexistent/bad.rs", "(a) (b)\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/bad.rs", "(a) (b)\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             view.open_find(&CeFind, window, cx);
             view.toggle_find_option(true, cx);
@@ -1154,7 +1159,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         setup(cx);
-        let (view, cx) = scrolled(cx, "/nonexistent/replace.rs", "foo foo\nfoo\n");
+        let (view, mut cx) = scrolled(cx, "/nonexistent/replace.rs", "foo foo\nfoo\n");
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             view.open_find(&CeFind, window, cx);
             view.toggle_replace_row(window, cx);
@@ -1165,7 +1171,7 @@ mod tests {
         });
         cx.update(|_, cx| replacement.update(cx, |input, cx| input.set_value("bar", cx)));
         view.update(cx, |view, cx| view.replace_current(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         frame(&view, cx);
         assert_eq!(
             view.read_with(cx, |view, _| super::super::tests::text_of(view)),
@@ -1178,7 +1184,7 @@ mod tests {
         );
 
         view.update(cx, |view, cx| view.replace_all(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| super::super::tests::text_of(view)),
             "bar bar\nbar\n"
@@ -1198,7 +1204,8 @@ mod tests {
             "{}\nfoo\n",
             "x".repeat(super::super::super::load::MAX_LINE_CHARS + 1)
         );
-        let (view, cx) = scrolled(cx, "/nonexistent/ro.json", &giant);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/ro.json", &giant);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| {
             view.open_find(&CeFind, window, cx);
             view.toggle_replace_row(window, cx);
@@ -1209,7 +1216,7 @@ mod tests {
             assert!(!view.find_bar().expect("open").replace_open);
         });
         view.update(cx, |view, cx| view.replace_all(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |view, _| super::super::tests::text_of(view)),
             giant
@@ -1220,17 +1227,18 @@ mod tests {
     fn a_colon_line_number_goes_to_that_line_or_the_last_one(cx: &mut TestAppContext) {
         setup(cx);
         let text: String = (0..300).map(|row| format!("row {row}\n")).collect();
-        let (view, cx) = scrolled(cx, "/nonexistent/goto.rs", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/goto.rs", &text);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_find(&CeFind, window, cx));
         type_query(&view, cx, ":120");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.cursor_row()), 119);
         let visible = view.read_with(cx, |view, _| view.visible_row_range());
         assert!(visible.contains(&119), "the line is revealed");
         type_query(&view, cx, ":99999");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let last = view.read_with(cx, |view, _| view.document().expect("doc").line_count() - 1);
         assert_eq!(view.read_with(cx, |view, _| view.cursor_row()), last);
     }
@@ -1239,11 +1247,12 @@ mod tests {
     fn stepping_to_a_match_clears_the_highlight_of_a_revealed_line(cx: &mut TestAppContext) {
         setup(cx);
         let text: String = (0..300).map(|row| format!("row {row}\n")).collect();
-        let (view, cx) = scrolled(cx, "/nonexistent/goto-then-find.rs", &text);
+        let (view, mut cx) = scrolled(cx, "/nonexistent/goto-then-find.rs", &text);
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_find(&CeFind, window, cx));
         type_query(&view, cx, ":120");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         frame(&view, cx);
         assert_eq!(
             view.read_with(cx, |view, _| view.revealed_lines()),
@@ -1251,7 +1260,7 @@ mod tests {
         );
         type_query(&view, cx, "row 250");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view.read_with(cx, |view, _| view.cursor_row()), 250);
         assert_eq!(
             view.read_with(cx, |view, _| view.revealed_lines()),
@@ -1263,12 +1272,13 @@ mod tests {
     #[gpui::test]
     fn a_newer_query_supersedes_a_search_still_in_flight(cx: &mut TestAppContext) {
         setup(cx);
-        let (view, cx) = view_named(
+        let (view, mut cx) = view_named(
             cx,
             "/nonexistent/flight.rs",
             "alpha beta\n",
             crate::app::diff_dock::code::highlight::HIGHLIGHT_FRAME_BUDGET,
         );
+        let cx = &mut cx;
         view.update_in(cx, |view, window, cx| view.open_find(&CeFind, window, cx));
         let input = view.read_with(cx, |view, _| view.find_bar().expect("open").query.clone());
         cx.update(|_, cx| {
@@ -1277,7 +1287,7 @@ mod tests {
             input.update(cx, |input, cx| input.set_value("beta", cx));
             view.update(cx, |view, cx| view.refresh_find(cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.read_with(cx, |view, _| {
             let find = view.find_bar().expect("open");
             assert_eq!(

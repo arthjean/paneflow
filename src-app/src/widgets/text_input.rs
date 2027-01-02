@@ -649,7 +649,10 @@ impl TextInput {
         window: &mut Window,
         _: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
         window.show_character_palette();
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
     }
 
     fn paste(&mut self, _: &TextInputPaste, window: &mut Window, cx: &mut Context<Self>) {
@@ -657,8 +660,8 @@ impl TextInput {
     }
 
     pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &single_line(&text), window, cx);
+        if let Some(item) = cx.read_clipboard(gpui::ClipboardKind::Standard) {
+            EntityInputHandler::paste(self, item, window, cx);
         }
     }
 
@@ -923,6 +926,12 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         self.marked_range = None;
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &single_line(&text), window, cx);
+        }
     }
 
     fn replace_text_in_range(
@@ -1421,30 +1430,41 @@ mod tests {
         }
     }
 
-    fn painted_input<'a>(
+    fn painted_input(
         text: &'static str,
         placeholder: &'static str,
-        cx: &'a mut gpui::TestAppContext,
-    ) -> (Entity<TextInput>, &'a mut gpui::VisualTestContext) {
-        let (host, cx) = cx.add_window_view(move |_window, cx| Host {
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<TextInput>, gpui::VisualTestContext) {
+        let (host, mut cx) = cx.add_window_view(move |_window, cx| Host {
             input: cx.new(|cx| TextInput::new(text, placeholder, cx)),
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
-        let input = host.read_with(cx, |host, _| host.input.clone());
+        let input = host.read_with(&cx, |host, _| host.input.clone());
         (input, cx)
     }
 
     #[gpui::test]
+    fn a_paste_from_the_system_stays_on_one_line(cx: &mut gpui::TestAppContext) {
+        let (input, mut cx) = painted_input("", "", cx);
+        input.update_in(&mut cx, |input, window, cx| {
+            let pasted = ClipboardItem::new_string("one\r\ntwo\nthree".to_owned());
+            EntityInputHandler::paste(input, pasted, window, cx);
+            assert_eq!(input.value(), "one two three");
+        });
+    }
+
+    #[gpui::test]
     fn a_masked_field_shows_and_exposes_only_dots(cx: &mut gpui::TestAppContext) {
-        let (input, cx) = painted_input("", "", cx);
+        let (input, mut cx) = painted_input("", "", cx);
+        let cx = &mut cx;
         input.update(cx, |input, cx| {
             input.set_masked(true, cx);
             input.set_value("h\u{e9} two", cx);
         });
         let node = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             input.update(cx, |input, cx| {
                 assert_eq!(input.text_for_range(0..3, &mut None, window, cx), None);
                 let element = input.render(window, cx).into_element();
@@ -1474,7 +1494,8 @@ mod tests {
 
     #[gpui::test]
     fn the_field_exposes_a_text_role_its_name_and_its_value(cx: &mut gpui::TestAppContext) {
-        let (input, cx) = painted_input("hello", "Search settings", cx);
+        let (input, mut cx) = painted_input("hello", "Search settings", cx);
+        let cx = &mut cx;
         let node = cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 let element = input.render(window, cx).into_element();
@@ -1508,7 +1529,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::accesskit::{Action, ActionData};
-        let (input, cx) = painted_input("old", "Search settings", cx);
+        let (input, mut cx) = painted_input("old", "Search settings", cx);
+        let cx = &mut cx;
         let advertised = cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 let element = input.render(window, cx).into_element();
@@ -1533,7 +1555,7 @@ mod tests {
                 cx,
             )
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(input.read_with(cx, |input, _| input.value()), "hello world");
         assert_eq!(
             input.read_with(cx, |input, _| input.selected_range.clone()),
@@ -1550,7 +1572,7 @@ mod tests {
                 cx,
             )
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(input.read_with(cx, |input, _| input.value()), "howdy world");
         assert_eq!(
             input.read_with(cx, |input, _| input.selected_range.clone()),
@@ -1583,7 +1605,8 @@ mod tests {
     fn points_on_a_field_far_from_the_window_origin_map_to_the_characters_under_them(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (input, cx) = painted_input("d\u{e9}j\u{e0} vu \u{e9}t\u{e9}", "", cx);
+        let (input, mut cx) = painted_input("d\u{e9}j\u{e0} vu \u{e9}t\u{e9}", "", cx);
+        let cx = &mut cx;
         let (bounds, third, ninth) = input.read_with(cx, |input, _| {
             let layout = input.last_layout.as_ref().expect("a painted line");
             let byte = |chars: usize| {
@@ -1617,7 +1640,8 @@ mod tests {
 
     #[gpui::test]
     fn an_empty_field_has_no_character_under_any_point(cx: &mut gpui::TestAppContext) {
-        let (input, cx) = painted_input("", "Search", cx);
+        let (input, mut cx) = painted_input("", "Search", cx);
+        let cx = &mut cx;
         let bounds = input.read_with(cx, |input, _| input.last_bounds.expect("painted bounds"));
 
         let index = cx.update(|window, cx| {
@@ -1635,7 +1659,8 @@ mod tests {
 
     #[gpui::test]
     fn the_ime_follows_the_caret_without_a_preedit(cx: &mut gpui::TestAppContext) {
-        let (input, cx) = painted_input("hello world", "", cx);
+        let (input, mut cx) = painted_input("hello world", "", cx);
+        let cx = &mut cx;
         let caret = |input: &Entity<TextInput>, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 input.update(cx, |input, cx| {
@@ -1648,7 +1673,7 @@ mod tests {
         let redraw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
         };
         assert_eq!(
@@ -1677,7 +1702,8 @@ mod tests {
 
     #[gpui::test]
     fn a_typed_burst_undoes_in_one_step_and_redoes_back(cx: &mut gpui::TestAppContext) {
-        let (input, cx) = painted_input("", "", cx);
+        let (input, mut cx) = painted_input("", "", cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 for ch in ["d", "e", "v"] {
@@ -1697,7 +1723,8 @@ mod tests {
 
     #[gpui::test]
     fn word_motion_and_deletion_stop_at_word_starts(cx: &mut gpui::TestAppContext) {
-        let (input, cx) = painted_input("hello big world", "", cx);
+        let (input, mut cx) = painted_input("hello big world", "", cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 assert_eq!(input.previous_word_boundary(15), 10);

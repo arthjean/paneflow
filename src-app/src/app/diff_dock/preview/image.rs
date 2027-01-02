@@ -162,29 +162,19 @@ fn to_render_image(mut rgba: ::image::RgbaImage) -> DecodedImage {
     }
 }
 
-fn svg_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut fonts = resvg::usvg::fontdb::Database::new();
-            fonts.load_system_fonts();
-            Arc::new(fonts)
-        })
-        .clone()
+fn svg_fonts() -> &'static resvg::usvg::FontdbResolver {
+    static FONTS: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
+    FONTS.get_or_init(resvg::usvg::FontdbResolver::system)
 }
 
-pub(crate) fn svg_options() -> resvg::usvg::Options<'static> {
-    svg_options_with(svg_fontdb())
-}
-
-fn svg_options_with(fontdb: Arc<resvg::usvg::fontdb::Database>) -> resvg::usvg::Options<'static> {
-    let mut options = resvg::usvg::Options {
-        resources_dir: None,
-        fontdb,
-        ..Default::default()
-    };
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    options
+fn svg_resolvers(font: &dyn resvg::usvg::FontResolver) -> resvg::usvg::Resolvers<'_> {
+    resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+        font,
+    }
 }
 
 fn decode_svg(path: &Path, size: u64) -> Result<DecodedImage, ImageFailure> {
@@ -222,17 +212,17 @@ fn svg_source_within(data: &[u8], size: u64, limit: u64) -> Result<Cow<'_, [u8]>
 }
 
 pub(crate) fn rasterize_svg(data: &[u8], size: u64) -> Result<DecodedImage, ImageFailure> {
-    rasterize_svg_with(data, size, &svg_options())
+    rasterize_svg_with(data, size, &svg_resolvers(svg_fonts()))
 }
 
 fn rasterize_svg_with(
     data: &[u8],
     size: u64,
-    options: &resvg::usvg::Options<'_>,
+    resolvers: &resvg::usvg::Resolvers<'_>,
 ) -> Result<DecodedImage, ImageFailure> {
     let source = svg_source(data, size)?;
-    let tree =
-        resvg::usvg::Tree::from_data(&source, options).map_err(|_| ImageFailure::Unreadable)?;
+    let tree = resvg::usvg::Tree::from_data(&source, &Default::default(), resolvers)
+        .map_err(|_| ImageFailure::Unreadable)?;
     let intrinsic = tree.size();
     let (width, height) = (
         intrinsic.width().ceil().max(1.0),
@@ -671,6 +661,10 @@ impl Render for ImageView {
                         ScrollDelta::Lines(delta) => {
                             (delta.x * WHEEL_LINE_PX, delta.y * WHEEL_LINE_PX)
                         }
+                        ScrollDelta::Pages(delta) => {
+                            let (area_w, area_h) = this.area();
+                            (delta.x * area_w, delta.y * area_h)
+                        }
                     };
                     this.pan_by(-dx, -dy, cx);
                     cx.stop_propagation();
@@ -845,7 +839,8 @@ pub(crate) mod tests {
              <image width='20' height='10' xlink:href='{}'/></svg>",
             secret.display()
         );
-        let without_fonts = svg_options_with(Arc::new(resvg::usvg::fontdb::Database::new()));
+        let fonts = resvg::usvg::FontdbResolver::default();
+        let without_fonts = svg_resolvers(&fonts);
         let decoded =
             rasterize_svg_with(svg.as_bytes(), svg.len() as u64, &without_fonts).expect("svg");
         assert_eq!((decoded.width, decoded.height), (20, 10));

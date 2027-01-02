@@ -379,7 +379,9 @@ mod tests {
             )
         };
         let fill = theme.background;
-        let (pane, cx) = cx.add_window_view(|_, _| PaneCard(card(InterfaceStyle::Rounded), fill));
+        let (pane, mut cx) =
+            cx.add_window_view(|_, _| PaneCard(card(InterfaceStyle::Rounded), fill));
+        let cx = &mut cx;
         cx.simulate_resize(size(px(400.), px(200.)));
         for (style, radius) in [
             (
@@ -391,7 +393,7 @@ mod tests {
             pane.update(cx, |pane, _| pane.0 = card(style));
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let quads = window.painted_quads();
                 let glow = linear_gradient(
                     180.,
@@ -418,7 +420,7 @@ mod tests {
 
     #[gpui::test]
     fn only_a_dark_glass_card_paints_the_directional_inner_glow(cx: &mut TestAppContext) {
-        let (pane, cx) = cx.add_window_view(|_, _| {
+        let (pane, mut cx) = cx.add_window_view(|_, _| {
             PaneCard(
                 PaneAppearance {
                     style: InterfaceStyle::Classic,
@@ -430,6 +432,7 @@ mod tests {
                 black(),
             )
         });
+        let cx = &mut cx;
 
         for (style, glass, light, floating, expect_glow) in [
             (InterfaceStyle::Classic, false, false, false, false),
@@ -455,7 +458,7 @@ mod tests {
             cx.simulate_resize(size(px(400.), px(200.)));
             let quads = cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.painted_quads()
             });
             assert_eq!(
@@ -466,7 +469,7 @@ mod tests {
     }
     #[gpui::test]
     fn a_light_glass_rim_does_not_use_pixel_snapped_border_quads(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| {
+        let (_, mut cx) = cx.add_window_view(|_, _| {
             PaneCard(
                 PaneAppearance {
                     style: InterfaceStyle::Classic,
@@ -478,11 +481,12 @@ mod tests {
                 white(),
             )
         });
+        let cx = &mut cx;
 
         cx.simulate_resize(size(px(400.), px(200.)));
         let quads = cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.painted_quads()
         });
         assert!(!quads.iter().any(|quad| {
@@ -495,7 +499,7 @@ mod tests {
         use crate::window_chrome::veil::{Backdrop, BlurSupport};
         use paneflow_config::schema::BackgroundStyle;
 
-        let (pane, cx) = cx.add_window_view(|_, _| {
+        let (pane, mut cx) = cx.add_window_view(|_, _| {
             PaneCard(
                 PaneAppearance {
                     style: InterfaceStyle::Classic,
@@ -507,6 +511,7 @@ mod tests {
                 black(),
             )
         });
+        let cx = &mut cx;
 
         let theme = crate::theme::default_dark();
         for (style, expected) in [
@@ -522,7 +527,7 @@ mod tests {
             });
             let quads = cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.painted_quads()
             });
             assert!(

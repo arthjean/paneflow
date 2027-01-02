@@ -1004,20 +1004,21 @@ mod tests {
     fn a_fullscreen_round_trip_saves_the_windowed_size(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("window-state.json");
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, mut cx) = cx.add_window_view(|window, cx| {
             cx.observe_window_bounds(window, |_, window, _| record_windowed_size(window))
                 .detach();
             BoundsProbe
         });
+        let cx = &mut cx;
         let windowed = gpui::size(px(1000.), px(700.));
         let screen = gpui::size(px(1920.), px(1080.));
 
         cx.simulate_resize(windowed);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, _| window.toggle_fullscreen());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_resize(screen);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, _| {
             assert!(window.is_fullscreen());
             assert_eq!(windowed_bounds(window), None);
@@ -1029,9 +1030,9 @@ mod tests {
         assert_eq!((saved.size.width, saved.size.height), (1000., 700.));
 
         cx.update(|window, _| window.toggle_fullscreen());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_resize(windowed);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, _| {
             assert_eq!(
                 windowed_bounds(window).map(|bounds| bounds.size),

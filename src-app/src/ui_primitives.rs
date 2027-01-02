@@ -1622,18 +1622,19 @@ mod tests {
     #[gpui::test]
     fn spinners_turn_for_sixty_frames_without_rendering_their_view_again(cx: &mut TestAppContext) {
         let renders = Rc::new(Cell::new(0));
-        let (_view, cx) = cx.add_window_view({
+        let (_view, mut cx) = cx.add_window_view({
             let renders = renders.clone();
             move |_, _| SpinnersOnly { renders }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert_eq!(renders.get(), 1);
         for _ in 0..60 {
-            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.advance_clock(Duration::from_millis(16));
             cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
+                window.run_next_frame_callbacks(cx);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(
             renders.get(),
@@ -1648,16 +1649,17 @@ mod tests {
         let renders_for_view = renders.clone();
         let sibling_renders = Rc::new(Cell::new(0));
         let sibling_renders_for_view = sibling_renders.clone();
-        let (_view, cx) = cx.add_window_view(move |_, cx| SquircleHoverHarness {
+        let (_view, mut cx) = cx.add_window_view(move |_, cx| SquircleHoverHarness {
             renders: renders_for_view,
             sibling: cx.new(|_| HoverSibling {
                 renders: sibling_renders_for_view,
             }),
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(200.), px(100.)));
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_mouse_move(point(px(150.), px(80.)), cx);
+            window.draw(cx);
+            window.dispatch_mouse_move(point(px(150.), px(80.)), cx);
         });
 
         for (position, should_repaint) in [
@@ -1669,7 +1671,8 @@ mod tests {
         ] {
             let before = renders.get();
             let sibling_before = sibling_renders.get();
-            cx.update(|window, cx| window.simulate_mouse_move(position, cx));
+            cx.update(|window, cx| window.dispatch_mouse_move(position, cx));
+            cx.run_frame();
             assert_eq!(
                 renders.get() - before,
                 usize::from(should_repaint),
@@ -1709,12 +1712,13 @@ mod tests {
     fn circular_fills_and_borders_paint_quads_without_building_a_path(cx: &mut TestAppContext) {
         use interface_style::Shape;
 
-        let (_view, cx) = cx.add_window_view(|_, _| StyledSurfaces);
+        let (_view, mut cx) = cx.add_window_view(|_, _| StyledSurfaces);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(200.), px(100.)));
         let before = squircle::squircle_builds();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let continuous = squircle::squircle_builds();
         assert!(
@@ -1725,7 +1729,7 @@ mod tests {
             interface_style::scoped(shape, || {
                 cx.update(|window, cx| {
                     window.refresh();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 });
             });
         }
@@ -1758,13 +1762,14 @@ mod tests {
     fn animated_hover_progresses_after_pointer_entry(cx: &mut TestAppContext) {
         let progress = Rc::new(Cell::new(0.0));
         let progress_for_view = progress.clone();
-        let (_view, cx) = cx.add_window_view(move |_, _| HoverHarness {
+        let (_view, mut cx) = cx.add_window_view(move |_, _| HoverHarness {
             progress: progress_for_view,
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(100.), px(100.)));
 
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.dispatch_event(
                 MouseMoveEvent {
                     position: point(px(25.), px(25.)),
@@ -1774,12 +1779,12 @@ mod tests {
                 .to_platform_input(),
                 cx,
             );
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
 
         thread::sleep(Duration::from_millis(10));
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
 
         assert!(
@@ -1829,16 +1834,17 @@ mod tests {
     ) {
         let built = Rc::new(Cell::new(0));
         let built_for_view = built.clone();
-        let (_view, cx) = cx.add_window_view(move |_, _| TooltipHarness {
+        let (_view, mut cx) = cx.add_window_view(move |_, _| TooltipHarness {
             built: built_for_view,
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(300.), px(200.)));
         let wait_for_tooltip = |cx: &mut gpui::VisualTestContext| {
-            cx.executor().advance_clock(TOOLTIP_SHOW_DELAY * 2);
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.advance_clock(TOOLTIP_SHOW_DELAY * 2);
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| window.draw(cx));
         };
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
 
         cx.simulate_mouse_move(point(px(50.), px(15.)), None, Modifiers::default());
         wait_for_tooltip(cx);
@@ -1880,9 +1886,10 @@ mod tests {
 
     #[gpui::test]
     fn a_long_path_tooltip_wraps_within_its_maximum_width(cx: &mut TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| LongTooltipHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| LongTooltipHarness);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(1200.), px(400.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let bounds = cx.debug_bounds("tooltip").expect("tooltip painted");
         assert!(
             bounds.size.width <= TOOLTIP_MAX_WIDTH,
@@ -1926,13 +1933,14 @@ mod tests {
         trigger: Bounds<Pixels>,
         pointer: gpui::Point<Pixels>,
     ) -> Bounds<Pixels> {
-        let (_view, cx) = cx.add_window_view(move |_, _| AnchoredTooltipHarness { trigger });
+        let (_view, mut cx) = cx.add_window_view(move |_, _| AnchoredTooltipHarness { trigger });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(400.), px(300.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         cx.simulate_mouse_move(pointer, None, Modifiers::default());
-        cx.executor().advance_clock(TOOLTIP_SHOW_DELAY * 2);
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.advance_clock(TOOLTIP_SHOW_DELAY * 2);
+        cx.run_until_parked_with_frame();
+        cx.update(|window, cx| window.draw(cx));
         cx.debug_bounds("paneflow-tooltip")
             .expect("tooltip painted")
     }
@@ -2016,32 +2024,33 @@ mod tests {
     fn a_row_covered_by_a_modal_schedules_the_frame_that_drops_its_hover(cx: &mut TestAppContext) {
         let progress = Rc::new(Cell::new(0.0));
         let held = progress.clone();
-        let (view, cx) = cx.add_window_view(move |_, _| ScrimHarness {
+        let (view, mut cx) = cx.add_window_view(move |_, _| ScrimHarness {
             progress: held,
             covered: false,
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(200.), px(100.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         cx.simulate_mouse_move(point(px(20.), px(15.)), None, Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         thread::sleep(SHORT_HOVER_SPAN * 2);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         assert!(
             progress.get() > 0.99,
             "the row is hovered: {}",
             progress.get()
         );
-        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.update(|window, cx| window.run_next_frame_callbacks(cx));
 
         view.update(cx, |harness, cx| {
             harness.covered = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for _ in 0..4 {
             thread::sleep(SHORT_HOVER_SPAN);
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
+            cx.update(|window, cx| window.run_next_frame_callbacks(cx));
+            cx.run_until_parked_with_frame();
         }
         assert!(
             progress.get() < 0.01,
@@ -2127,18 +2136,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_turning_comet_samples_only_its_own_atlas_tile() {
-        let mut cx = gpui::HeadlessAppContext::with_platform(
-            std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("Lilex")),
-            std::sync::Arc::new(InkedAtlasAssets),
-            || {
-                let renderer = gpui_wgpu::WgpuHeadlessRenderer::new()?;
+        let mut cx = gpui::TestAppContext::builder()
+            .with_text_system(std::sync::Arc::new(
+                gpui_renderer_wgpu::CosmicTextSystem::new("Lilex"),
+            ))
+            .with_assets(std::sync::Arc::new(InkedAtlasAssets))
+            .with_renderer_factory(|| {
+                let renderer = gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?;
                 Ok(Some(
                     Box::new(renderer) as Box<dyn gpui::PlatformHeadlessRenderer>
                 ))
-            },
-        );
-        let window =
-            gpui::HeadlessAppContext::open_window(&mut cx, size(px(200.), px(200.)), |_, cx| {
+            })
+            .build();
+        let window = cx
+            .open_headless_window(size(px(200.), px(200.)), |_, cx| {
                 cx.new(|_| TurningCometBetweenInkedTiles { angle: 0. })
             })
             .expect("a headless window");
@@ -2155,11 +2166,12 @@ mod tests {
                 });
             })
             .expect("an open window");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let image = cx
                 .capture_screenshot(window.into())
                 .expect("a headless frame");
-            let scale = image.width() as f32 / 200.;
+            let width = image.size().width.0 as u32;
+            let scale = width as f32 / 200.;
             let centre = (TURNING_COMET_ORIGIN + TURNING_COMET_SIZE / 2.) * scale;
             let ring = TURNING_COMET_SIZE / 2. * scale + 1.;
             let reach = (TURNING_COMET_SIZE * scale) as u32;
@@ -2167,7 +2179,7 @@ mod tests {
             for y in first..first + 2 * reach {
                 for x in first..first + 2 * reach {
                     let distance = (x as f32 + 0.5 - centre).hypot(y as f32 + 0.5 - centre);
-                    let ink = image.get_pixel(x, y)[0] as i32 - background;
+                    let ink = image.pixels()[(y * width + x) as usize][2] as i32 - background;
                     if distance > ring && ink.abs() > 6 {
                         strays.push((degrees, x, y, ink));
                     }

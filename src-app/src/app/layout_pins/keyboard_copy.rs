@@ -1,3 +1,4 @@
+use gpui::Platform as _;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, px, size};
@@ -22,11 +23,11 @@ const WITHOUT_EFFECT: &str = "cmd-shift-y";
 
 const INIT_LUA: &str = "paneflow.bind('ctrl-alt-shift-n', 'focus_left')\n";
 
-fn pump_until(rig: &mut Rig<'_>, what: &str, mut done: impl FnMut(&mut Rig<'_>) -> bool) {
+fn pump_until(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         if done(rig) {
             return;
         }
@@ -35,13 +36,18 @@ fn pump_until(rig: &mut Rig<'_>, what: &str, mut done: impl FnMut(&mut Rig<'_>) 
     }
 }
 
-fn clipboard(rig: &mut Rig<'_>) -> Option<String> {
-    rig.cx.read_from_clipboard().and_then(|item| item.text())
+fn clipboard(rig: &mut Rig) -> Option<String> {
+    rig.cx
+        .platform()
+        .read_clipboard(gpui::ClipboardKind::Standard)
+        .and_then(|item| item.text())
 }
 
-fn copies(rig: &mut Rig<'_>, terminal: &Entity<TerminalView>, word: &str, after: &str) {
-    rig.cx
-        .write_to_clipboard(ClipboardItem::new_string("changed since".to_owned()));
+fn copies(rig: &mut Rig, terminal: &Entity<TerminalView>, word: &str, after: &str) {
+    rig.cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        ClipboardItem::new_string("changed since".to_owned()),
+    );
     rig.cx.simulate_keystrokes(COPY);
     pump_until(
         rig,
@@ -49,7 +55,7 @@ fn copies(rig: &mut Rig<'_>, terminal: &Entity<TerminalView>, word: &str, after:
         |rig| clipboard(rig).as_deref() == Some(word),
     );
     assert_eq!(
-        selected_text(terminal, rig.cx).as_deref(),
+        selected_text(terminal, &mut rig.cx).as_deref(),
         Some(word),
         "the selection stays lit after its copy"
     );
@@ -82,7 +88,7 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
     });
     rig.cx.update(|window, _| window.activate_window());
     rig.cx.simulate_resize(size(px(1200.0), px(800.0)));
-    SharedTerminal::wait_attached(&terminal, rig.cx);
+    SharedTerminal::wait_attached(&terminal, &mut rig.cx);
     rig.act(|app, _, _| app.start_lua_config_stream());
     let binds = |app: &crate::PaneFlowApp, key: &str| {
         let chord = Chord::parse(key).expect("a chord");
@@ -96,9 +102,9 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
         })
     });
     assert!(!rig.act(|app, _, _| binds(app, WITHOUT_EFFECT)));
-    echo_through(&terminal, rig.cx, "PF_SELECTED");
+    echo_through(&terminal, &mut rig.cx, "PF_SELECTED");
 
-    select_word(&terminal, rig.cx, "PF_SELECTED");
+    select_word(&terminal, &mut rig.cx, "PF_SELECTED");
     copies(&mut rig, &terminal, "PF_SELECTED", "made by hand");
 
     rig.cx.simulate_keystrokes(BOUND_TO_ANOTHER_ACTION);
@@ -118,12 +124,12 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
     );
 
     for typed in ["q", "left"] {
-        select_word(&terminal, rig.cx, "PF_SELECTED");
+        select_word(&terminal, &mut rig.cx, "PF_SELECTED");
         rig.cx.simulate_keystrokes(typed);
         pump_until(
             &mut rig,
             &format!("{typed} clearing the selection"),
-            |rig| selected_text(&terminal, rig.cx).is_none(),
+            |rig| selected_text(&terminal, &mut rig.cx).is_none(),
         );
     }
 
@@ -133,22 +139,22 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
         "echo PF_BOT''TOM\r"
     };
     let filler = "echo PF_FILLER\r".repeat(60) + named_only_once_printed;
-    terminal.update(rig.cx, |view, _| {
+    terminal.update(&mut rig.cx, |view, _| {
         let _ = view.terminal.write_to_pty(filler.into_bytes());
     });
     pump_until(&mut rig, "the word leaving the screen", |rig| {
         terminal
-            .read_with(rig.cx, |view, _| {
+            .read_with(&rig.cx, |view, _| {
                 view.terminal.session_backend().select_all_text()
             })
             .is_some_and(|text| text.contains("PF_BOTTOM"))
     });
-    terminal.read_with(rig.cx, |view, _| {
+    terminal.read_with(&rig.cx, |view, _| {
         let _ = view.terminal.session_backend().scroll_to_viewport_row(0);
     });
-    select_word(&terminal, rig.cx, "PF_SELECTED");
-    let place = |rig: &mut Rig<'_>| {
-        terminal.read_with(rig.cx, |view, _| {
+    select_word(&terminal, &mut rig.cx, "PF_SELECTED");
+    let place = |rig: &mut Rig| {
+        terminal.read_with(&rig.cx, |view, _| {
             let backend = view.terminal.session_backend();
             let metrics = backend.grid_metrics();
             metrics.topmost_line.0 + metrics.display_offset as i32
@@ -157,23 +163,23 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
     let copied_from = place(&mut rig);
     copies(&mut rig, &terminal, "PF_SELECTED", "made in the history");
     assert_eq!(place(&mut rig), copied_from, "the copy keeps its place");
-    terminal.read_with(rig.cx, |view, _| {
+    terminal.read_with(&rig.cx, |view, _| {
         view.terminal.session_backend().scroll_to_bottom();
     });
     pump_until(&mut rig, "the selection leaving the screen", |rig| {
-        terminal.read_with(rig.cx, |view, _| {
+        terminal.read_with(&rig.cx, |view, _| {
             !view.terminal.session_backend().has_selection()
         })
     });
     assert_eq!(
-        selected_text(&terminal, rig.cx).as_deref(),
+        selected_text(&terminal, &mut rig.cx).as_deref(),
         Some("PF_SELECTED")
     );
     rig.cx.simulate_keystrokes("w");
     pump_until(
         &mut rig,
         "w clearing the selection left in the history",
-        |rig| selected_text(&terminal, rig.cx).is_none(),
+        |rig| selected_text(&terminal, &mut rig.cx).is_none(),
     );
 
     rig.act(|app, _, cx| {
@@ -181,7 +187,7 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
         cx.notify();
     });
     drop(terminal);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     crate::control_link::forget(&endpoint);
     shared.stop();
     let _ = std::fs::remove_file(paneflow_home::init_lua_path_in(&home));

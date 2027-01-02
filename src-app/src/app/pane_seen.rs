@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use paneflow_config::schema::SessionId;
 use paneflow_host::pane_facts::ProgramRecord;
 
-use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity};
+use gpui::{App, AppContext as _, Context, Entity, GlobalContext as _};
 
 use crate::PaneFlowApp;
 use crate::pane_state::{Receipt, SeenRecords};

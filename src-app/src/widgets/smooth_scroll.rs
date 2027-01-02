@@ -139,8 +139,8 @@ fn place<H: ScrollableHandle + ?Sized>(handle: &H, position: f64) {
     handle.set_offset(point(handle.offset().x, px(-(position as f32))));
 }
 
-fn takes_the_wheel(event: &ScrollEvent, line: Pixels) -> bool {
-    event.delta.pixel_delta(line).y != px(0.)
+fn takes_the_wheel(event: &ScrollEvent, line: Pixels, viewport: gpui::Size<Pixels>) -> bool {
+    event.delta.pixel_delta(line, viewport).y != px(0.)
         || (event.delta.precise() && event.touch_phase != TouchPhase::Moved)
 }
 
@@ -326,13 +326,14 @@ impl SmoothScroll {
 
     fn wheel_at<H: ScrollableHandle>(&self, handle: &H, event: &ScrollEvent, now: Instant) -> bool {
         let mut state = self.0.borrow_mut();
-        let delta = event.delta.pixel_delta(state.line).y;
+        let viewport = handle.viewport().size;
+        let delta = event.delta.pixel_delta(state.line, viewport).y;
         let phase = phase_of(event.touch_phase);
         let kind = match event.delta {
-            ScrollDelta::Lines(_) => InputKind::Notch,
+            ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => InputKind::Notch,
             ScrollDelta::Pixels(_) => InputKind::Precise,
         };
-        if !takes_the_wheel(event, state.line) || state.stale {
+        if !takes_the_wheel(event, state.line, viewport) || state.stale {
             return false;
         }
         let max = state.reach(handle);
@@ -443,7 +444,7 @@ impl SmoothScroll {
                         return;
                     }
                     let Some(sideways) = &sideways else {
-                        if takes_the_wheel(event, this.line()) {
+                        if takes_the_wheel(event, this.line(), handle.viewport().size) {
                             cx.stop_propagation();
                         }
                         if this.wheel(&handle, event) {
@@ -452,13 +453,14 @@ impl SmoothScroll {
                         return;
                     };
                     let mut vertical = event.clone();
-                    if event.delta.precise() {
-                        let mut delta = event.delta.pixel_delta(WHEEL_LINE);
-                        gesture.borrow_mut().filter(&mut delta, event.touch_phase);
-                        vertical.delta = ScrollDelta::Pixels(point(px(0.), delta.y));
-                    } else if let ScrollDelta::Lines(lines) = event.delta {
-                        vertical.delta = ScrollDelta::Lines(point(0., lines.y));
-                    }
+                    vertical.delta = match event.delta {
+                        ScrollDelta::Pixels(mut delta) => {
+                            gesture.borrow_mut().filter(&mut delta, event.touch_phase);
+                            ScrollDelta::Pixels(point(px(0.), delta.y))
+                        }
+                        ScrollDelta::Lines(lines) => ScrollDelta::Lines(point(0., lines.y)),
+                        ScrollDelta::Pages(pages) => ScrollDelta::Pages(point(0., pages.y)),
+                    };
                     cx.stop_propagation();
                     if this.wheel(&handle, &vertical) {
                         cx.notify(view);

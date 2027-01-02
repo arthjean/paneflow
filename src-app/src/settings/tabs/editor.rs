@@ -163,10 +163,11 @@ mod tests {
             (false, SEMANTIC_TOKENS_OFF, SEMANTIC_TOKENS_ON),
             (true, SEMANTIC_TOKENS_ON, SEMANTIC_TOKENS_OFF),
         ] {
-            let (_view, cx) = cx.add_window_view(move |_window, _cx| EditorTab { enabled });
+            let (_view, mut cx) = cx.add_window_view(move |_window, _cx| EditorTab { enabled });
+            let cx = &mut cx;
             cx.simulate_resize(size(px(900.), px(600.)));
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| window.draw(cx));
             assert!(cx.debug_bounds(shown).is_some(), "{shown}");
             assert!(cx.debug_bounds(hidden).is_none(), "{hidden}");
             assert!(cx.debug_bounds(FORGET_PERMISSIONS_BUTTON).is_some());

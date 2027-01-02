@@ -258,6 +258,7 @@ impl CodeView {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt as _;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -336,11 +337,11 @@ mod tests {
         sent
     }
 
-    fn open_first<'a>(
-        cx: &'a mut TestAppContext,
+    fn open_first(
+        cx: &mut TestAppContext,
         path: PathBuf,
         root: &Path,
-    ) -> (Entity<CodeView>, &'a mut VisualTestContext) {
+    ) -> (Entity<CodeView>, VisualTestContext) {
         cx.executor().allow_parking();
         super::super::disk_sync::WATCHER_OFF.with(|off| off.set(true));
         let root = root.to_path_buf();
@@ -349,7 +350,7 @@ mod tests {
             view.set_workspace_root(Some(root));
             view
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (view, cx)
     }
 
@@ -362,7 +363,7 @@ mod tests {
                 view
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view
     }
 
@@ -427,7 +428,8 @@ mod tests {
         let project = project();
         allow(&project);
         install(cx, &config(false, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(is_off(&view, cx));
         assert!(!running_client(cx));
     }
@@ -439,7 +441,8 @@ mod tests {
         install(cx, &config(true, &probe_command()), &project.trust);
         let outside = project.root.with_file_name("outside.rs");
         std::fs::write(&outside, "fn outside() {}\n").expect("outside file");
-        let (view, cx) = open_first(cx, outside, &project.root);
+        let (view, mut cx) = open_first(cx, outside, &project.root);
+        let cx = &mut cx;
         assert!(is_off(&view, cx));
         assert!(!running_client(cx));
     }
@@ -455,7 +458,8 @@ mod tests {
             &config(true, "paneflow-no-such-language-server"),
             &project.trust,
         );
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(is_missing(&view, cx));
         let client = cx.update(|_window, cx| {
             cx.try_global::<LanguageServerHub>()
@@ -492,7 +496,8 @@ mod tests {
             .join("fake-language-server");
         let command = installed.to_string_lossy().into_owned();
         install(cx, &config(true, &command), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(is_missing(&view, cx));
 
         std::fs::create_dir_all(installed.parent().expect("bin dir")).expect("bin dir");
@@ -514,7 +519,8 @@ mod tests {
     ) {
         let project = project();
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         let pair = view
             .read_with(cx, |view, _| view.language_server_link().consent().cloned())
             .expect("a consent banner");
@@ -531,7 +537,7 @@ mod tests {
         }));
 
         view.update(cx, |view, cx| view.start_language_server(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(TrustStore::load(&project.trust).is_allowed("rust-analyzer", &project.root));
         assert!(is_attached(&view, cx));
@@ -548,7 +554,8 @@ mod tests {
     ) {
         let project = project();
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         let other = open_another(cx, project.root.join("src/lib.rs"), &project.root);
         let wider_root = project.root.parent().expect("parent").to_path_buf();
         other.update(cx, |other, cx| {
@@ -556,7 +563,7 @@ mod tests {
             other.set_workspace_root(Some(wider_root.clone()));
             other.refresh_language_server(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let asked = other
             .read_with(cx, |other, _| {
                 other.language_server_link().consent().cloned()
@@ -565,7 +572,7 @@ mod tests {
         assert_eq!(asked.root, wider_root);
 
         view.update(cx, |view, cx| view.start_language_server(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(is_attached(&view, cx));
         assert!(
@@ -593,12 +600,13 @@ mod tests {
             crate::config_snapshot::publish(&config, cx);
             cx.set_global(LanguageServerHub::with_trust_path(None));
         });
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(view.read_with(cx, |view, _| {
             view.language_server_link().consent().is_some()
         }));
         view.update(cx, |view, cx| view.start_language_server(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(is_attached(&view, cx));
 
         let next = open_another(cx, project.root.join("src/lib.rs"), &project.root);
@@ -623,10 +631,11 @@ mod tests {
     ) {
         let project = project();
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         let width = px(280.);
         cx.simulate_resize(size(width, px(500.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let text = cx
             .debug_bounds(CONSENT_TEXT)
             .expect("the banner text is painted");
@@ -648,7 +657,7 @@ mod tests {
             .debug_bounds("code-language-server-start")
             .expect("the Start button is painted");
         cx.simulate_click(start.center(), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(TrustStore::load(&project.trust).is_allowed("rust-analyzer", &project.root));
         assert!(is_attached(&view, cx));
@@ -659,7 +668,8 @@ mod tests {
         let project = project();
         allow(&project);
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(is_attached(&view, cx));
         wait_for_server_state(&view, cx);
     }
@@ -668,12 +678,13 @@ mod tests {
     fn not_now_starts_nothing_and_asks_no_more_for_that_root_this_session(cx: &mut TestAppContext) {
         let project = project();
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(view.read_with(cx, |view, _| {
             view.language_server_link().consent().is_some()
         }));
         view.update(cx, |view, cx| view.decline_language_server(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(is_off(&view, cx));
         let other = open_another(cx, project.root.join("src/lib.rs"), &project.root);
         assert!(
@@ -694,7 +705,8 @@ mod tests {
         let link = project.root.with_file_name("linked");
         std::os::unix::fs::symlink(&project.root, &link).expect("symlink");
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, link.join("src/main.rs"), &link);
+        let (view, mut cx) = open_first(cx, link.join("src/main.rs"), &link);
+        let cx = &mut cx;
         assert!(is_attached(&view, cx));
     }
 
@@ -703,7 +715,8 @@ mod tests {
         let project = project();
         std::fs::write(&project.trust, b"{ broken").expect("corrupt trust file");
         install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(view.read_with(cx, |view, _| {
             view.language_server_link().consent().is_some()
         }));
@@ -720,14 +733,15 @@ mod tests {
         let project = project();
         allow(&project);
         let sent = install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(is_attached(&view, cx));
 
         view.update_in(cx, |view, window, cx| {
             view.replace_text_in_range(Some(0..0), "// a\n", window, cx);
         });
         view.update(cx, |view, cx| view.adopt_disk_text("fn disk() {}\n", cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let sent = sent.lock().expect("sent log").clone();
         assert_eq!(
@@ -753,13 +767,14 @@ mod tests {
         let project = project();
         allow(&project);
         let sent = install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         assert!(is_attached(&view, cx));
         wait_for_server_state(&view, cx);
 
         super::super::super::language_server::forget_consents_blocking(Some(&project.trust))
             .expect("forget");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert!(!TrustStore::load(&project.trust).is_allowed("rust-analyzer", &project.root));
         assert!(is_attached(&view, cx), "the open document keeps its server");
@@ -774,19 +789,20 @@ mod tests {
         let project = project();
         allow(&project);
         let sent = install(cx, &config(true, &probe_command()), &project.trust);
-        let (view, cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let (view, mut cx) = open_first(cx, project.root.join("src/main.rs"), &project.root);
+        let cx = &mut cx;
         let other = open_another(cx, project.root.join("src/lib.rs"), &project.root);
         assert!(is_attached(&other, cx));
 
         drop(other);
         cx.update(|_window, _cx| {});
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(sent.lock().expect("sent log").as_slice(), [Sent::Close]);
 
         let off = config(false, &probe_command());
         cx.update(|_window, cx| crate::config_snapshot::publish(&off, cx));
         view.update(cx, |view, cx| view.refresh_language_server(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(is_off(&view, cx));
         assert_eq!(
             sent.lock().expect("sent log").as_slice(),

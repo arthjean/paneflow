@@ -756,7 +756,8 @@ pub(super) fn sidebar_glyph_button(
 }
 
 pub(super) fn tabular_numerals() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+    const TABULAR: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"tnum");
+    gpui::FontFeatures::new([(TABULAR, 1)])
 }
 
 pub(super) fn render_diffstat_counts(
@@ -823,7 +824,8 @@ mod tests {
 
     #[gpui::test]
     fn zero_counts_take_no_room_in_the_sidebar(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut width = |insertions, deletions| {
             let stats = crate::workspace::GitDiffStats {
                 insertions,
@@ -851,7 +853,8 @@ mod tests {
 
     #[gpui::test]
     fn row_glyphs_share_the_row_vertical_center(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         cx.draw(
             point(px(0.), px(0.)),
             size(
@@ -910,7 +913,8 @@ mod tests {
 
     #[gpui::test]
     fn a_single_line_row_is_thirty_two_pixels_tall(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         cx.draw(
             point(px(0.), px(0.)),
             size(
@@ -964,7 +968,8 @@ mod tests {
             "sidebar-row-7",
         ];
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         cx.draw(
             point(px(0.), px(0.)),
             size(
@@ -1125,17 +1130,18 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         for (settled, expected) in [(true, 1), (false, 0)] {
-            let (view, cx) = cx.add_window_view(move |_, _| OverhangHarness {
+            let (view, mut cx) = cx.add_window_view(move |_, _| OverhangHarness {
                 settled,
                 pressed: 0,
             });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let cx = &mut cx;
+            cx.update(|window, cx| window.draw(cx));
             let spacing = cx.debug_bounds("spacing").expect("spacing not painted");
             cx.simulate_click(
                 point(px(SIDEBAR_ROW_PADDING_LEFT + 2.), spacing.center().y),
                 gpui::Modifiers::default(),
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(
                 view.read_with(cx, |harness, _| harness.pressed),
                 expected,
@@ -1187,8 +1193,9 @@ mod tests {
     fn a_revealed_glyph_hover_pill_sits_as_far_from_the_row_edge_as_from_its_top_and_bottom(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = cx.add_window_view(|_, _| RevealedGlyphRowHarness { pressed: 0 });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (view, mut cx) = cx.add_window_view(|_, _| RevealedGlyphRowHarness { pressed: 0 });
+        let cx = &mut cx;
+        cx.update(|window, cx| window.draw(cx));
         let row = cx.debug_bounds("row").expect("row not painted");
         let title_row = cx.debug_bounds("title-row").expect("title row not painted");
         let button = cx
@@ -1218,7 +1225,7 @@ mod tests {
             point(button.right() - px(1.), button.center().y),
         ] {
             cx.simulate_click(edge, gpui::Modifiers::default());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(
             view.read_with(cx, |harness, _| harness.pressed),
@@ -1280,11 +1287,12 @@ mod tests {
                 cx,
             )
         });
-        let (_view, cx) = cx.add_window_view(|_, _| FocusedTab);
+        let (_view, mut cx) = cx.add_window_view(|_, _| FocusedTab);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(240.), px(64.)));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let bounds = gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(200.), px(32.)))
                 .scale(scale);
@@ -1356,21 +1364,22 @@ mod tests {
     fn revealed_glyph_uses_the_new_session_hover_in_both_styles(cx: &mut TestAppContext) {
         use crate::ui_primitives::squircle::take_continuous_fills;
         use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
-        let (_, cx) = cx.add_window_view(|_, _| RevealedGlyphRowHarness { pressed: 0 });
+        let (_, mut cx) = cx.add_window_view(|_, _| RevealedGlyphRowHarness { pressed: 0 });
+        let cx = &mut cx;
         for style in [Classic, Rounded] {
             cx.update(|window, cx| {
                 crate::ui_primitives::set_reduce_motion(true, cx);
                 crate::ui_primitives::interface_style::set_interface_style(style, cx);
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
             let button = cx.debug_bounds("revealed-new-tab").unwrap();
             cx.simulate_mouse_move(button.center(), None, gpui::Modifiers::none());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| {
                 window.refresh();
                 take_continuous_fills();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
             assert!(
                 take_continuous_fills().iter().any(|(bounds, corners, _)| {
@@ -1385,11 +1394,12 @@ mod tests {
     fn a_glyph_hidden_until_hover_keeps_a_pressable_size_without_taking_the_pointer(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = cx.add_window_view(|_, _| HiddenGlyphHarness {
+        let (view, mut cx) = cx.add_window_view(|_, _| HiddenGlyphHarness {
             pressed: 0,
             lane_clicked: 0,
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let cx = &mut cx;
+        cx.update(|window, cx| window.draw(cx));
         let button = cx
             .debug_bounds("hidden-new-tab")
             .expect("the hidden button is laid out");
@@ -1405,7 +1415,7 @@ mod tests {
             "the hidden button still takes no room in the row"
         );
         cx.simulate_click(lane.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |harness, _| (harness.pressed, harness.lane_clicked)),
             (0, 1),
@@ -1420,9 +1430,10 @@ mod tests {
             (0.5, (SIDEBAR_LANE_GLYPH_SIZE + SIDEBAR_TITLE_ROW_GAP) / 2.),
             (1., SIDEBAR_LANE_GLYPH_SIZE + SIDEBAR_TITLE_ROW_GAP),
         ] {
-            let (_view, cx) = cx.add_window_view(move |_, _| RevealHarness { reveal });
+            let (_view, mut cx) = cx.add_window_view(move |_, _| RevealHarness { reveal });
+            let cx = &mut cx;
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
             assert_eq!(
                 cx.debug_bounds("lane").expect("lane not painted").left(),
@@ -1462,9 +1473,10 @@ mod tests {
     }
 
     fn title_right_at(cx: &mut TestAppContext, reveal: f32) -> gpui::Pixels {
-        let (_view, cx) = cx.add_window_view(move |_, _| TitleRowHarness { reveal });
+        let (_view, mut cx) = cx.add_window_view(move |_, _| TitleRowHarness { reveal });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(500.), px(100.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         cx.debug_bounds("row-title").expect("title painted").right()
     }
 
@@ -1543,25 +1555,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_title_truncated_by_a_narrow_row_regains_its_text_once_the_row_widens() {
-        let mut cx = gpui::HeadlessAppContext::with_asset_source(
-            std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("Geist")),
-            std::sync::Arc::new(crate::assets::Assets),
-        );
+        let mut cx = gpui::TestAppContext::builder()
+            .with_text_system(std::sync::Arc::new(
+                gpui_renderer_wgpu::CosmicTextSystem::new("Geist"),
+            ))
+            .with_assets(std::sync::Arc::new(crate::assets::Assets))
+            .build();
         cx.update(|cx| crate::assets::Assets.load_fonts(cx))
             .expect("the embedded fonts load");
         let painted = std::rc::Rc::new(std::cell::RefCell::new(PaintedTitleRow::default()));
         let shared = painted.clone();
-        let window = gpui::HeadlessAppContext::open_window(
-            &mut cx,
-            size(px(800.), px(100.)),
-            move |_, cx| {
+        let window = cx
+            .open_headless_window(size(px(800.), px(100.)), move |_, cx| {
                 cx.new(|_| ResizedTitleRow {
                     width: 60.,
                     painted: shared,
                 })
-            },
-        )
-        .expect("a headless window");
+            })
+            .expect("a headless window");
         let mut frames = Vec::new();
         for width in [60., 600., 600., 60., 60., 600., 60., 600., 120., 600.] {
             cx.update_window(window.into(), |root, window, cx| {
@@ -1570,7 +1581,7 @@ mod tests {
                     row.width = width;
                     cx.notify();
                 });
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .expect("an open window");
             let painted = painted.borrow();

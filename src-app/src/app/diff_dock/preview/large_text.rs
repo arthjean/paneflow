@@ -626,6 +626,14 @@ impl LargeTextView {
                 f64::from(delta.x) * WHEEL_LINES_PER_TICK,
                 f64::from(delta.y) * WHEEL_LINES_PER_TICK,
             ),
+            ScrollDelta::Pages(delta) => {
+                let viewport = self.viewport.get().size;
+                (
+                    f64::from(delta.x * f32::from(viewport.width))
+                        / f64::from(self.char_w.max(1.0)),
+                    f64::from(delta.y * f32::from(viewport.height)) / f64::from(CODE_ROW_HEIGHT),
+                )
+            }
         };
         if dy != 0.0 {
             self.scroll_by(-dy, cx);

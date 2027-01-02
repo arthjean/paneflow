@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
-use gpui::{DevicePixels, HeadlessAppContext, PlatformTextSystem, px, size};
+use gpui::{AppContext as _, DevicePixels, PlatformTextSystem, TestAppContext, px, size};
 
 pub(crate) const WINDOW_WIDTH: f32 = 1893.;
 pub(crate) const WINDOW_HEIGHT: f32 = 1165.;
@@ -80,7 +80,7 @@ fn export_changes_window() -> Result<()> {
             })?;
             let started = std::time::Instant::now();
             let paths = loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let outcome = cx
                     .update(|cx| window.read_with(cx, |app, _| app.diff_dock_outcome_for_test()))?;
                 match outcome {
@@ -111,7 +111,7 @@ fn export(
     name: &str,
     fixture: fixture::WindowFixture,
     grids: &[(usize, usize)],
-    stage: impl FnOnce(&mut HeadlessAppContext, gpui::WindowHandle<crate::PaneFlowApp>) -> Result<()>,
+    stage: impl FnOnce(&mut TestAppContext, gpui::WindowHandle<crate::PaneFlowApp>) -> Result<()>,
 ) -> Result<()> {
     isolate_home(out)?;
     let outer = size(
@@ -125,15 +125,15 @@ fn export(
     crate::window_chrome::csd::override_decorations_for_test(Some(gpui::Decorations::Client {
         tiling: gpui::Tiling::default(),
     }));
-    let text = Arc::new(spy::SpyTextSystem::new(gpui_wgpu::CosmicTextSystem::new(
-        "IBM Plex Sans",
-    )));
+    let text = Arc::new(spy::SpyTextSystem::new(
+        gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"),
+    ));
     let recorder = spy::Recorder::default();
-    let mut cx = HeadlessAppContext::with_platform(
-        text.clone() as Arc<dyn PlatformTextSystem>,
-        Arc::new(crate::assets::Assets),
-        recorder.renderer_factory(device),
-    );
+    let mut cx = TestAppContext::builder()
+        .with_text_system(text.clone() as Arc<dyn PlatformTextSystem>)
+        .with_assets(Arc::new(crate::assets::Assets))
+        .with_renderer_factory(recorder.renderer_factory(device))
+        .build();
     cx.update(|cx| {
         crate::theme::set_active_theme(Some("Default Dark"));
         crate::window_state::record_agents_section(crate::window_state::AgentsSectionState {
@@ -143,11 +143,11 @@ fn export(
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         crate::assets::Assets.load_fonts(cx)
     })?;
-    let window = HeadlessAppContext::open_window(&mut cx, outer, |window, cx| {
+    let window = cx.open_headless_window(outer, |window, cx| {
         window.set_scale_factor(1.0);
         crate::app::window::mount_paneflow_app(window, cx)
     })?;
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let mounted =
         cx.update(|cx| window.update(cx, |app, _, cx| fixture::install(app, fixture, cx)))?;
     cx.update_window(window.into(), |_, window, cx| {
@@ -157,10 +157,10 @@ fn export(
         }
         window.refresh();
     })?;
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     stage(&mut cx, window)?;
     cx.update_window(window.into(), |_, window, _| window.refresh())?;
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|cx| -> Result<()> {
         anyhow::ensure!(
             mounted.terminals.len() == grids.len(),
@@ -196,15 +196,16 @@ fn export(
     });
     for _ in 0..3 {
         cx.update_window(window.into(), |_, window, _| window.refresh())?;
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         std::thread::sleep(std::time::Duration::from_millis(100));
         cx.advance_clock(std::time::Duration::from_millis(400));
     }
     cx.update_window(window.into(), |_, window, _| window.refresh())?;
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let image = cx
         .capture_screenshot(window.into())
-        .context("capturing the headless frame")?;
+        .context("capturing the headless frame")
+        .and_then(rgba)?;
     let image = image::imageops::crop_imm(
         &image,
         FRAME_INSET as u32,
@@ -216,6 +217,16 @@ fn export(
     write_scene(out, name, &image, &recorder, &text)?;
     cx.update(|cx| cx.shutdown());
     Ok(())
+}
+
+fn rgba(image: gpui::BgraImage) -> Result<image::RgbaImage> {
+    let size = image.size();
+    let mut pixels = image.into_bytes();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
+        .context("the captured frame has the size it declares")
 }
 
 fn write_scene(

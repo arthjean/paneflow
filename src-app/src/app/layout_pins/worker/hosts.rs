@@ -13,7 +13,7 @@ fn labels(app: &PaneFlowApp) -> Vec<String> {
         .collect()
 }
 
-fn click(rig: &mut Rig<'_>, name: &'static str) {
+fn click(rig: &mut Rig, name: &'static str) {
     rig.act(|_, window, _| window.refresh());
     let at = rig
         .cx
@@ -21,10 +21,10 @@ fn click(rig: &mut Rig<'_>, name: &'static str) {
         .unwrap_or_else(|| panic!("{name} is not painted"))
         .center();
     rig.cx.simulate_click(at, Modifiers::none());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn open_menu(rig: &mut Rig<'_>, id: &str) {
+fn open_menu(rig: &mut Rig, id: &str) {
     let name = if id == THIS_COMPUTER {
         "this-computer"
     } else {
@@ -49,10 +49,10 @@ fn open_menu(rig: &mut Rig<'_>, id: &str) {
         click_count: 1,
         ..Default::default()
     });
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn type_in_the_editor(rig: &mut Rig<'_>, address: Option<&str>, name: Option<&str>) {
+fn type_in_the_editor(rig: &mut Rig, address: Option<&str>, name: Option<&str>) {
     rig.act(|app, _, cx| {
         let (address_input, name_input) = app.host_dialogs.editor_fields().expect("the editor");
         for (input, text) in [(address_input, address), (name_input, name)] {
@@ -63,14 +63,14 @@ fn type_in_the_editor(rig: &mut Rig<'_>, address: Option<&str>, name: Option<&st
     });
 }
 
-fn typed_name(rig: &mut Rig<'_>) -> String {
+fn typed_name(rig: &mut Rig) -> String {
     rig.act(|app, _, cx| {
         let (_, name) = app.host_dialogs.editor_fields().expect("the editor");
         name.read(cx).value()
     })
 }
 
-fn error_is(rig: &mut Rig<'_>, message: &str) {
+fn error_is(rig: &mut Rig, message: &str) {
     pump(rig, message, |app| {
         app.host_dialogs.editor_error() == Some(message)
     });
@@ -151,7 +151,7 @@ fn pin_a_remote_host_is_added_edited_moved_and_removed_from_the_window(cx: &mut 
         [THIS_COMPUTER, "host:studio", "host:lab"]
     );
 
-    let top = |rig: &mut Rig<'_>, name: &'static str| {
+    let top = |rig: &mut Rig, name: &'static str| {
         rig.act(|_, window, _| window.refresh());
         rig.cx.debug_bounds(name).expect(name).top()
     };
@@ -227,12 +227,12 @@ type SavedMachine = (
     tempfile::TempDir,
 );
 
-fn a_saved_machine(rig: &mut Rig<'_>, home: &std::path::Path) -> SavedMachine {
+fn a_saved_machine(rig: &mut Rig, home: &std::path::Path) -> SavedMachine {
     a_machine_saved_then(rig, home, |_| {})
 }
 
 fn a_machine_saved_then(
-    rig: &mut Rig<'_>,
+    rig: &mut Rig,
     home: &std::path::Path,
     before_the_window: impl FnOnce(&Network),
 ) -> SavedMachine {
@@ -405,7 +405,7 @@ fn pin_the_ssh_agent_socket_is_kept_in_the_settings(cx: &mut TestAppContext) {
     let kept = || paneflow_config::loader::load_config().ssh.agent_socket;
     while kept().as_deref() != Some("/run/agent") {
         assert!(std::time::Instant::now() < until, "kept: {:?}", kept());
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -442,7 +442,7 @@ fn pin_a_host_folds_and_the_last_one_shown_is_reopened(cx: &mut TestAppContext) 
     click(&mut rig, header);
     wait_until_painted(&mut rig, row, true);
 
-    let folders = |rig: &mut Rig<'_>| rig.act(|app, _, cx| app.sidebar_rows_for_test(cx));
+    let folders = |rig: &mut Rig| rig.act(|app, _, cx| app.sidebar_rows_for_test(cx));
     let shown = folders(&mut rig);
     assert!(shown > 0);
     let (painted, workspace) = rig.act(|app, _, _| {
@@ -473,7 +473,7 @@ fn pin_a_host_folds_and_the_last_one_shown_is_reopened(cx: &mut TestAppContext) 
     };
     assert_eq!(crate::window_state::last_host(), last(second));
 
-    let start_again = |rig: &mut Rig<'_>, label: &str| {
+    let start_again = |rig: &mut Rig, label: &str| {
         rig.act(|app, _, _| {
             crate::window_state::start_again_from_what_was_kept();
             app.remote_hosts = Default::default();
@@ -524,12 +524,12 @@ fn pin_the_name_of_a_host_follows_its_address_until_it_is_typed(cx: &mut TestApp
     }
 }
 
-fn is_painted(rig: &mut Rig<'_>, name: &'static str) -> bool {
+fn is_painted(rig: &mut Rig, name: &'static str) -> bool {
     rig.act(|_, window, _| window.refresh());
     rig.cx.debug_bounds(name).is_some()
 }
 
-fn wait_until_painted(rig: &mut Rig<'_>, name: &'static str, painted: bool) {
+fn wait_until_painted(rig: &mut Rig, name: &'static str, painted: bool) {
     let deadline = std::time::Instant::now() + super::PATIENCE;
     while is_painted(rig, name) != painted {
         assert!(
@@ -569,7 +569,7 @@ fn pin_the_pairing_link_comes_back_after_a_device_is_rejected(cx: &mut TestAppCo
     click(&mut rig, "copy-pairing");
     let link = rig
         .cx
-        .update(|_, cx| cx.read_from_clipboard())
+        .update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
         .and_then(|item| item.text())
         .expect("the copied link");
 

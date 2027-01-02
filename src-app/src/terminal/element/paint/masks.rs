@@ -255,8 +255,12 @@ mod tests {
     impl Coverage {
         fn of(key: MaskKey) -> Self {
             let svg = mask_svg(key);
-            let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &Default::default())
-                .expect("every mask is valid SVG");
+            let tree = resvg::usvg::Tree::from_data(
+                svg.as_bytes(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .expect("every mask is valid SVG");
             let band = band(key).1;
             let (width, height) = (key.width as u32 * 2, band as u32 * 2);
             let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
@@ -473,14 +477,15 @@ mod tests {
     fn paint(cx: &mut gpui::TestAppContext, keys: Vec<MaskKey>) -> Vec<Result<(), String>> {
         let results = Rc::new(RefCell::new(Vec::new()));
         let shared = results.clone();
-        let (_view, cx) = cx.add_window_view(move |_, _| MaskView {
+        let (_view, mut cx) = cx.add_window_view(move |_, _| MaskView {
             keys,
             results: shared,
         });
+        let cx = &mut cx;
         cx.simulate_scale_factor_change(2.0);
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         results.take()
     }

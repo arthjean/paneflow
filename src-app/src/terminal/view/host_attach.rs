@@ -992,6 +992,7 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Platform as _;
 
     #[gpui::test]
     fn remote_terminals_keep_colliding_surfaces_on_their_own_links(cx: &mut gpui::TestAppContext) {
@@ -1116,7 +1117,7 @@ mod tests {
         });
         let deadline = Instant::now() + wait;
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let states = views
                 .each_ref()
                 .map(|view| view.read_with(cx, |v, _| v.terminal.host_link.clone()));
@@ -1137,7 +1138,7 @@ mod tests {
         }
         let deadline = Instant::now() + wait;
         loop {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let texts = views.each_ref().map(|view| {
                 view.read_with(cx, |v, _| {
                     v.terminal
@@ -1183,14 +1184,14 @@ mod tests {
                 "nothing says the session is missing"
             );
             std::thread::sleep(Duration::from_millis(5));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         missing.update(cx, |v, cx| {
             v.resume_hosted_session(cx);
             assert!(v.remote_missing());
         });
         drop((missing, views));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for server in [&a, &b] {
             assert_eq!(
                 server.opens.load(Ordering::Relaxed),
@@ -1298,7 +1299,7 @@ mod tests {
             let answered = |cx: &mut gpui::TestAppContext| {
                 let deadline = std::time::Instant::now() + Duration::from_secs(60);
                 loop {
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
                     if shown != HostLinkState::Attaching {
                         return shown;
@@ -1309,7 +1310,7 @@ mod tests {
             };
             for _ in 0..25 {
                 answered(cx);
-                cx.executor().advance_clock(FOLLOW_AGAIN_AFTER);
+                cx.advance_clock(FOLLOW_AGAIN_AFTER);
                 std::thread::sleep(Duration::from_millis(20));
             }
             let shown = answered(cx);
@@ -1384,7 +1385,7 @@ mod tests {
                 )
             });
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
                 assert!(!matches!(shown, HostLinkState::Ended(_)), "{shown:?}");
                 if shown == HostLinkState::Attached {
@@ -1392,7 +1393,7 @@ mod tests {
                 }
                 assert!(Instant::now() < deadline, "{shown:?}");
                 std::thread::sleep(Duration::from_millis(20));
-                cx.executor().advance_clock(Duration::from_millis(20));
+                cx.advance_clock(Duration::from_millis(20));
             }
             starting.join().unwrap().unwrap();
             view
@@ -1430,7 +1431,7 @@ mod tests {
         let settled = |cx: &mut gpui::TestAppContext| {
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
                 if shown != HostLinkState::Attaching || Instant::now() >= deadline {
                     break shown;
@@ -1645,7 +1646,7 @@ mod tests {
             let settle = |cx: &mut gpui::TestAppContext, done: fn(&HostLinkState) -> bool| {
                 let deadline = Instant::now() + patience;
                 loop {
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     let shown = views
                         .each_ref()
                         .map(|view| view.read_with(cx, |view, _| view.terminal.host_link.clone()));
@@ -1654,7 +1655,7 @@ mod tests {
                     }
                     let step = Duration::from_millis(20);
                     std::thread::sleep(step);
-                    cx.executor().advance_clock(step);
+                    cx.advance_clock(step);
                 }
             };
             let while_starting = settle(cx, |link| *link != HostLinkState::Attaching);
@@ -1774,7 +1775,7 @@ mod tests {
         let settle = |done: fn(&HostLinkState) -> bool| {
             let deadline = Instant::now() + patience;
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
                 if done(&shown) || Instant::now() >= deadline {
                     let notice = view.read_with(cx, |view, _| view.host_link_notice());
@@ -1783,7 +1784,7 @@ mod tests {
                 }
                 let step = Duration::from_millis(20);
                 std::thread::sleep(step);
-                cx.executor().advance_clock(step);
+                cx.advance_clock(step);
             }
         };
         let (link, notice, waiting_for) = settle(|link| *link != HostLinkState::Attaching);
@@ -1893,14 +1894,14 @@ mod tests {
                       done: fn(&HostLinkState) -> bool| {
             let deadline = Instant::now() + patience;
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
                 if done(&shown) || Instant::now() >= deadline {
                     break shown;
                 }
                 let step = Duration::from_millis(20);
                 std::thread::sleep(step);
-                cx.executor().advance_clock(step);
+                cx.advance_clock(step);
             }
         };
         let through = |cuts: &Arc<AnswerCuts>| {
@@ -2037,7 +2038,7 @@ mod tests {
                 assert!(Instant::now() < deadline, "{step}: not every cut was made");
                 settle(&view, cx, |_| true);
                 std::thread::sleep(Duration::from_millis(20));
-                cx.executor().advance_clock(Duration::from_millis(20));
+                cx.advance_clock(Duration::from_millis(20));
             }
             let still = settle(&view, cx, |_| true);
             let after_the_cut_request = programs();
@@ -2096,7 +2097,7 @@ mod tests {
                 "{waiting:?}"
             );
             std::thread::sleep(Duration::from_millis(20));
-            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.advance_clock(Duration::from_millis(20));
         }
         let server = TestServer::start(&home);
         server.restore_every_terminal();
@@ -2190,17 +2191,17 @@ mod tests {
         let shows = |wanted: fn(&HostLinkState) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
                 if wanted(&shown) {
                     break;
                 }
                 assert!(Instant::now() < deadline, "{shown:?}");
                 std::thread::sleep(Duration::from_millis(20));
-                cx.executor().advance_clock(Duration::from_millis(20));
+                cx.advance_clock(Duration::from_millis(20));
             }
         };
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
         assert_eq!(
             shown,
@@ -2345,8 +2346,9 @@ mod tests {
             (Osc52ClipboardConfig::Copy, "copied"),
         ] {
             let state = TerminalState::new_display_only(24, 80);
-            let (view, cx) =
+            let (view, mut cx) =
                 cx.add_window_view(|_, cx| TerminalView::from_state_for_test(1, state, cx));
+            let cx = &mut cx;
             let heard = std::rc::Rc::new(std::cell::Cell::new(false));
             let hears = heard.clone();
             cx.update(|window, cx| {
@@ -2359,8 +2361,11 @@ mod tests {
                 })
                 .detach();
             });
-            cx.run_until_parked();
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+            cx.run_until_parked_with_frame();
+            cx.platform().write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string("before".into()),
+            );
             view.update(cx, |view, cx| {
                 assert!(view.was_focused);
                 view.stay_outside_the_layout();
@@ -2372,7 +2377,7 @@ mod tests {
             let mut asked = false;
             let deadline = Instant::now() + Duration::from_secs(30);
             while !heard.get() {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 view.update(cx, |view, _| {
                     if !asked && view.terminal.host_link == HostLinkState::Attached {
                         let print = if cfg!(windows) { "type" } else { "cat" };
@@ -2388,7 +2393,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let copied = |cx: &mut gpui::VisualTestContext| {
-                cx.read_from_clipboard()
+                cx.platform()
+                    .read_clipboard(gpui::ClipboardKind::Standard)
                     .and_then(|item| item.text())
                     .unwrap_or_default()
             };
@@ -2397,7 +2403,7 @@ mod tests {
                 && copied(cx) != expected
                 && Instant::now() < deadline
             {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert_eq!(copied(cx), expected, "osc52_clipboard {policy:?}");
@@ -2411,7 +2417,8 @@ mod tests {
         use gpui::{px, size};
         use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
 
-        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        let (view, mut cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        let cx = &mut cx;
         cx.simulate_resize(size(px(600.), px(400.)));
         for (style, glass, link) in [
             (Rounded, false, HostLinkState::WaitingForAnotherPane),
@@ -2440,7 +2447,7 @@ mod tests {
                 view.terminal.host_link = link;
                 cx.notify();
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let frame = cx.debug_bounds("host-link-bar").expect("pane notice");
             assert!((frame.center().x - px(300.)).abs() <= px(0.5));
             let radius = match style {
@@ -2449,7 +2456,7 @@ mod tests {
             };
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scale = window.scale_factor();
                 let bounds = frame.scale(scale);
                 let quads = window.painted_quads();
@@ -2475,7 +2482,8 @@ mod tests {
     ) {
         use gpui::{px, size};
 
-        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        let (view, mut cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.terminal.remote = true;
             view.terminal.host_link = HostLinkState::Ended(HostLinkEnd::access_removed());
@@ -2483,8 +2491,8 @@ mod tests {
         });
         for width in [px(crate::layout::MIN_PANE_SIZE), px(240.), px(600.)] {
             cx.simulate_resize(size(width, px(400.)));
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| window.draw(cx));
             let text = cx
                 .debug_bounds(HOST_LINK_TEXT)
                 .expect("the notice is painted");
@@ -2550,7 +2558,7 @@ mod tests {
         let shows = |cx: &mut gpui::TestAppContext, wanted: Option<&str>| {
             let deadline = Instant::now() + patience;
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let (attaching, notice) = view.read_with(cx, |view, _| {
                     (
                         view.terminal.host_link == HostLinkState::Attaching,

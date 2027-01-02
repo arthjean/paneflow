@@ -60,7 +60,7 @@ fn every_team_entry_point_gives_its_lead_a_team_token() {
     assert_eq!(passed, PINS, "{stdout}");
 }
 
-fn mount_with_the_team_preset(cx: &mut TestAppContext) -> (Rig<'_>, usize, Preset) {
+fn mount_with_the_team_preset(cx: &mut TestAppContext) -> (Rig, usize, Preset) {
     assert_isolated_home();
     crate::agent_launcher::refresh_installed_binaries();
     assert!(
@@ -79,7 +79,7 @@ fn mount_with_the_team_preset(cx: &mut TestAppContext) -> (Rig<'_>, usize, Prese
     (rig, ws, preset)
 }
 
-fn team_index(rig: &mut Rig<'_>, ws: usize) -> usize {
+fn team_index(rig: &mut Rig, ws: usize) -> usize {
     rig.act(|app, _, _| {
         app.pane_palette_presets(ws)
             .iter()
@@ -88,7 +88,7 @@ fn team_index(rig: &mut Rig<'_>, ws: usize) -> usize {
     })
 }
 
-fn assert_the_lead_holds_a_team_token(rig: &mut Rig<'_>, lead: &str) {
+fn assert_the_lead_holds_a_team_token(rig: &mut Rig, lead: &str) {
     assert_eq!(rig.requests(), [format!("create {lead}")]);
     let terminal = rig.terminal(lead);
     let surface = rig.surface_id(lead);

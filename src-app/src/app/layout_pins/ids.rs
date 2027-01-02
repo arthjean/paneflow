@@ -5,11 +5,11 @@ use super::Rig;
 use crate::SplitVertically;
 use crate::pane_group::PaneEvent;
 
-fn split_v(rig: &mut Rig<'_>) {
+fn split_v(rig: &mut Rig) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
-fn two_panes_and_a_stacked_surface(rig: &mut Rig<'_>) {
+fn two_panes_and_a_stacked_surface(rig: &mut Rig) {
     rig.workspace("alpha");
     rig.focus("a");
     split_v(rig);
@@ -22,12 +22,12 @@ fn two_panes_and_a_stacked_surface(rig: &mut Rig<'_>) {
     );
 }
 
-fn toggle_floating(rig: &mut Rig<'_>, name: &str) {
+fn toggle_floating(rig: &mut Rig, name: &str) {
     let pane = rig.pane(name);
     rig.act(|app, _, cx| app.toggle_floating_pane(&pane, cx));
 }
 
-fn model_pane_id(rig: &mut Rig<'_>, name: &str) -> u64 {
+fn model_pane_id(rig: &mut Rig, name: &str) -> u64 {
     let pane = rig.pane(name);
     rig.cx.update(|_, cx| {
         rig.app
@@ -153,7 +153,7 @@ fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut T
     );
 }
 
-fn floating(rig: &mut Rig<'_>) -> Vec<(bool, Vec<paneflow_layout::SlotId>)> {
+fn floating(rig: &mut Rig) -> Vec<(bool, Vec<paneflow_layout::SlotId>)> {
     rig.act(|app, _, _| {
         app.layout.model().state().workspaces[0].tabs[0]
             .floating

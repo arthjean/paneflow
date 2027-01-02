@@ -1515,7 +1515,7 @@ mod tests {
             assert_eq!(node.role(), Role::ListBoxOption, "{label}");
             assert_eq!(node.label(), Some(label));
             assert_eq!(node.is_selected(), Some(idx == 1), "{label}");
-            assert_eq!(node.position_in_set(), Some(idx + 1), "{label}");
+            assert_eq!(node.position_in_set(), Some(idx), "{label}");
             assert_eq!(node.size_of_set(), Some(rows.len()), "{label}");
             assert!(node.supports_action(Action::Click), "{label}");
         }
@@ -1561,8 +1561,8 @@ mod tests {
         assert_eq!(
             exposed,
             [
-                (Some("Close pane"), Some(1), Some(2), Some(true)),
-                (Some("Close all"), Some(2), Some(2), Some(false)),
+                (Some("Close pane"), Some(0), Some(2), Some(true)),
+                (Some("Close all"), Some(1), Some(2), Some(false)),
             ]
         );
     }

@@ -1331,12 +1331,13 @@ mod tests {
 
     #[gpui::test]
     fn sidebar_rows_paint_one_squircle(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| LoneRow);
+        let (_view, mut cx) = cx.add_window_view(|_, _| LoneRow);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(240.), px(64.)));
         let start = crate::ui_primitives::squircle::squircle_builds();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         assert_eq!(
             crate::ui_primitives::squircle::squircle_builds_since(start),

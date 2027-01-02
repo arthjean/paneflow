@@ -49,8 +49,8 @@ CRATES_IO = {
     "sparse+https://index.crates.io",
 }
 GIT_COPIES = {
-    "gpui_linux": "https://github.com/zed-industries/zed",
-    "gpui_wgpu": "https://github.com/zed-industries/zed",
+    "gpui_platform_linux": "https://github.com/zed-industries/gpui",
+    "gpui_renderer_wgpu": "https://github.com/zed-industries/gpui",
 }
 
 root = pathlib.Path(sys.argv[1]).resolve()

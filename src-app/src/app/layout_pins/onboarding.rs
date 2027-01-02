@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use std::time::{Duration, Instant};
 
 use gpui::{Modifiers, TestAppContext, px, size};
@@ -5,39 +6,39 @@ use paneflow_config::schema::{BackgroundStyle, InterfaceStyle, PaneFlowConfig, T
 
 use super::{Rig, draw_the_window_controls_in_the_app};
 
-fn shown(rig: &mut Rig<'_>, control: &'static str) -> bool {
+fn shown(rig: &mut Rig, control: &'static str) -> bool {
     rig.cx.debug_bounds(control).is_some()
 }
 
-fn click(rig: &mut Rig<'_>, control: &'static str) {
+fn click(rig: &mut Rig, control: &'static str) {
     let target = rig
         .cx
         .debug_bounds(control)
         .unwrap_or_else(|| panic!("{control} is not on screen"))
         .center();
     rig.cx.simulate_click(target, Modifiers::none());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn window(cx: &mut TestAppContext) -> Rig<'_> {
+fn window(cx: &mut TestAppContext) -> Rig {
     let mut rig = Rig::mount_with_the_default_layout(cx);
     rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(true, cx));
     rig.cx.simulate_resize(size(px(1400.), px(1000.)));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     rig
 }
 
-fn first_run(rig: &mut Rig<'_>) {
+fn first_run(rig: &mut Rig) {
     rig.act(|app, _, cx| {
         app.recent_workspaces.clear();
         app.decide_onboarding(cx);
     });
 }
 
-fn assert_the_page_reaches_the_window_top(rig: &mut Rig<'_>, page: &'static str, case: &str) {
+fn assert_the_page_reaches_the_window_top(rig: &mut Rig, page: &'static str, case: &str) {
     for _ in 0..3 {
         rig.cx.update(|window, _| window.refresh());
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
     }
     let page = rig.cx.debug_bounds(page).expect(case);
     assert_eq!(page.top(), px(0.), "{case}");
@@ -47,7 +48,7 @@ fn assert_the_page_reaches_the_window_top(rig: &mut Rig<'_>, page: &'static str,
     }
     rig.cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let row = crate::app::constants::title_bar_height(window.rem_size()).scale(scale);
         let line = px(1.).scale(scale);
@@ -161,16 +162,16 @@ fn pin_a_first_run_walks_from_welcome_to_a_first_session(cx: &mut TestAppContext
         assert!(shown(&mut rig, control), "{control}");
     }
     rig.cx.simulate_keystrokes("left");
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(shown(&mut rig, "onboarding-skip"));
     for _ in 0..5 {
         if !shown(&mut rig, "onboarding-start") {
             rig.cx.simulate_keystrokes("s space");
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
     }
     rig.cx.simulate_keystrokes("right");
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     click(&mut rig, "onboarding-start");
     rig.act(|app, _, _| assert_eq!(app.workspaces.len(), 1));
     assert!(!shown(&mut rig, "onboarding"));
@@ -190,9 +191,9 @@ fn pin_closing_the_onboarding_tab_or_pane_puts_the_onboarding_away(cx: &mut Test
             let at = gpui::point(tab.right() - px(16.), tab.center().y);
             rig.cx.simulate_mouse_move(at, None, Modifiers::none());
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
             rig.cx.simulate_click(at, Modifiers::none());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         } else {
             click(&mut rig, close);
         }
@@ -202,13 +203,13 @@ fn pin_closing_the_onboarding_tab_or_pane_puts_the_onboarding_away(cx: &mut Test
     }
 }
 
-fn click_until(rig: &mut Rig<'_>, control: &'static str, done: impl Fn(&PaneFlowConfig) -> bool) {
+fn click_until(rig: &mut Rig, control: &'static str, done: impl Fn(&PaneFlowConfig) -> bool) {
     click(rig, control);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !rig.act(|app, _, _| done(&app.cached_config)) {
         assert!(Instant::now() < deadline, "{control} changes its setting");
         std::thread::sleep(Duration::from_millis(5));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
     }
 }
 
@@ -258,12 +259,12 @@ fn pin_the_styling_controls_fit_a_narrow_and_short_window(cx: &mut TestAppContex
     let mut rig = window(cx);
     first_run(&mut rig);
     click(&mut rig, "onboarding-continue");
-    let preview = |rig: &mut Rig<'_>| rig.cx.debug_bounds("onboarding-preview").expect("shown");
+    let preview = |rig: &mut Rig| rig.cx.debug_bounds("onboarding-preview").expect("shown");
     assert_eq!(preview(&mut rig).size, size(px(520.), px(236.)));
     rig.cx.simulate_resize(size(px(640.), px(600.)));
     for _ in 0..3 {
         rig.cx.update(|window, _| window.refresh());
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
     }
     let small = preview(&mut rig);
     assert!(small.size.height < px(236.), "{small:?}");
@@ -307,7 +308,7 @@ fn pin_the_migration_runs_beside_the_onboarding_until_it_is_canceled(cx: &mut Te
     let mut rig = window(cx);
     first_run(&mut rig);
     rig.act(|app, _, cx| app.migrate_for_test(cx));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     let page = rig.cx.debug_bounds("onboarding").expect("the walkthrough");
     let grid = rig
         .act(|app, _, _| app.pane_grid_bounds.get())
@@ -331,18 +332,18 @@ fn pin_the_integrations_step_offers_then_confirms_the_skill(cx: &mut TestAppCont
     while rig.act(|app, _, _| app.integration_status.is_none()) {
         assert!(Instant::now() < deadline, "the statuses are read");
         std::thread::sleep(Duration::from_millis(5));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
     }
     click(&mut rig, "onboarding-continue");
     click(&mut rig, "onboarding-continue");
-    let show = |rig: &mut Rig<'_>, agents: &[(&'static str, bool)], error| {
+    let show = |rig: &mut Rig, agents: &[(&'static str, bool)], error| {
         rig.act(|app, _, cx| app.show_the_skill_for_test(agents, error, cx));
         for _ in 0..2 {
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
     };
-    let split = |rig: &mut Rig<'_>| rig.act(|app, _, cx| app.skill_demo_is_split_for_test(cx));
+    let split = |rig: &mut Rig| rig.act(|app, _, cx| app.skill_demo_is_split_for_test(cx));
     let every = [
         ("claude-code", false),
         ("codex", false),
@@ -374,7 +375,7 @@ fn pin_the_integrations_step_offers_then_confirms_the_skill(cx: &mut TestAppCont
         rig.cx.simulate_resize(size(px(width), px(height)));
         for _ in 0..3 {
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
         let demo = rig.cx.debug_bounds("onboarding-demo").expect("the demo");
         assert!(demo.size.height < px(300.), "{demo:?}");
@@ -400,14 +401,14 @@ fn pin_the_migrate_step_follows_the_chosen_agent_and_can_be_skipped(cx: &mut Tes
     }
     let mut rig = window(cx);
     first_run(&mut rig);
-    let offer = |rig: &mut Rig<'_>, agents: &[&str], sources: &[&'static str]| {
+    let offer = |rig: &mut Rig, agents: &[&str], sources: &[&'static str]| {
         rig.act(|app, _, cx| app.offer_migration_for_test(agents, sources, cx));
         for _ in 0..3 {
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
     };
-    let route = |rig: &mut Rig<'_>| rig.act(|app, _, cx| app.migration_route_for_test(cx));
+    let route = |rig: &mut Rig| rig.act(|app, _, cx| app.migration_route_for_test(cx));
     let every = ["claude", "codex", "opencode", "pi"];
     offer(&mut rig, &every, &["Windows Terminal"]);
     let scene = rig.cx.debug_bounds("onboarding-route").expect("the scene");
@@ -417,7 +418,7 @@ fn pin_the_migrate_step_follows_the_chosen_agent_and_can_be_skipped(cx: &mut Tes
     assert_eq!(route(&mut rig), (Some("opencode"), false));
     for (key, agent) in [("tab", "pi"), ("tab", "claude"), ("shift-tab", "pi")] {
         rig.cx.simulate_keystrokes(key);
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         assert_eq!(route(&mut rig), (Some(agent), false), "{key}");
     }
 
@@ -461,7 +462,7 @@ fn pin_the_migrate_step_follows_the_chosen_agent_and_can_be_skipped(cx: &mut Tes
     assert!(shown(&mut rig, "onboarding-devices"));
 
     rig.act(|app, _, cx| app.migrate_for_test(cx));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert_eq!(route(&mut rig), (Some("claude"), true));
     assert!(!shown(&mut rig, "onboarding-skip-migration"));
 }
@@ -473,14 +474,14 @@ fn pin_the_devices_step_plays_one_session_on_both_computers(cx: &mut TestAppCont
     }
     let mut rig = window(cx);
     first_run(&mut rig);
-    let settle = |rig: &mut Rig<'_>, still: bool| {
+    let settle = |rig: &mut Rig, still: bool| {
         rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(still, cx));
         for _ in 0..3 {
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
     };
-    let playing = |rig: &mut Rig<'_>| rig.act(|app, _, cx| app.computers_play_for_test(cx));
+    let playing = |rig: &mut Rig| rig.act(|app, _, cx| app.computers_play_for_test(cx));
     rig.act(|app, _, cx| app.offer_migration_for_test(&[], &["Windows Terminal"], cx));
     settle(&mut rig, true);
     assert_eq!(playing(&mut rig), Some(false));
@@ -540,14 +541,14 @@ fn pin_the_finish_step_lands_the_scene_above_the_real_shortcuts(cx: &mut TestApp
     rig.act(|app, _, _| {
         app.effective_shortcuts = crate::keybindings::effective_shortcuts(&keymap);
     });
-    let settle = |rig: &mut Rig<'_>, still: bool| {
+    let settle = |rig: &mut Rig, still: bool| {
         rig.act(|_, _, cx| crate::ui_primitives::set_reduce_motion(still, cx));
         for _ in 0..3 {
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
         }
     };
-    let playing = |rig: &mut Rig<'_>| rig.act(|app, _, cx| app.finale_plays_for_test(cx));
+    let playing = |rig: &mut Rig| rig.act(|app, _, cx| app.finale_plays_for_test(cx));
     rig.act(|app, _, cx| app.offer_migration_for_test(&[], &["Windows Terminal"], cx));
     settle(&mut rig, true);
     click(&mut rig, "onboarding-continue");
@@ -581,6 +582,6 @@ fn pin_the_finish_step_lands_the_scene_above_the_real_shortcuts(cx: &mut TestApp
     settle(&mut rig, false);
     assert_eq!(playing(&mut rig), Some(false));
     rig.cx.simulate_keystrokes("right");
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert_eq!(playing(&mut rig), Some(true));
 }

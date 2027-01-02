@@ -16,7 +16,7 @@ enum ShaderPart {
 }
 
 fn renderer_source_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/gpui_wgpu/src")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/gpui_renderer_wgpu/src")
 }
 
 fn shader_lists(renderer: &str) -> Vec<(String, Vec<ShaderPart>)> {

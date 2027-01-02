@@ -14,7 +14,7 @@ if [ -z "$SDK_PATH" ] || [ ! -d "$SDK_PATH" ]; then
 fi
 
 if ! xcrun --find metal >/dev/null 2>&1; then
-  echo "::error::Metal compiler not available - gpui_macos compiles .metal shaders and will fail without it."
+  echo "::error::Metal compiler not available - gpui_renderer_metal compiles .metal shaders and will fail without it."
   exit 1
 fi
 

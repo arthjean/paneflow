@@ -315,6 +315,7 @@ impl LayoutTree {
 #[cfg(test)]
 mod tests {
     use crate::layout::DIVIDER_PX;
+    use gpui::TestBackgroundExecutorExt as _;
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -389,7 +390,7 @@ mod tests {
         let ratios_for_tree = ratios.clone();
         let drag = Rc::new(Cell::new(None));
         let drag_for_tree = drag.clone();
-        let (_view, cx) = cx.add_window_view(move |_, cx| {
+        let (_view, mut cx) = cx.add_window_view(move |_, cx| {
             let panes = [test_pane(cx, 1), test_pane(cx, 1)];
             RenderHarness {
                 tree: LayoutTree::Container {
@@ -407,8 +408,9 @@ mod tests {
                 },
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(1000.0), px(600.0)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let first = cx
             .debug_bounds("layout-child-0")
             .expect("first placed pane");
@@ -432,7 +434,7 @@ mod tests {
             claimed: false,
         }));
         cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let expected = 2. / 7. + 50.0 / (1000.0 - DIVIDER_PX);
         assert!((ratios[0].get() - expected).abs() < 0.0001);
         assert!((ratios.iter().map(|ratio| ratio.get()).sum::<f32>() - 1.0).abs() < 0.0001);
@@ -443,7 +445,7 @@ mod tests {
         let ratios = [0.8, 0.15, 0.05];
         let panes_cell = Rc::new(std::cell::RefCell::new(Vec::new()));
         let panes_for_window = panes_cell.clone();
-        let (view, cx) = cx.add_window_view(move |_, cx| {
+        let (view, mut cx) = cx.add_window_view(move |_, cx| {
             let panes: Vec<_> = ratios.iter().map(|_| test_pane(cx, 1)).collect();
             panes_for_window.borrow_mut().clone_from(&panes);
             RenderHarness {
@@ -453,6 +455,7 @@ mod tests {
                 ),
             }
         });
+        let cx = &mut cx;
         let panes = panes_cell.borrow().clone();
         let tree = LayoutTree::Container {
             direction: SplitDirection::Vertical,
@@ -486,7 +489,7 @@ mod tests {
             })
         });
         cx.simulate_resize(size(px(1000.0), px(600.0)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let window = gpui::Bounds {
             origin: point(px(0.), px(0.)),
             size: size(px(1000.), px(600.)),
@@ -513,7 +516,7 @@ mod tests {
         let container_h = 600.0_f32;
         let captured_container_size = Rc::new(Cell::new(0.0));
         let captured_for_tree = captured_container_size.clone();
-        let (_view, cx) = cx.add_window_view(move |_, cx| {
+        let (_view, mut cx) = cx.add_window_view(move |_, cx| {
             let panes = vec![test_pane(cx, 1), test_pane(cx, 1), test_pane(cx, 1)];
             let ratio = 1.0 / panes.len() as f32;
             let children = panes
@@ -533,8 +536,9 @@ mod tests {
                 },
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(container_w), px(container_h)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let b0 = cx
             .debug_bounds("layout-child-0")
@@ -576,7 +580,7 @@ mod tests {
         let ratios_for_tree = ratios.clone();
         let drag = Rc::new(Cell::new(None));
         let drag_for_tree = drag.clone();
-        let (_view, cx) = cx.add_window_view(move |_, cx| {
+        let (_view, mut cx) = cx.add_window_view(move |_, cx| {
             let panes = [test_pane(cx, 1), test_pane(cx, 1)];
             RenderHarness {
                 tree: LayoutTree::Container {
@@ -594,8 +598,9 @@ mod tests {
                 },
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(container_w), px(600.0)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let b0 = cx.debug_bounds("layout-child-0").expect("child-0");
         let b1 = cx.debug_bounds("layout-child-1").expect("child-1");
@@ -619,7 +624,7 @@ mod tests {
 
         let inside_next_pane = point(b1.origin.x + px(2.0), px(300.0));
         cx.simulate_mouse_down(inside_next_pane, MouseButton::Left, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             drag.get().is_some(),
             "the grip overhang wins over the pane it covers"
@@ -629,7 +634,7 @@ mod tests {
             Some(MouseButton::Left),
             Modifiers::default(),
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let expected = 0.5 + 90.0 / (container_w - 1.0);
         assert!(
             (ratios[0].get() - expected).abs() < 0.0001,
@@ -686,7 +691,7 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Entity<CodeView>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let source = (0..CACHE_PROBE_ROWS)
             .map(|row| format!("fn row_{row}() -> usize {{ {row} }}\n"))
@@ -695,7 +700,7 @@ mod tests {
         let code_for_test = Rc::new(std::cell::RefCell::new(None));
         let terminal_for_window = terminal_for_test.clone();
         let code_for_window = code_for_test.clone();
-        let (_view, cx) = cx.add_window_view(move |_window, cx| {
+        let (_view, mut cx) = cx.add_window_view(move |_window, cx| {
             let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
             *terminal_for_window.borrow_mut() = Some(terminal.clone());
             let pane = cx.new(|cx| PaneGroup::new(terminal, 1, cx));
@@ -710,7 +715,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|window, _cx| window.activate_window());
         cx.simulate_resize(size(px(SCROLL_WINDOW_W), px(SCROLL_WINDOW_H)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let terminal = terminal_for_test
             .borrow()
@@ -725,16 +730,17 @@ mod tests {
 
     #[gpui::test]
     fn a_cached_terminal_pane_is_not_snapshotted_while_the_editor_scrolls(cx: &mut TestAppContext) {
-        let (terminal, code, cx) = cached_pane_harness(cx);
+        let (terminal, code, mut cx) = cached_pane_harness(cx);
+        let cx = &mut cx;
         code.update(cx, |view, cx| view.set_cursor_row(0, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let wheel_at = point(
             px(SCROLL_WINDOW_W - EDITOR_DOCK_WIDTH_PX / 2.0),
             px(SCROLL_WINDOW_H / 2.0),
         );
         cx.simulate_mouse_move(wheel_at, None, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         start_render_content_timing_probe();
         for _ in 0..CACHE_PROBE_NOTCHES {
@@ -745,7 +751,7 @@ mod tests {
                 touch_phase: TouchPhase::Moved,
                 ..Default::default()
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         let scroll_snapshots = take_render_content_lock_durations().len();
 
@@ -763,7 +769,7 @@ mod tests {
             view.terminal.write_output(b"agent output\n");
             view.apply_backend_wakeup(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let mutation_snapshots = take_render_content_lock_durations().len();
 
         assert_eq!(
@@ -773,7 +779,7 @@ mod tests {
 
         start_render_content_timing_probe();
         cx.simulate_resize(size(px(SCROLL_WINDOW_W - 160.0), px(SCROLL_WINDOW_H)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let resize_snapshots = take_render_content_lock_durations().len();
 
         assert!(
@@ -784,12 +790,13 @@ mod tests {
 
     #[gpui::test]
     fn focus_gained_repaints_the_cached_terminal_pane(cx: &mut TestAppContext) {
-        let (terminal, _code, cx) = cached_pane_harness(cx);
+        let (terminal, _code, mut cx) = cached_pane_harness(cx);
+        let cx = &mut cx;
         let handle = terminal.read_with(cx, |view, cx| view.focus_handle(cx));
 
         start_render_content_timing_probe();
         cx.update(|window, cx| handle.focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let snapshots = take_render_content_lock_durations().len();
 
         assert!(
@@ -804,14 +811,15 @@ mod tests {
 
     #[gpui::test]
     fn focus_lost_repaints_the_cached_terminal_pane(cx: &mut TestAppContext) {
-        let (terminal, _code, cx) = cached_pane_harness(cx);
+        let (terminal, _code, mut cx) = cached_pane_harness(cx);
+        let cx = &mut cx;
         let handle = terminal.read_with(cx, |view, cx| view.focus_handle(cx));
         cx.update(|window, cx| handle.focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         start_render_content_timing_probe();
         cx.update(|window, cx| window.blur(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let snapshots = take_render_content_lock_durations().len();
 
         assert!(
@@ -827,14 +835,15 @@ mod tests {
     #[gpui::test]
     fn a_theme_change_repaints_the_cached_terminal_pane(cx: &mut TestAppContext) {
         cx.update(crate::theme::install_theme_signal);
-        let (_terminal, _code, cx) = cached_pane_harness(cx);
+        let (_terminal, _code, mut cx) = cached_pane_harness(cx);
+        let cx = &mut cx;
 
         start_render_content_timing_probe();
         cx.update(|_window, cx| {
             crate::theme::invalidate_theme_cache();
             crate::theme::publish_theme_generation(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let snapshots = take_render_content_lock_durations().len();
 
         assert_eq!(

@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px};
 use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ fn record(id: &str, state: &str, updated_at_ms: u64) -> Value {
     json!({"id": id, "state": state, "updated_at_ms": updated_at_ms})
 }
 
-fn report(rig: &mut Rig<'_>, name: &str, records: Vec<Value>) {
+fn report(rig: &mut Rig, name: &str, records: Vec<Value>) {
     let session = rig.session_of(name).to_string();
     rig.act(move |app, _, cx| {
         app.apply_host_agent_event(
@@ -29,18 +30,18 @@ fn report(rig: &mut Rig<'_>, name: &str, records: Vec<Value>) {
     });
 }
 
-fn frame(rig: &mut Rig<'_>) {
+fn frame(rig: &mut Rig) {
     rig.act(|app, window, cx| {
         app.mark_viewed_records_seen(window.is_window_active(), cx);
     });
 }
 
-fn activate(rig: &mut Rig<'_>) {
+fn activate(rig: &mut Rig) {
     rig.cx.update(|window, _| window.activate_window());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn listed(rig: &mut Rig<'_>, name: &str) -> (String, Option<String>) {
+fn listed(rig: &mut Rig, name: &str) -> (String, Option<String>) {
     let terminal = rig.terminal(name);
     let pane = rig.pane(name);
     rig.act(|app, _, cx| {
@@ -55,11 +56,11 @@ fn listed(rig: &mut Rig<'_>, name: &str) -> (String, Option<String>) {
     })
 }
 
-fn state(rig: &mut Rig<'_>, name: &str) -> String {
+fn state(rig: &mut Rig, name: &str) -> String {
     listed(rig, name).0
 }
 
-fn open_second_tab(rig: &mut Rig<'_>) {
+fn open_second_tab(rig: &mut Rig) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
@@ -71,7 +72,7 @@ fn open_second_tab(rig: &mut Rig<'_>) {
     });
 }
 
-fn split_v(rig: &mut Rig<'_>) {
+fn split_v(rig: &mut Rig) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
@@ -315,7 +316,7 @@ fn pin_the_agents_section_ranks_an_unseen_done_pane_done_and_a_seen_one_idle(
             cx,
         );
     });
-    let rank = |rig: &mut Rig<'_>| {
+    let rank = |rig: &mut Rig| {
         rig.act(|app, _, cx| {
             agent_candidates(&app.workspaces, None, cx)
                 .into_iter()
@@ -344,7 +345,7 @@ fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut T
     let window_id = rig
         .cx
         .update(|window, _| window.window_handle().window_id());
-    let finished = |rig: &mut Rig<'_>, name: &str, at: u64| {
+    let finished = |rig: &mut Rig, name: &str, at: u64| {
         let session = rig.session_of(name).to_string();
         rig.act(move |app, _, cx| {
             app.apply_host_agent_event(
@@ -473,7 +474,7 @@ fn pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once(cx: &mut 
     assert!(frames.iter().any(|frame| frame["kind"] == "ai.exit"));
 }
 
-fn heard(rig: &mut Rig<'_>, name: &str, wire: &str, at: u64) -> Vec<paneflow_sound::Cue> {
+fn heard(rig: &mut Rig, name: &str, wire: &str, at: u64) -> Vec<paneflow_sound::Cue> {
     crate::app::status_alerts::take_played_cues();
     report(rig, name, vec![record("", wire, at)]);
     crate::app::status_alerts::take_played_cues()
@@ -610,7 +611,7 @@ fn pin_the_notifications_page_previews_a_sound_and_saves_the_choice(cx: &mut Tes
         ));
         cx.notify();
     });
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     take_played_cues();
     rig.cx.simulate_keystrokes("down");
     assert_eq!(take_played_cues(), [], "None is silent");
@@ -662,7 +663,7 @@ fn pin_mark_as_unread_holds_a_seen_result_until_the_user_leaves_and_comes_back(
     frame(&mut rig);
     assert_eq!(state(&mut rig, "a"), "idle");
 
-    let mark_unread_row = |rig: &mut Rig<'_>| {
+    let mark_unread_row = |rig: &mut Rig| {
         rig.act(|app, _, cx| {
             let key = crate::app::window::TabKey::of(&app.workspaces[0], 0).expect("a tab");
             let menu = app.tab_menu(key, cx).expect("the tab menu");
@@ -816,7 +817,7 @@ fn pin_the_palette_keys_complete_a_command_and_open_a_category(cx: &mut TestAppC
         let input = app.command_palette_input.read(cx);
         assert_eq!(input.completion_shown().as_deref(), Some("ead"));
     });
-    let press = |rig: &mut Rig<'_>, key: &'static str| {
+    let press = |rig: &mut Rig, key: &'static str| {
         let event = key_down(key);
         rig.act(|app, window, cx| app.handle_command_palette_key_down(&event, window, cx));
     };
@@ -862,21 +863,22 @@ fn pin_the_palette_keys_complete_a_command_and_open_a_category(cx: &mut TestAppC
     });
 }
 
-struct Shown<'a> {
+struct Shown {
     app: Entity<PaneFlowApp>,
-    cx: &'a mut VisualTestContext,
+    cx: VisualTestContext,
 }
 
-impl<'a> Shown<'a> {
-    fn mount(cx: &'a mut TestAppContext) -> Self {
+impl Shown {
+    fn mount(cx: &mut TestAppContext) -> Self {
         forget_the_previous_pin();
         cx.executor().allow_parking();
         cx.update(|cx| {
             cx.set_global(DisplayOnlyTerminals);
             cx.set_global(FakeHost::default());
         });
-        let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-        cx.run_until_parked();
+        let (app, mut cx) =
+            cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+        cx.run_until_parked_with_frame();
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 let ws_id = next_workspace_id_in(None);
@@ -886,7 +888,7 @@ impl<'a> Shown<'a> {
                 app.select_workspace_through_model(idx, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         Self { app, cx }
     }
 
@@ -903,7 +905,7 @@ impl<'a> Shown<'a> {
                 );
             });
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn split(&mut self) {
@@ -920,7 +922,7 @@ impl<'a> Shown<'a> {
                 app.handle_split_v(&SplitVertically, window, cx)
             });
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn terminal(&mut self, tab: usize, pane: usize) -> Entity<TerminalView> {
@@ -952,11 +954,11 @@ impl<'a> Shown<'a> {
 
     fn draw(&mut self) {
         self.cx.update(|window, _| window.refresh());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn set_loader(&mut self, loader: paneflow_config::schema::SidebarLoader) {
-        self.app.update(self.cx, |app, cx| {
+        self.app.update(&mut self.cx, |app, cx| {
             app.cached_config.sidebar_loader = Some(loader);
             cx.notify();
         });
@@ -1187,7 +1189,7 @@ fn pin_a_row_stacks_the_program_icons_of_its_panes(cx: &mut TestAppContext) {
     assert_eq!(title.center().y + px(1.), fan.center().y);
     assert_eq!(title.left() - fan.right(), px(6.));
     let terminal = shown.terminal(0, 2);
-    let program = |shown: &mut Shown<'_>| {
+    let program = |shown: &mut Shown| {
         let terminal = terminal.clone();
         shown
             .cx

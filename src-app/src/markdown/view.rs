@@ -1286,11 +1286,12 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let visits = planted.share.visits_during(|| {
-            let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+            let (view, mut cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+            let cx = &mut cx;
             let deadline = Instant::now() + Duration::from_secs(30);
             while view.read_with(cx, |view, _| view.error.as_deref() == Some("Loading...")) {
                 assert!(Instant::now() < deadline, "the preview never settled");
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(
@@ -1310,7 +1311,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("notes.md");
         fs::write(&path, "First version").unwrap();
-        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path.clone(), cx));
+        let (view, mut cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path.clone(), cx));
+        let cx = &mut cx;
 
         for expected in ["First version", "Second version"] {
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -1322,7 +1324,7 @@ mod tests {
                     Instant::now() < deadline,
                     "the preview never showed {expected}"
                 );
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 std::thread::sleep(Duration::from_millis(10));
             }
             if expected == "First version" {
@@ -1337,11 +1339,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("notes.md");
         fs::write(&path, "alpha beta\n\nbeta gamma\n").expect("markdown file");
-        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        let (view, mut cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        let cx = &mut cx;
         let deadline = Instant::now() + Duration::from_secs(10);
         while view.read_with(cx, |view, _| view.ast.is_none()) {
             assert!(Instant::now() < deadline, "the markdown never loaded");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(Duration::from_millis(10));
         }
         let focus = view.read_with(cx, |view, _| view.focus_handle.clone());
@@ -1349,7 +1352,7 @@ mod tests {
 
         cx.dispatch_action(crate::MarkdownFindOpen);
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let input_focused = cx.update(|window, cx| {
             view.read(cx)
@@ -1360,7 +1363,7 @@ mod tests {
         });
         assert!(input_focused, "opening the search focuses its text input");
         cx.simulate_input("BETA");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let (query, matches, field) = view.read_with(cx, |view, cx| {
             (
@@ -1413,25 +1416,26 @@ mod tests {
         source.push_str(&"wide-log-line ".repeat(2_000));
         source.push_str("\n```\n");
         fs::write(&path, source).expect("markdown file");
-        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        let (view, mut cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(600.), px(400.)));
         let deadline = Instant::now() + Duration::from_secs(10);
         while view.read_with(cx, |view, _| view.ast.is_none()) {
             assert!(Instant::now() < deadline, "the markdown never loaded");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(Duration::from_millis(10));
         }
         let focus = view.read_with(cx, |view, _| view.focus_handle.clone());
         cx.update(|window, cx| focus.focus(window, cx));
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
 
         cx.dispatch_action(crate::MarkdownFindOpen);
         cx.simulate_input("Paragraph 7");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let (matches, first) = view.read_with(cx, |view, _| {
             (
@@ -1447,7 +1451,7 @@ mod tests {
 
         cx.dispatch_action(crate::MarkdownFindNext);
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let (current, second, visible) = view.read_with(cx, |view, _| {
             let second = block_index_of(view, "Paragraph 70 ");
@@ -1466,7 +1470,7 @@ mod tests {
         for _ in 0..9 {
             cx.dispatch_action(crate::MarkdownFindNext);
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
         }
         let (current, last, visible) = view.read_with(cx, |view, _| {
@@ -1481,7 +1485,7 @@ mod tests {
 
         cx.dispatch_action(crate::MarkdownFindNext);
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         assert!(
             view.read_with(cx, |view, _| block_is_in_viewport(view, first)),
@@ -1756,7 +1760,8 @@ mod tests {
     fn a_markdown_paragraph_breaks_paths_branches_and_urls_after_their_separators(
         cx: &mut gpui::TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let palette = MarkdownPalette::from_active();
         crate::text_wrap_probe::assert_wrap_cases(
             cx,
@@ -1784,7 +1789,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) -> (
         gpui::Entity<MarkdownView>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         tempfile::TempDir,
     ) {
         cx.executor().allow_parking();
@@ -1794,19 +1799,19 @@ mod tests {
             .map(|n| format!("Paragraph {n} of a long document.\n\n"))
             .collect();
         fs::write(&path, source).expect("markdown file");
-        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        let (view, mut cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
         cx.simulate_resize(gpui::size(px(600.), px(400.)));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while view.read_with(cx, |view, _| view.ast.is_none()) {
+        while view.read_with(&cx, |view, _| view.ast.is_none()) {
             assert!(Instant::now() < deadline, "the markdown never loaded");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             std::thread::sleep(Duration::from_millis(10));
         }
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
-        view.read_with(cx, |view, _| {
+        view.read_with(&cx, |view, _| {
             view.smooth
                 .clone()
                 .on_platform(paneflow_scroll::Platform::LinuxX11);
@@ -1841,7 +1846,8 @@ mod tests {
 
     #[gpui::test]
     fn a_notch_glides_the_markdown_view_and_rests_on_a_device_pixel(cx: &mut gpui::TestAppContext) {
-        let (view, cx, _dir) = loaded_long_markdown(cx);
+        let (view, mut cx, _dir) = loaded_long_markdown(cx);
+        let cx = &mut cx;
         let notch = three_body_lines(cx);
         assert!(notch > 60., "a notch moves three body lines: {notch}");
         wheel_over_markdown(cx, -3.);
@@ -1862,7 +1868,8 @@ mod tests {
 
     #[gpui::test]
     fn a_reload_during_a_glide_jumps_instead_of_gliding(cx: &mut gpui::TestAppContext) {
-        let (view, cx, _dir) = loaded_long_markdown(cx);
+        let (view, mut cx, _dir) = loaded_long_markdown(cx);
+        let cx = &mut cx;
         wheel_over_markdown(cx, -30.);
         cx.update(|window, cx| {
             let view = view.read(cx);
@@ -1882,7 +1889,7 @@ mod tests {
         assert!(!view.read_with(cx, |view, _| view.smooth.is_moving()));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         cx.update(|window, cx| {
             let view = view.read(cx);
@@ -1897,7 +1904,8 @@ mod tests {
 
     #[gpui::test]
     fn reduce_motion_makes_the_markdown_view_jump(cx: &mut gpui::TestAppContext) {
-        let (view, cx, _dir) = loaded_long_markdown(cx);
+        let (view, mut cx, _dir) = loaded_long_markdown(cx);
+        let cx = &mut cx;
         view.read_with(cx, |view, _| view.smooth.force_reduce_motion(true));
         let notch = three_body_lines(cx);
         wheel_over_markdown(cx, -3.);

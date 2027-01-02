@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 mod detached;
 mod hosts;
 
@@ -18,7 +19,7 @@ use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, U
 const PATIENCE: Duration = Duration::from_secs(60);
 const NO_CHANGE: [&str; 0] = [];
 
-fn mount(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>) {
+fn mount(cx: &mut TestAppContext) -> (PathBuf, Rig) {
     let rig = Rig::mount(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     (home, rig)
@@ -199,21 +200,21 @@ fn server_layout_status(home: &Path) -> Value {
     call(home, "worker.status", json!({}))["layout"].clone()
 }
 
-fn window_snapshot(rig: &mut Rig<'_>) -> Snapshot {
+fn window_snapshot(rig: &mut Rig) -> Snapshot {
     rig.cx
         .update(|_, cx| rig.app.read(cx).layout.model().snapshot())
 }
 
-fn changes_sent(rig: &mut Rig<'_>) -> Vec<String> {
+fn changes_sent(rig: &mut Rig) -> Vec<String> {
     rig.cx
         .update(|_, cx| rig.app.read(cx).layout.sync.changes_sent())
 }
 
-fn changes_since(rig: &mut Rig<'_>, sent: usize) -> Vec<String> {
+fn changes_since(rig: &mut Rig, sent: usize) -> Vec<String> {
     changes_sent(rig).split_off(sent)
 }
 
-fn pump(rig: &mut Rig<'_>, what: &str, done: impl Fn(&PaneFlowApp) -> bool) {
+fn pump(rig: &mut Rig, what: &str, done: impl Fn(&PaneFlowApp) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_layout_client(cx));
@@ -230,7 +231,7 @@ fn settled(app: &PaneFlowApp) -> bool {
     app.layout.sync.is_settled()
 }
 
-fn assert_converged(rig: &mut Rig<'_>, home: &Path) {
+fn assert_converged(rig: &mut Rig, home: &Path) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         pump(rig, "the window settling with the server", settled);
@@ -249,17 +250,15 @@ fn assert_converged(rig: &mut Rig<'_>, home: &Path) {
     }
 }
 
-fn attach(rig: &mut Rig<'_>) {
+fn attach(rig: &mut Rig) {
     rig.act(|app, _, cx| app.start_layout_client(false, cx));
     pump(rig, "the window attaching", settled);
 }
 
-fn finish(rig: &mut Rig<'_>, server: Running) {
-    rig.act(|app, _, _| {
-        app.session_exit_pending = true;
-    });
+fn finish(rig: &mut Rig, server: Running) {
+    rig.on_the_app(|app, _| app.session_exit_pending = true);
     server.stop();
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
 fn open_alpha(home: &Path) -> Running {
@@ -317,7 +316,7 @@ fn pin_the_window_creates_catalog_panes_and_keeps_refused_options(cx: &mut TestA
     rig.act(|_, _, _| {});
     assert!(rig.cx.debug_bounds("surface-creator").is_some());
 
-    let fill = |rig: &mut Rig<'_>, name, value: &str| {
+    let fill = |rig: &mut Rig, name, value: &str| {
         rig.act(|app, _, cx| {
             let input = app
                 .surface_creator
@@ -328,7 +327,7 @@ fn pin_the_window_creates_catalog_panes_and_keeps_refused_options(cx: &mut TestA
             input.update(cx, |input, cx| input.set_value(value.to_owned(), cx));
         });
     };
-    let wait = |rig: &mut Rig<'_>, variant: &str| {
+    let wait = |rig: &mut Rig, variant: &str| {
         pump(rig, &format!("the new catalog surface {variant}"), |app| {
             if let Some(reason) = app.surface_creator.as_ref().and_then(|draft| draft.error()) {
                 panic!("{variant} was refused: {reason}");
@@ -350,7 +349,7 @@ fn pin_the_window_creates_catalog_panes_and_keeps_refused_options(cx: &mut TestA
         app.surface_creator.is_none()
     });
 
-    let keyboard_pick = |rig: &mut Rig<'_>, label| {
+    let keyboard_pick = |rig: &mut Rig, label| {
         rig.act(|app, window, cx| {
             app.open_command_palette(window, cx);
             app.command_palette_filter("new pane", cx);
@@ -465,7 +464,7 @@ fn pin_a_saved_machine_opens_from_each_window_entry_point(cx: &mut TestAppContex
             .any(|item| item.host.label == "Studio")
     });
 
-    let remote_count = |rig: &mut Rig<'_>| {
+    let remote_count = |rig: &mut Rig| {
         rig.act(|app, _, cx| {
             crate::workspace::panes_across(&app.workspaces)
                 .iter()
@@ -474,7 +473,7 @@ fn pin_a_saved_machine_opens_from_each_window_entry_point(cx: &mut TestAppContex
                 .count()
         })
     };
-    let settled_count = |rig: &mut Rig<'_>, count| {
+    let settled_count = |rig: &mut Rig, count| {
         pump(rig, "the split arriving in the window", |app| {
             shown_panes(app) == count + 1
         });
@@ -554,7 +553,7 @@ fn pin_a_saved_machine_opens_from_each_window_entry_point(cx: &mut TestAppContex
         window.activate_window();
     });
     rig.act(|app, _, _| app.start_lua_config_stream());
-    super::lua::pump_until(&rig.app, rig.cx, "the machine shortcut", |app, _| {
+    super::lua::pump_until(&rig.app, &mut rig.cx, "the machine shortcut", |app, _| {
         app.shortcut_for_action("open_terminal_host_picker")
             .is_some()
     });
@@ -562,9 +561,12 @@ fn pin_a_saved_machine_opens_from_each_window_entry_point(cx: &mut TestAppContex
         app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx);
     });
     rig.cx.simulate_keystrokes("secondary-alt-shift-t");
-    super::lua::pump_until(&rig.app, rig.cx, "the machine picker shortcut", |app, _| {
-        app.command_palette_is_open()
-    });
+    super::lua::pump_until(
+        &rig.app,
+        &mut rig.cx,
+        "the machine picker shortcut",
+        |app, _| app.command_palette_is_open(),
+    );
     rig.act(|app, window, cx| app.command_palette_choose("Studio", window, cx));
     settled_count(&mut rig, 2);
 
@@ -694,7 +696,7 @@ fn ratios_of(snapshot: &Snapshot) -> Vec<f32> {
         .unwrap_or_default()
 }
 
-fn model_pane(rig: &mut Rig<'_>, name: &str) -> u64 {
+fn model_pane(rig: &mut Rig, name: &str) -> u64 {
     let pane = rig.pane(name);
     rig.cx
         .update(|_, cx| rig.app.read(cx).layout_pane_id(&pane))
@@ -702,12 +704,12 @@ fn model_pane(rig: &mut Rig<'_>, name: &str) -> u64 {
         .0
 }
 
-fn split(rig: &mut Rig<'_>) {
+fn split(rig: &mut Rig) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
 fn gesture<R>(
-    rig: &mut Rig<'_>,
+    rig: &mut Rig,
     act: impl FnOnce(&mut PaneFlowApp, &mut gpui::Window, &mut Context<PaneFlowApp>),
     shown: impl FnOnce(&PaneFlowApp) -> R,
 ) -> R {
@@ -883,7 +885,7 @@ fn pin_a_document_of_0_20_is_shown_in_its_pane_before_and_after_the_server_draws
         || Running::open(&home),
     );
     pump(&mut rig, "the window settling", settled);
-    let shows_the_document = |rig: &mut Rig<'_>| {
+    let shows_the_document = |rig: &mut Rig| {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let shown = rig.act(|app, _, cx| {
@@ -902,7 +904,7 @@ fn pin_a_document_of_0_20_is_shown_in_its_pane_before_and_after_the_server_draws
                 Instant::now() < deadline,
                 "the pane never shows the document"
             );
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
             std::thread::sleep(Duration::from_millis(5));
         }
     };
@@ -963,7 +965,7 @@ fn pin_a_reopened_window_says_nothing_of_a_refused_pane_or_a_missing_folder(
         || Running::open(&home),
     );
     assert_converged(&mut rig, &home);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert_eq!(rig.requests(), ["reattach a"]);
     rig.act(|app, _, cx| app.drop_missing_restored_paths(std::slice::from_ref(&missing), cx));
     assert_eq!(rig.toasts(), Vec::<String>::new());
@@ -1271,7 +1273,7 @@ fn pin_the_window_follows_the_limits_its_server_was_started_with(cx: &mut TestAp
     }));
 
     rig.focus("a");
-    let split = |rig: &mut Rig<'_>| {
+    let split = |rig: &mut Rig| {
         rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
     };
     split(&mut rig);
@@ -1672,7 +1674,7 @@ fn pin_a_focus_another_client_sends_moves_the_keyboard_focus_of_the_window(
     finish(&mut rig, server);
 }
 
-fn focus_lands(rig: &mut Rig<'_>, home: &Path, name: &str, what: &str) {
+fn focus_lands(rig: &mut Rig, home: &Path, name: &str, what: &str) {
     let deadline = Instant::now() + PATIENCE;
     while rig.focused().as_deref() != Some(name) {
         rig.act(|app, _, cx| app.process_layout_client(cx));
@@ -1747,7 +1749,7 @@ fn pin_the_window_moves_to_the_next_pane_and_goes_back_past_a_closed_one(cx: &mu
     finish(&mut rig, server);
 }
 
-fn lands_without_passing_by(rig: &mut Rig<'_>, home: &Path, name: &str, neighbor: &str) {
+fn lands_without_passing_by(rig: &mut Rig, home: &Path, name: &str, neighbor: &str) {
     let deadline = Instant::now() + PATIENCE;
     while rig.focused().as_deref() != Some(name) {
         assert_ne!(
@@ -2158,7 +2160,7 @@ fn pin_a_workspace_closed_again_after_an_undo_keeps_its_worktree(cx: &mut TestAp
         ]}),
     );
     assert_converged(&mut rig, &home);
-    let close = |rig: &mut Rig<'_>| {
+    let close = |rig: &mut Rig| {
         rig.act(|app, window, cx| {
             let idx = app.workspaces.iter().position(|ws| ws.title == "remote");
             let target = crate::app::close_policy::CloseTarget::Workspace(idx.expect("remote"));
@@ -2168,7 +2170,7 @@ fn pin_a_workspace_closed_again_after_an_undo_keeps_its_worktree(cx: &mut TestAp
             settled(app) && !is_open(app)
         });
     };
-    let undo = |rig: &mut Rig<'_>| {
+    let undo = |rig: &mut Rig| {
         rig.act(|app, window, cx| app.handle_undo_close_pane(&crate::UndoClosePane, window, cx));
         pump(rig, "the workspace coming back", |app| {
             settled(app) && is_open(app)
@@ -2177,9 +2179,9 @@ fn pin_a_workspace_closed_again_after_an_undo_keeps_its_worktree(cx: &mut TestAp
 
     close(&mut rig);
     undo(&mut rig);
-    rig.cx.executor().advance_clock(Duration::from_secs(40));
+    rig.cx.advance_clock(Duration::from_secs(40));
     close(&mut rig);
-    rig.cx.executor().advance_clock(Duration::from_secs(21));
+    rig.cx.advance_clock(Duration::from_secs(21));
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until {
         rig.act(|app, _, cx| app.process_layout_client(cx));
@@ -2225,7 +2227,7 @@ fn pin_a_command_that_opens_a_worktree_waits_for_a_slow_checkout(cx: &mut TestAp
     finish(&mut rig, server);
 }
 
-fn shown_name(rig: &mut Rig<'_>, surface: u64) -> Option<String> {
+fn shown_name(rig: &mut Rig, surface: u64) -> Option<String> {
     let app = rig.app.clone();
     rig.cx.update(|_, cx| {
         crate::workspace::panes_across(&app.read(cx).workspaces)
@@ -2361,7 +2363,7 @@ fn pin_a_remote_terminal_asks_to_reconnect_only_when_ssh_needs_an_answer(cx: &mu
         loop {
             rig.act(|app, _, cx| app.process_layout_client(cx));
             rig.cx.update(|window, _| window.refresh());
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
             let shows_outage = rig.cx.debug_bounds("unavailable-surface").is_some();
             let shows_reconnect = rig.cx.debug_bounds("remote-terminal-reconnect").is_some();
             if shows_outage == reason.is_some() && shows_reconnect == reconnect {
@@ -2440,7 +2442,7 @@ fn pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_agai
                     .entity_id()
             })
         };
-        let told = |rig: &mut Rig<'_>, wanted: &[(u64, Value)]| {
+        let told = |rig: &mut Rig, wanted: &[(u64, Value)]| {
             let deadline = Instant::now() + PATIENCE;
             loop {
                 rig.act(|app, _, cx| app.process_layout_client(cx));
@@ -2469,7 +2471,7 @@ fn pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_agai
         assert_eq!(availability["retry_at"], "2100-01-01T00:00:00Z");
         told(&mut rig, &[(view, availability)]);
         rig.cx.update(|window, _| window.refresh());
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         let drawn = rig
             .cx
             .debug_bounds("unavailable-surface")
@@ -2488,7 +2490,7 @@ fn pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_agai
         }
         told(&mut rig, &[]);
         rig.cx.update(|window, _| window.refresh());
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         assert!(rig.cx.debug_bounds("unavailable-surface").is_none());
         assert_eq!(rig.act(|app, _, _| shown_panes(app)), 3);
     }
@@ -2630,7 +2632,7 @@ fn pin_the_window_says_once_why_the_layout_starts_empty(cx: &mut TestAppContext)
     );
     let (title, files) = rig
         .app
-        .read_with(rig.cx, |app, _| {
+        .read_with(&rig.cx, |app, _| {
             let notice = app.set_aside_dialog.shown()?;
             Some((notice.title(), notice.told.files.clone()))
         })
@@ -2639,7 +2641,7 @@ fn pin_the_window_says_once_why_the_layout_starts_empty(cx: &mut TestAppContext)
     assert!(files[0].display().to_string().contains(".damaged-"));
     assert!(rig.cx.debug_bounds("set-aside-dialog").is_some());
     rig.cx.simulate_keystrokes("escape");
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(rig.cx.debug_bounds("set-aside-dialog").is_none());
     finish(&mut rig, server);
 
@@ -2675,7 +2677,7 @@ fn pin_the_window_says_that_a_change_could_not_be_saved_and_keeps_the_layout(
     let journal = std::fs::File::open(journal).expect("the journal of the database");
     journal.lock().expect("the server can no longer write it");
     split(&mut rig);
-    let says_it = |rig: &mut Rig<'_>| {
+    let says_it = |rig: &mut Rig| {
         let toasts = rig.toasts();
         let mut said = toasts.iter();
         said.any(|toast| toast.starts_with("Paneflow cannot save your layout ("))
@@ -2767,7 +2769,7 @@ fn pin_an_ended_session_no_surface_holds_is_forgotten_once_the_window_attaches(
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_layout_client(cx));
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         if listed(&host).is_none() {
             break;
         }
@@ -3203,7 +3205,7 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
             json!({"ops": [{"op": "focus_pane", "pane": pane}]}),
         );
     };
-    let focused = |rig: &mut Rig<'_>| rig.cx.update(|window, cx| window.focused(cx));
+    let focused = |rig: &mut Rig| rig.cx.update(|window, cx| window.focused(cx));
     for resumed in [true, false] {
         rig.focus("a");
         pump(&mut rig, "the server hearing of the first pane", |app| {
@@ -3263,7 +3265,7 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
     finish(&mut rig, server);
 }
 
-fn attach_with_the_keyboard(rig: &mut Rig<'_>, name: &str) {
+fn attach_with_the_keyboard(rig: &mut Rig, name: &str) {
     rig.cx.update(|window, _| window.activate_window());
     rig.act(|_, window, cx| {
         cx.on_focus_lost(window, |app, window, cx| app.handle_focus_lost(window, cx))
@@ -3275,7 +3277,7 @@ fn attach_with_the_keyboard(rig: &mut Rig<'_>, name: &str) {
     rig.act(|_, window, _| window.refresh());
 }
 
-fn open_tabs_beside(rig: &mut Rig<'_>, name: &str, count: usize) {
+fn open_tabs_beside(rig: &mut Rig, name: &str, count: usize) {
     for _ in 0..count {
         let before = rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)));
         rig.emit(name, crate::pane_group::PaneEvent::NewTab);
@@ -3287,7 +3289,7 @@ fn open_tabs_beside(rig: &mut Rig<'_>, name: &str, count: usize) {
     }
 }
 
-fn await_the_keyboard(rig: &mut Rig<'_>, name: &str) {
+fn await_the_keyboard(rig: &mut Rig, name: &str) {
     let deadline = Instant::now() + PATIENCE;
     while rig.focused().as_deref() != Some(name) {
         rig.act(|app, window, cx| {
@@ -3303,13 +3305,13 @@ fn await_the_keyboard(rig: &mut Rig<'_>, name: &str) {
     }
 }
 
-fn let_the_motion_end(rig: &mut Rig<'_>) {
+fn let_the_motion_end(rig: &mut Rig) {
     std::thread::sleep(Duration::from_millis(250));
     rig.act(|_, window, _| window.refresh());
     rig.act(|_, window, _| window.refresh());
 }
 
-fn drop_on_the_band(rig: &mut Rig<'_>, tab: &'static str, band: &'static str) {
+fn drop_on_the_band(rig: &mut Rig, tab: &'static str, band: &'static str) {
     let_the_motion_end(rig);
     super::rearrange::hold_over(rig, tab, band);
     super::rearrange::release_over(rig, band);
@@ -3422,7 +3424,7 @@ fn the_agent_of_a_tab_another_client_moves_follows_it_to_its_workspace(cx: &mut 
     finish(&mut rig, server);
 }
 
-fn model_active_tab_of(rig: &mut Rig<'_>) -> Option<usize> {
+fn model_active_tab_of(rig: &mut Rig) -> Option<usize> {
     rig.cx.update(|_, cx| model_active_tab(rig.app.read(cx)))
 }
 
@@ -3454,7 +3456,7 @@ fn a_tab_leaves_a_floating_window_for_the_sidebar_and_joins_one_again(cx: &mut T
     assert_converged(&mut rig, &home);
     assert_eq!(rig.tabs(0), ["=a", "*=d"]);
     await_the_keyboard(&mut rig, "d");
-    let names = |rig: &mut Rig<'_>| {
+    let names = |rig: &mut Rig| {
         let held = rig.act(|_, _, cx| floated.read(cx).surfaces().len());
         (held, rig.pane("b") == floated, rig.pane("c") == floated)
     };
@@ -3501,13 +3503,13 @@ fn two_windows_agree_when_one_closes_the_tab_the_other_drags_onto(cx: &mut TestA
     rig.cx.update(|_, cx| {
         other.update(cx, |app, cx| app.start_layout_client(false, cx));
     });
-    let both_agree = |rig: &mut Rig<'_>| {
+    let both_agree = |rig: &mut Rig| {
         let deadline = Instant::now() + PATIENCE;
         loop {
             assert_converged(rig, &home);
             rig.cx
                 .update(|_, cx| other.update(cx, |app, cx| app.process_layout_client(cx)));
-            rig.cx.run_until_parked();
+            rig.cx.run_until_parked_with_frame();
             let (seen, idle) = rig.cx.read(|cx| {
                 let app = other.read(cx);
                 (app.layout.model().snapshot().state, settled(app))
@@ -3611,6 +3613,7 @@ fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
         .simulate_mouse_down(grab, gpui::MouseButton::Left, none);
     rig.cx
         .simulate_mouse_move(grab + by, gpui::MouseButton::Left, none);
+    rig.cx.run_until_parked_with_frame();
     let during = rig.cx.debug_bounds(frame).expect("the dragged window");
     assert_eq!(during.size, before.size);
     assert!(

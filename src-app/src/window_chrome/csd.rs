@@ -177,9 +177,9 @@ pub(crate) fn client_side_window_shell(
     border_color: Hsla,
 ) -> impl IntoElement {
     let decorations = crate::window_chrome::csd::decorations(window);
-    let (_, corner_radii) = client_frame(decorations);
     window.set_client_inset(declared_client_inset(decorations, window.is_fullscreen()));
-    window.set_client_corner_radii(corner_radii);
+    #[cfg(target_os = "linux")]
+    window.set_client_corner_radii(client_frame(decorations).1);
 
     let mut outer = div()
         .id("window-backdrop")
@@ -425,6 +425,20 @@ pub(crate) fn render_button_group(
     )
 }
 
+pub(crate) const NATIVE_CAPTION_ACTIONS: bool = cfg!(target_os = "windows");
+
+pub(crate) fn start_title_bar_move(window: &Window) {
+    if !NATIVE_CAPTION_ACTIONS {
+        window.start_window_move();
+    }
+}
+
+pub(crate) fn zoom_from_title_bar(window: &Window) {
+    if !NATIVE_CAPTION_ACTIONS {
+        window.zoom_window();
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn windows_maximize_command(is_maximized: bool) -> i32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_RESTORE};
@@ -662,14 +676,15 @@ mod tests {
     #[gpui::test]
     fn gpui_does_not_dispatch_dock_chords_locally(cx: &mut gpui::TestAppContext) {
         cx.update(crate::keybindings::register_editing_keys);
-        let (probe, cx) = cx.add_window_view(|_, cx| ShellProbe {
+        let (probe, mut cx) = cx.add_window_view(|_, cx| ShellProbe {
             content_focus: cx.focus_handle(),
             new_file_tabs: 0,
         });
+        let cx = &mut cx;
         cx.update(|window, cx| probe.read(cx).content_focus.clone().focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("secondary-g");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.update(|_, cx| probe.read(cx).new_file_tabs), 0);
         cx.update(|_, cx| {
             cx.bind_keys([gpui::KeyBinding::new(
@@ -683,7 +698,7 @@ mod tests {
             )]);
         });
         cx.simulate_keystrokes("secondary-g");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.update(|_, cx| probe.read(cx).new_file_tabs), 1);
     }
 

@@ -47,11 +47,15 @@ fn show(reason: String) {
             }
             let config = paneflow_config::schema::PaneFlowConfig::default();
             crate::theme::set_active_theme(None);
-            let opened = open_main_window(cx, &config, |window, cx| mount(reason, window, cx));
-            match opened {
-                Ok(()) => cx.activate(true),
-                Err(_) => cx.quit(),
-            }
+            let opening = open_main_window(cx, config, |window, cx| mount(reason, window, cx));
+            cx.spawn(async move |cx| {
+                let opened = opening.await;
+                cx.update(|cx| match opened {
+                    Ok(_) => cx.activate(true),
+                    Err(_) => cx.quit(),
+                });
+            })
+            .detach();
         });
 }
 

@@ -54,7 +54,7 @@ impl<L: Log> Log for ProbeAwareLogger<L> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn presentation_probe_running() -> bool {
-    gpui_wgpu::PresentationProbeScope::running()
+    gpui_renderer_wgpu::PresentationProbeScope::running()
 }
 
 #[cfg(not(target_os = "linux"))]

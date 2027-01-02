@@ -24,20 +24,20 @@ fn real(folder: &Path) -> PathBuf {
     paneflow_launch::cwd::strip_verbatim_prefix(folder.canonicalize().expect("a folder"))
 }
 
-struct Bench<'a> {
+struct Bench {
     folder: tempfile::TempDir,
     started_in: PathBuf,
     host: Arc<paneflow_host::SessionHost>,
     server: paneflow_host::ServerHandle,
-    rig: Rig<'a>,
+    rig: Rig,
 }
 
-impl<'a> Bench<'a> {
-    fn open(cx: &'a mut TestAppContext) -> Self {
+impl Bench {
+    fn open(cx: &mut TestAppContext) -> Self {
         Self::open_on(cx, &[])
     }
 
-    fn open_on(cx: &'a mut TestAppContext, known: &[SessionManifest]) -> Self {
+    fn open_on(cx: &mut TestAppContext, known: &[SessionManifest]) -> Self {
         let folder = tempfile::tempdir().expect("the test folder");
         let started_in = std::env::current_dir().expect("the test folder");
         std::env::set_current_dir(folder.path()).expect("a temporary current folder");
@@ -164,7 +164,7 @@ impl<'a> Bench<'a> {
     ) -> HostLinkState {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            self.rig.cx.run_until_parked();
+            self.rig.cx.run_until_parked_with_frame();
             let link = self
                 .rig
                 .cx
@@ -174,10 +174,7 @@ impl<'a> Bench<'a> {
             }
             assert!(Instant::now() < deadline, "not {what}: {link:?}");
             std::thread::sleep(Duration::from_millis(20));
-            self.rig
-                .cx
-                .executor()
-                .advance_clock(Duration::from_millis(20));
+            self.rig.cx.advance_clock(Duration::from_millis(20));
         }
     }
 
@@ -298,7 +295,7 @@ fn a_pane_moved_while_it_opens_beside_another_host_stays_moved(cx: &mut TestAppC
 
 fn beside_another_host_then_moved(
     cx: &mut TestAppContext,
-    move_it: impl FnOnce(&mut Bench<'_>, &Entity<TerminalView>, &Path, &Path),
+    move_it: impl FnOnce(&mut Bench, &Entity<TerminalView>, &Path, &Path),
 ) {
     let folders = tempfile::tempdir().expect("a test folder");
     let [worktree, repository] = ["worktree", "repository"].map(|name| {
@@ -316,7 +313,7 @@ fn beside_another_host_then_moved(
     let deadline = Instant::now() + PATIENCE;
     while bench.session_in(&view) == first {
         assert!(Instant::now() < deadline, "the pane never started again");
-        bench.rig.cx.run_until_parked();
+        bench.rig.cx.run_until_parked_with_frame();
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(bench.folder_of(&view), repository);
@@ -469,7 +466,7 @@ fn a_floated_pane_docked_again_moves_off_a_removed_worktree(cx: &mut TestAppCont
         .read(|cx| view.read(cx).terminal.session_id == session)
     {
         assert!(Instant::now() < deadline, "the pane never started again");
-        bench.rig.cx.run_until_parked();
+        bench.rig.cx.run_until_parked_with_frame();
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(real(Path::new(&bench.launched().cwd)), repository);

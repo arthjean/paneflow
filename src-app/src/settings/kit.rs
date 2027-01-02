@@ -1085,13 +1085,14 @@ mod tests {
         use crate::ui_primitives::squircle::take_continuous_fills;
         use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
 
-        let (_view, cx) = cx.add_window_view(|_, _| ButtonHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| ButtonHarness);
+        let cx = &mut cx;
         for style in [Classic, Rounded] {
             cx.update(|window, cx| {
                 crate::ui_primitives::set_reduce_motion(true, cx);
                 crate::ui_primitives::interface_style::set_interface_style(style, cx);
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
             for id in ["save", "cancel", "disabled"] {
                 let button = cx.debug_bounds(id).unwrap();
@@ -1109,11 +1110,11 @@ mod tests {
                         gpui::point(px(0.), px(80.))
                     };
                     cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     cx.update(|window, cx| {
                         window.refresh();
                         take_continuous_fills();
-                        window.draw(cx).clear(cx);
+                        window.draw(cx);
                     });
                     let painted = take_continuous_fills()
                         .into_iter()
@@ -1158,9 +1159,10 @@ mod tests {
 
     #[gpui::test]
     fn a_settings_row_insets_its_control_by_the_row_padding(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| RowHarness);
+        let (_view, mut cx) = cx.add_window_view(|_, _| RowHarness);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(200.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let control = cx.debug_bounds("row-control").expect("control painted");
         assert_eq!(control.right(), px(600. - ROW_PADDING_X));
     }

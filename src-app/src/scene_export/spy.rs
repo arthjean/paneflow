@@ -1,14 +1,15 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
 use gpui::{
-    AtlasKey, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla,
-    LineLayout, MissingGlyphSink, MonochromeSprite, PaintedPath, PlatformAtlas,
-    PlatformHeadlessRenderer, PlatformTextSystem, PolychromeSprite, Quad, RenderGlyphParams,
-    RenderImageParams, RenderSvgParams, Scene, Shadow, Size, SubpixelSprite, TextRenderingMode,
-    Underline,
+    AtlasKey, AtlasTextureId, AtlasTile, BgraImage, Bounds, DevicePixels, Font, FontId,
+    FontMetrics, FontRun, GlyphId, Hsla, LineLayout, MissingGlyphSink, MonochromeSprite,
+    PaintedPath, PlatformAtlas, PlatformHeadlessRenderer, PlatformTextSystem, PolychromeSprite,
+    Quad, RenderGlyphParams, RenderImageParams, RenderSvgParams, Scene, Shadow, Size,
+    SubpixelSprite, TextRenderingMode, Underline,
 };
 use parking_lot::Mutex;
 
@@ -28,13 +29,13 @@ pub(crate) struct RecordedLayout {
 }
 
 pub(crate) struct SpyTextSystem {
-    inner: gpui_wgpu::CosmicTextSystem,
+    inner: gpui_renderer_wgpu::CosmicTextSystem,
     pub fonts: Mutex<HashMap<usize, Font>>,
     pub layouts: Mutex<Vec<RecordedLayout>>,
 }
 
 impl SpyTextSystem {
-    pub fn new(inner: gpui_wgpu::CosmicTextSystem) -> Self {
+    pub fn new(inner: gpui_renderer_wgpu::CosmicTextSystem) -> Self {
         Self {
             inner,
             fonts: Mutex::default(),
@@ -43,7 +44,7 @@ impl SpyTextSystem {
     }
 }
 
-type Inner = gpui_wgpu::CosmicTextSystem;
+type Inner = gpui_renderer_wgpu::CosmicTextSystem;
 
 impl PlatformTextSystem for SpyTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
@@ -136,7 +137,7 @@ pub(crate) enum TileSource {
 }
 
 pub(crate) struct SpyAtlas {
-    inner: Arc<dyn PlatformAtlas>,
+    inner: Rc<dyn PlatformAtlas>,
     pub tiles: Mutex<HashMap<TileKey, TileSource>>,
 }
 
@@ -149,7 +150,7 @@ impl PlatformAtlas for SpyAtlas {
         let source = match &key {
             AtlasKey::Glyph(params) => TileSource::Glyph(params.clone()),
             AtlasKey::Svg(params) => TileSource::Svg(params.clone()),
-            AtlasKey::Image(params) => TileSource::Image(params.clone()),
+            AtlasKey::Image(params) => TileSource::Image(*params),
         };
         let tile = self.inner.get_or_insert_with(key, build)?;
         if let Some(tile) = &tile {
@@ -159,6 +160,15 @@ impl PlatformAtlas for SpyAtlas {
     }
     fn remove(&self, key: &AtlasKey) {
         self.inner.remove(key)
+    }
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.inner.remove_where(predicate)
+    }
+    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        self.inner.texture_bytes(texture_id)
+    }
+    fn take_glyphs_invalidated(&self) -> bool {
+        self.inner.take_glyphs_invalidated()
     }
     fn contains(&self, key: &AtlasKey) -> bool {
         self.inner.contains(key)
@@ -178,8 +188,8 @@ pub(crate) struct CapturedScene {
 }
 
 struct SpyRenderer {
-    inner: gpui_wgpu::WgpuHeadlessRenderer,
-    atlas: Arc<SpyAtlas>,
+    inner: gpui_renderer_wgpu::WgpuHeadlessRenderer,
+    atlas: Rc<SpyAtlas>,
     sink: Arc<Mutex<Option<CapturedScene>>>,
     target: Size<DevicePixels>,
 }
@@ -189,7 +199,7 @@ impl PlatformHeadlessRenderer for SpyRenderer {
         &mut self,
         scene: &Scene,
         _size: Size<DevicePixels>,
-    ) -> Result<image::RgbaImage> {
+    ) -> Result<BgraImage> {
         *self.sink.lock() = Some(CapturedScene {
             shadows: scene.shadows.clone(),
             quads: scene.quads.clone(),
@@ -205,7 +215,7 @@ impl PlatformHeadlessRenderer for SpyRenderer {
     fn render_scene(&mut self, scene: &Scene, _size: Size<DevicePixels>) -> Result<()> {
         self.inner.render_scene(scene, self.target)
     }
-    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.atlas.clone()
     }
 }
@@ -213,7 +223,7 @@ impl PlatformHeadlessRenderer for SpyRenderer {
 #[derive(Clone, Default)]
 pub(crate) struct Recorder {
     pub scene: Arc<Mutex<Option<CapturedScene>>>,
-    pub atlas: Arc<Mutex<Option<Arc<SpyAtlas>>>>,
+    pub atlas: Arc<Mutex<Option<Rc<SpyAtlas>>>>,
 }
 
 impl Recorder {
@@ -223,12 +233,8 @@ impl Recorder {
     ) -> impl Fn() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> + 'static {
         let recorder = self.clone();
         move || {
-            let inner = gpui_wgpu::WgpuHeadlessRenderer::new()?;
-            #[expect(
-                clippy::arc_with_non_send_sync,
-                reason = "PlatformHeadlessRenderer::sprite_atlas hands out an Arc"
-            )]
-            let atlas = Arc::new(SpyAtlas {
+            let inner = gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?;
+            let atlas = Rc::new(SpyAtlas {
                 inner: inner.sprite_atlas(),
                 tiles: Mutex::default(),
             });

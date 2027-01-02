@@ -128,17 +128,18 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> usize {
         let watched = WatchedView::new("Counted");
-        let (host, cx) = cx.add_window_view({
+        let (host, mut cx) = cx.add_window_view({
             let watched = watched.clone();
             move |_, cx| Host {
                 child: cx.new(|_| Counted { watched }),
                 accessibility_active,
             }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         for _ in 0..3 {
             host.update(cx, |_, cx| cx.notify());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         watched.renders.get()
     }

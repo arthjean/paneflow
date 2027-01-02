@@ -13,16 +13,16 @@ use crate::terminal::TerminalEvent;
 const REASON: &str =
     "This path is on your computer but leads to a network share, so Paneflow didn't open it.";
 
-fn wait_until(rig: &mut Rig<'_>, what: &str, mut done: impl FnMut(&mut Rig<'_>) -> bool) {
+fn wait_until(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
     let deadline = Instant::now() + super::IPC_WAIT;
     while !done(rig) {
         assert!(Instant::now() < deadline, "{what} never happened");
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         std::thread::sleep(super::PUMP_INTERVAL);
     }
 }
 
-fn click_in_a_terminal(rig: &mut Rig<'_>, path: &Path, open_in: OpenLinksInConfig) {
+fn click_in_a_terminal(rig: &mut Rig, path: &Path, open_in: OpenLinksInConfig) {
     let name = rig.names()[0].1.clone();
     let terminal = rig.terminal(&name);
     rig.act(|app, window, cx| {
@@ -37,7 +37,7 @@ fn click_in_a_terminal(rig: &mut Rig<'_>, path: &Path, open_in: OpenLinksInConfi
     });
 }
 
-fn files_in_the_dock(rig: &mut Rig<'_>) -> Vec<PathBuf> {
+fn files_in_the_dock(rig: &mut Rig) -> Vec<PathBuf> {
     rig.act(|app, _, cx| {
         app.diff_dock
             .diff_tabs
@@ -50,7 +50,7 @@ fn files_in_the_dock(rig: &mut Rig<'_>) -> Vec<PathBuf> {
     })
 }
 
-fn reopen(rig: &mut Rig<'_>, path: &Path) {
+fn reopen(rig: &mut Rig, path: &Path) {
     rig.act(|app, window, cx| {
         app.diff_dock.closed_files.record(ClosedFileTab {
             path: path.to_path_buf(),
@@ -60,7 +60,7 @@ fn reopen(rig: &mut Rig<'_>, path: &Path) {
     });
 }
 
-fn is_refused_without_a_visit(cx: &mut TestAppContext, open: impl FnOnce(&mut Rig<'_>, &Path)) {
+fn is_refused_without_a_visit(cx: &mut TestAppContext, open: impl FnOnce(&mut Rig, &Path)) {
     let planted = LinkToAShare::planted();
     let link = planted.at("main.rs");
     let mut rig = Rig::mount(cx);
@@ -78,7 +78,7 @@ fn is_refused_without_a_visit(cx: &mut TestAppContext, open: impl FnOnce(&mut Ri
     assert!(files_in_the_dock(&mut rig).is_empty());
 }
 
-fn opens_a_local_link_in_the_dock(cx: &mut TestAppContext, open: impl FnOnce(&mut Rig<'_>, &Path)) {
+fn opens_a_local_link_in_the_dock(cx: &mut TestAppContext, open: impl FnOnce(&mut Rig, &Path)) {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("main.rs");
     let link = folder.path().join("link.rs");

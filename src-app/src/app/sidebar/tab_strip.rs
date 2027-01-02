@@ -347,7 +347,7 @@ impl PaneFlowApp {
                         space
                             .window_control_area(WindowControlArea::Drag)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.start_window_move();
+                                crate::window_chrome::csd::start_title_bar_move(window);
                             })
                     }),
             )

@@ -1,3 +1,5 @@
+use gpui::Platform as _;
+use gpui::TestBackgroundExecutorExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -47,15 +49,15 @@ fn invoke_later(home: &Path, name: &str, ctx: Value) -> std::thread::JoinHandle<
     std::thread::spawn(move || call(&home, "action.invoke", params))
 }
 
-fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContext) {
+fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, VisualTestContext) {
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             let ws_id = next_workspace_id_in(None);
@@ -66,7 +68,7 @@ fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContex
             app.focus_active_pane(window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     (app, cx)
 }
 
@@ -77,9 +79,9 @@ fn pump(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext) {
             app.process_prompt_frames(cx);
         })
     });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
+    cx.update(|window, cx| window.draw(cx));
+    cx.run_until_parked_with_frame();
 }
 
 fn pump_until(
@@ -103,13 +105,13 @@ fn start(
     cx: &mut TestAppContext,
 ) -> (
     Entity<PaneFlowApp>,
-    &mut VisualTestContext,
+    VisualTestContext,
     PathBuf,
     crate::test_server::TestServer,
 ) {
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     std::fs::write(paneflow_home::init_lua_path_in(&home), INIT_LUA).expect("init.lua");
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
     let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
@@ -117,11 +119,14 @@ fn start(
             app.start_prompt_stream();
         })
     });
-    pump_until(&app, cx, "the actions reaching the window", |app, _| {
-        app.lua_config.actions.len() == 3
-    });
+    pump_until(
+        &app,
+        &mut cx,
+        "the actions reaching the window",
+        |app, _| app.lua_config.actions.len() == 3,
+    );
     let mut trial = Value::Null;
-    pump_until(&app, cx, "the window following prompts", |_, _| {
+    pump_until(&app, &mut cx, "the window following prompts", |_, _| {
         trial = call(
             &home,
             "prompt.request",
@@ -134,7 +139,7 @@ fn start(
         "prompt.reply",
         json!({"id": trial["id"], "cancel": true}),
     );
-    pump_until(&app, cx, "the trial prompt leaving", |app, _| {
+    pump_until(&app, &mut cx, "the trial prompt leaving", |app, _| {
         app.prompts.shown.is_none() && app.prompts.pending.is_empty()
     });
     (app, cx, home, worker)
@@ -142,7 +147,7 @@ fn start(
 
 fn finish(cx: &mut VisualTestContext, worker: crate::test_server::TestServer, home: &Path) {
     worker.stop();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let _ = std::fs::remove_file(paneflow_home::init_lua_path_in(home));
     if let Some(session) = paneflow_config::loader::session_path() {
         let _ = std::fs::remove_file(session);
@@ -179,7 +184,8 @@ fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &m
     ) {
         return;
     }
-    let (app, cx, home, worker) = start(cx);
+    let (app, mut cx, home, worker) = start(cx);
+    let cx = &mut cx;
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx)
@@ -294,7 +300,8 @@ fn pin_a_choice_prompt_filters_off_the_render_thread_and_sends_the_ticked_ids(
     ) {
         return;
     }
-    let (app, cx, home, worker) = start(cx);
+    let (app, mut cx, home, worker) = start(cx);
+    let cx = &mut cx;
     let asking = invoke_later(&home, "choose", json!({"origin": "palette"}));
     pump_until(&app, cx, "the choice prompt", |app, _| {
         app.prompts.shown.is_some()
@@ -335,7 +342,8 @@ fn pin_activating_a_prompt_from_the_attention_queue_shows_it_before_an_older_one
     ) {
         return;
     }
-    let (app, cx, home, worker) = start(cx);
+    let (app, mut cx, home, worker) = start(cx);
+    let cx = &mut cx;
     let surface = cx
         .update(|window, cx| {
             app.read(cx)
@@ -405,7 +413,8 @@ fn pin_an_agent_question_is_named_plain_and_waits_behind_the_users_own_prompt(
     ) {
         return;
     }
-    let (app, cx, home, worker) = start(cx);
+    let (app, mut cx, home, worker) = start(cx);
+    let cx = &mut cx;
     let first = agent_asks_later(&home, "Deploy\u{202e}gnp.exe\u{7} to\nproduction?");
     pump_until(&app, cx, "the agent's question", |app, _| {
         app.prompts.shown.is_some()
@@ -462,7 +471,8 @@ fn pin_an_ssh_question_is_asked_and_masked_in_the_window_that_connects(cx: &mut 
         return;
     }
     const SECRET: &str = "correct horse";
-    let (app, cx, home, worker) = start(cx);
+    let (app, mut cx, home, worker) = start(cx);
+    let cx = &mut cx;
     let canceled = Arc::new(AtomicBool::new(false));
     let ask = |kind, text: &str, after_a_cut| {
         let window = crate::app::prompts::ssh::InTheWindow::at(endpoint(&home));
@@ -504,7 +514,10 @@ fn pin_an_ssh_question_is_asked_and_masked_in_the_window_that_connects(cx: &mut 
         let refused = crate::test_server::try_call(&endpoint(&home), method, params, PATIENCE);
         assert!(refused.is_err(), "{method} reached a private question");
     }
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    cx.platform().write_clipboard(
+        gpui::ClipboardKind::Standard,
+        gpui::ClipboardItem::new_string("before".into()),
+    );
     let masked = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.prompt_input.update(cx, |input, cx| {
@@ -516,7 +529,9 @@ fn pin_an_ssh_question_is_asked_and_masked_in_the_window_that_connects(cx: &mut 
     });
     assert!(masked, "a password is never drawn");
     assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
+        cx.platform()
+            .read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|item| item.text()),
         Some("before".into())
     );
     cx.simulate_keystrokes("enter");

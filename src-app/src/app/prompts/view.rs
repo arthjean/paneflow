@@ -941,14 +941,14 @@ mod tests {
                         Role::ListBoxOption,
                         Some("Allow"),
                         Some(selected == 0),
-                        Some(1),
+                        Some(0),
                         Some(2)
                     ),
                     (
                         Role::ListBoxOption,
                         Some("Deny"),
                         Some(selected == 1),
-                        Some(2),
+                        Some(1),
                         Some(2)
                     ),
                 ]
@@ -1000,8 +1000,8 @@ mod tests {
         assert_eq!(
             seen,
             [
-                (Some("Website"), Some(1), Some(2), Some(true)),
-                (Some("Open"), Some(2), Some(2), Some(false)),
+                (Some("Website"), Some(0), Some(2), Some(true)),
+                (Some("Open"), Some(1), Some(2), Some(false)),
             ]
         );
         assert_eq!(nodes[0].description(), Some("Next.js, 3 days"));

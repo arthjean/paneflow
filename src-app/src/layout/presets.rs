@@ -161,7 +161,8 @@ mod tests {
 
     #[gpui::test]
     fn tiled_grids_from_one_to_nine_panes(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let expected = [
             "L",
             "V[L,L]",

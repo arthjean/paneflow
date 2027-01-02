@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use std::time::{Duration, Instant};
 
 use gpui::TestAppContext;
@@ -159,7 +160,7 @@ fn pin_a_surface_this_window_cannot_show_says_so_in_its_place(cx: &mut TestAppCo
         "This window has no view for the type counter. It needs one of these: abacus, canvas."
     );
     rig.cx.update(|window, _| window.refresh());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     let drawn = rig
         .cx
         .debug_bounds("unsupported-surface")
@@ -248,7 +249,7 @@ fn pin_a_local_markdown_pane_uses_the_native_window_with_a_drawn_session(cx: &mu
         view.clone()
     });
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !view.read_with(rig.cx, |view, _| {
+    while !view.read_with(&rig.cx, |view, _| {
         view.rendered_text()
             .is_some_and(|text| text.contains("Native document"))
     }) {
@@ -256,7 +257,7 @@ fn pin_a_local_markdown_pane_uses_the_native_window_with_a_drawn_session(cx: &mu
             Instant::now() < deadline,
             "the Markdown pane never rendered the document"
         );
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         std::thread::sleep(Duration::from_millis(10));
     }
     let session = rig.act(|app, _, _| {

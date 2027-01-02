@@ -742,7 +742,8 @@ mod tests {
     ) -> (f32, f32) {
         use gpui::{AvailableSpace, point, size};
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         cx.draw(
             point(px(0.), px(0.)),
             size(

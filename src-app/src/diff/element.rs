@@ -2070,7 +2070,8 @@ mod tests {
 
     #[gpui::test]
     fn a_word_diff_range_over_a_tab_covers_its_expanded_width(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _cx| {
             let text = SharedString::from("x\ty");
             let runs = [TextRun {
@@ -2195,11 +2196,12 @@ mod tests {
     #[gpui::test]
     fn only_expanded_files_paint_cards_around_their_header_and_body(cx: &mut gpui::TestAppContext) {
         for split in [false, true] {
-            let (_, view) = cx.add_window_view(|_, _| ChangedFiles(split));
+            let (_, mut view) = cx.add_window_view(|_, _| ChangedFiles(split));
+            let view = &mut view;
             view.simulate_resize(size(px(420.), px(240.)));
             view.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scale = window.scale_factor();
                 let cards: Vec<_> = window
                     .painted_quads()

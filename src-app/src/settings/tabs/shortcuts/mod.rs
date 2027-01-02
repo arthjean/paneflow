@@ -1324,20 +1324,21 @@ mod tests {
 
     fn mount_probe(
         cx: &mut gpui::TestAppContext,
-    ) -> (gpui::Entity<Probe>, &mut gpui::VisualTestContext) {
+    ) -> (gpui::Entity<Probe>, gpui::VisualTestContext) {
         let (view, cx) = cx.add_window_view(|_, _| {
             let state = new_shortcut_list_state();
             state.reset(PROBE_GROUPS.len());
             Probe { state }
         });
         cx.simulate_resize(gpui::size(px(PROBE_WIDTH), px(900.0)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (view, cx)
     }
 
     #[gpui::test]
     fn sections_span_the_reading_column(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = mount_probe(cx);
+        let (view, mut cx) = mount_probe(cx);
+        let cx = &mut cx;
         let item = cx
             .debug_bounds("probe-item-1")
             .expect("item 1 must be painted");
@@ -1359,7 +1360,8 @@ mod tests {
 
     #[gpui::test]
     fn the_reveal_offsets_match_the_painted_rows(cx: &mut gpui::TestAppContext) {
-        let (_view, cx) = mount_probe(cx);
+        let (_view, mut cx) = mount_probe(cx);
+        let cx = &mut cx;
         for index in 0..PROBE_GROUPS.len() {
             let item = cx
                 .debug_bounds(Box::leak(format!("probe-item-{index}").into_boxed_str()))

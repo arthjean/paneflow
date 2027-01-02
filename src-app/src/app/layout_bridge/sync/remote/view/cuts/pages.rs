@@ -10,7 +10,7 @@ use crate::external_open::OpenedPages;
 
 const SIGN_IN: &str = "https://id.example/authorize?client=7";
 
-impl Lab<'_> {
+impl Lab {
     fn asked_to_open(&mut self, pane: u64, url: &str, forward: Value) -> Value {
         let endpoint = self.server.as_ref().unwrap().endpoint.clone();
         let listed = call(
@@ -68,7 +68,7 @@ impl Lab<'_> {
             .iter()
             .map(|port| json!({"port": port, "address": "127.0.0.2", "protocol": "tcp", "first_seen_at_ms": 0, "pid": 42}))
             .collect();
-        self.app.update(self.cx, |app, _| {
+        self.app.update(&mut self.cx, |app, _| {
             let host = &mut app.remote_hosts.hosts[0];
             let session = host.session_of(surface).unwrap();
             host.receive(Incoming::Surface(json!({
@@ -81,7 +81,7 @@ impl Lab<'_> {
 
     fn forwards(&self) -> usize {
         self.app
-            .read_with(self.cx, |app, _| app.remote_hosts.forwards(None).len())
+            .read_with(&self.cx, |app, _| app.remote_hosts.forwards(None).len())
     }
 }
 
@@ -167,7 +167,7 @@ fn a_program_opens_a_file_from_its_host_and_from_this_computer(cx: &mut TestAppC
     assert_ne!(opened, std::slice::from_ref(&report));
     assert_eq!(std::fs::read_to_string(&opened[0]).unwrap(), "passed");
 
-    lab.app.update(lab.cx, |app, cx| {
+    lab.app.update(&mut lab.cx, |app, cx| {
         let asked = serde_json::from_value(json!({"url": url})).unwrap();
         app.open_url_reply(asked, cx);
     });

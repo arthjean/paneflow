@@ -39,7 +39,8 @@ fn toggle_wrap(view: &Entity<CodeView>, cx: &mut VisualTestContext) {
 fn word_wrap_from_the_controls_menu_folds_long_lines_and_drops_the_horizontal_scroll(
     cx: &mut TestAppContext,
 ) {
-    let (view, cx) = scrolled(cx, "/nonexistent/wrap.md", &wrap_file(40));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/wrap.md", &wrap_file(40));
+    let cx = &mut cx;
     let (wide, rows_before) = view.read_with(cx, |view, _| {
         (
             view.geometry.get().max_h_offset,
@@ -88,7 +89,8 @@ fn the_setting_sets_the_initial_state_and_the_toggle_stays_with_its_tab(cx: &mut
             cx,
         )
     });
-    let (first, cx) = scrolled(cx, "/nonexistent/one.md", &wrap_file(10));
+    let (first, mut cx) = scrolled(cx, "/nonexistent/one.md", &wrap_file(10));
+    let cx = &mut cx;
     let second = cx.update(|window, cx| {
         let seeded = seeded_view(PathBuf::from("/nonexistent/two.md"), &wrap_file(10));
         let _ = window;
@@ -107,7 +109,8 @@ fn the_setting_sets_the_initial_state_and_the_toggle_stays_with_its_tab(cx: &mut
 
 #[gpui::test]
 fn up_and_down_walk_the_visual_rows_of_a_wrapped_line(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/walk.md", &wrap_file(10));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/walk.md", &wrap_file(10));
+    let cx = &mut cx;
     toggle_wrap(&view, cx);
 
     view.update_in(cx, |view, window, cx| {
@@ -144,7 +147,8 @@ fn up_and_down_walk_the_visual_rows_of_a_wrapped_line(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_on_a_continuation_row_lands_inside_the_wrapped_line(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/click.md", &wrap_file(10));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/click.md", &wrap_file(10));
+    let cx = &mut cx;
     toggle_wrap(&view, cx);
 
     let (row_y, text_x, line_start, line_end) = view.read_with(cx, |view, _| {
@@ -177,19 +181,20 @@ fn a_click_on_a_continuation_row_lands_inside_the_wrapped_line(cx: &mut TestAppC
 
 #[gpui::test]
 fn the_line_at_the_top_stays_at_the_top_when_the_width_changes(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/anchor.md", &wrap_file(400));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/anchor.md", &wrap_file(400));
+    let cx = &mut cx;
     toggle_wrap(&view, cx);
     view.update(cx, |view, cx| {
         let top = view.scroll.map().line_top(150) as f64;
         view.scroll.set_rows(top);
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let before = view.read_with(cx, |view, _| view.scroll.line_position());
     assert_eq!(before.floor(), 150.0);
 
     cx.simulate_resize(size(px(520.), VIEWPORT.y));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     frame(&view, cx);
 
     let (after, cols) = view.read_with(cx, |view, _| {
@@ -209,7 +214,8 @@ fn the_line_at_the_top_stays_at_the_top_when_the_width_changes(cx: &mut TestAppC
 
 #[gpui::test]
 fn numbers_and_markers_sit_on_the_first_row_of_each_line(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/numbers.md", &wrap_file(12));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/numbers.md", &wrap_file(12));
+    let cx = &mut cx;
     toggle_wrap(&view, cx);
     view.read_with(cx, |view, _| {
         let map = view.scroll.map();
@@ -246,7 +252,8 @@ fn numbers_and_markers_sit_on_the_first_row_of_each_line(cx: &mut TestAppContext
 fn a_read_only_giant_line_wraps(cx: &mut TestAppContext) {
     let giant = "x".repeat(super::super::load::MAX_LINE_CHARS + 500);
     let text = format!("first\n{giant}\nlast\n");
-    let (view, cx) = scrolled(cx, "/nonexistent/giant.json", &text);
+    let (view, mut cx) = scrolled(cx, "/nonexistent/giant.json", &text);
+    let cx = &mut cx;
     assert!(view.read_with(cx, |view, _| view.document().expect("doc").is_read_only()));
     toggle_wrap(&view, cx);
     view.read_with(cx, |view, _| {
@@ -259,14 +266,15 @@ fn a_read_only_giant_line_wraps(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_remembered_position_lands_on_the_same_line_when_the_tab_wraps(cx: &mut TestAppContext) {
-    let (view, cx) = scrolled(cx, "/nonexistent/memory.md", &wrap_file(400));
+    let (view, mut cx) = scrolled(cx, "/nonexistent/memory.md", &wrap_file(400));
+    let cx = &mut cx;
     toggle_wrap(&view, cx);
     view.update(cx, |view, cx| {
         let top = view.scroll.map().line_top(150) as f64;
         view.scroll.set_rows(top);
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let position = view.read_with(cx, |view, _| view.position().expect("a position"));
     assert_eq!(position.scroll_line.floor(), 150.0);
 
@@ -277,7 +285,7 @@ fn a_remembered_position_lands_on_the_same_line_when_the_tab_wraps(cx: &mut Test
         view.restore_position(position);
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     frame(&view, cx);
     frame(&view, cx);
 
@@ -305,7 +313,8 @@ fn a_crlf_file_wraps_finds_and_comments_without_a_carriage_return(cx: &mut TestA
             }
         })
         .collect();
-    let (dir, view, cx) = file_view_named(cx, "notes.rs", &text, false);
+    let (dir, view, mut cx) = file_view_named(cx, "notes.rs", &text, false);
+    let cx = &mut cx;
     view.read_with(cx, |view, _| {
         let doc = view.document().expect("document");
         assert_eq!(doc.line_ending(), LineEnding::Crlf);
@@ -343,15 +352,15 @@ fn a_crlf_file_wraps_finds_and_comments_without_a_carriage_return(cx: &mut TestA
         })
     });
     view.update_in(cx, |view, window, cx| view.open_comment(1..3, window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let field = view
         .read_with(cx, |view, _| view.comment_field())
         .expect("draft field");
     field.update(cx, |field, cx| field.set_value("split this", cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let send = cx.debug_bounds("code-comment-send").expect("send").center();
     cx.simulate_click(send, gpui::Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     let comment = sent.borrow().first().cloned().expect("the comment is sent");
     assert_eq!(

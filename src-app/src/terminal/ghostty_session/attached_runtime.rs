@@ -3157,6 +3157,8 @@ fn follow_host_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Platform as _;
+    use gpui::TestBackgroundExecutorExt as _;
     use paneflow_config::schema::TerminalSurfaceProfile;
     use paneflow_host::{ClientHello, HostClient};
 
@@ -8652,9 +8654,12 @@ paneflow.bind('y','broken')
             |_, _| {},
             |_, cx| {
                 cx.deactivate_window();
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string("theirs".into()));
+                cx.platform().write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    gpui::ClipboardItem::new_string("theirs".into()),
+                );
                 cx.update(|window, _| window.activate_window());
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
             },
         );
         assert_eq!(notified, ["read in time", "build finished"]);
@@ -8667,14 +8672,16 @@ paneflow.bind('y','broken')
     ) {
         let stop_drawing = |view: &gpui::Entity<crate::terminal::TerminalView>,
                             cx: &mut gpui::VisualTestContext| {
-            cx.skip_drawing();
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
             view.update(cx, |view, _| view.apply_terminal_focus(true));
         };
         let (notified, copied) = a_window_catches_up_after(cx, stop_drawing, |view, cx| {
             cx.deactivate_window();
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("theirs".into()));
+            cx.platform().write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string("theirs".into()),
+            );
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
             view.update(cx, |view, _| view.apply_terminal_focus(true));
@@ -8701,8 +8708,9 @@ paneflow.bind('y','broken')
         let pane = state.ghostty_session();
         let notified = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let heard = notified.clone();
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(|_, cx| TerminalView::from_state_for_test(1, state, cx));
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.activate_window();
             window.focus(&view.focus_handle(cx), cx);
@@ -8713,16 +8721,17 @@ paneflow.bind('y','broken')
             })
             .detach();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let copied = |cx: &mut gpui::VisualTestContext| {
-            cx.read_from_clipboard()
+            cx.platform()
+                .read_clipboard(gpui::ClipboardKind::Standard)
                 .and_then(|item| item.text())
                 .unwrap_or_default()
         };
 
         shell.types(&[&notifies("read in time"), &copies(&READ_COPY)]);
         eventually("the pane never followed its program", || {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             !notified.borrow().is_empty() && copied(cx) == READ_COPY.text
         });
 
@@ -8731,7 +8740,7 @@ paneflow.bind('y','broken')
             &shell,
             &pane,
             || {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 view.read_with(cx, |view, _| view.terminal.host_link.clone())
             },
             |bytes| shell.floods(bytes),
@@ -8749,21 +8758,21 @@ paneflow.bind('y','broken')
         eventually_or_else(
             || shell.beside(&pane, "the pane never caught up"),
             || {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 pane.screen_text()
                     .is_some_and(|screen| screen.contains("ASKED_WHILE_BEHIND"))
             },
         );
         shell.types(&["READ_AFTERWARDS"]);
         eventually("the pane never read on after it caught up", || {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             pane.screen_text()
                 .is_some_and(|screen| screen.contains("READ_AFTERWARDS"))
         });
         let last = "nothing left to read";
         shell.types(&[&notifies(last)]);
         eventually("the window never heard the last notification", || {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             notified.borrow().iter().any(|body| body == last)
         });
 
@@ -9197,12 +9206,13 @@ paneflow.bind('y','broken')
         let mut shell = a_shell_whose_panes_fall_behind_after_64_kib();
         let state = shell.attached_state();
         let pane = state.ghostty_session();
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(|_, cx| TerminalView::from_state_for_test(1, state, cx));
+        let cx = &mut cx;
         let becomes = |expected: &ShownFacts, cx: &mut gpui::VisualTestContext| {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 let shown = view.read_with(cx, |view, _| ShownFacts {
                     title: view.terminal.title.clone(),
                     folder: view.terminal.reported_cwd.clone(),
@@ -9225,7 +9235,7 @@ paneflow.bind('y','broken')
                 &shell,
                 &pane,
                 || {
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     view.read_with(cx, |view, _| view.terminal.host_link.clone())
                 },
                 |bytes| shell.floods(bytes),
@@ -9237,7 +9247,7 @@ paneflow.bind('y','broken')
             eventually_or_else(
                 || shell.beside(&pane, "the pane never caught up"),
                 || {
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     pane.screen_text()
                         .is_some_and(|screen| screen.contains(&end))
                 },
@@ -9663,7 +9673,7 @@ paneflow.bind('y','broken')
                 shown.shutdown();
                 far.wait_for_copies("the pane closed", 0);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             closing.join().expect("the server ends the copy");
         });
         far.link.close();

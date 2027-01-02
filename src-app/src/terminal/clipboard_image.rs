@@ -23,17 +23,27 @@ pub(super) fn materialize(image: &Image, dir: &Path) -> io::Result<PathBuf> {
 
 fn agent_readable(image: &Image) -> io::Result<(Cow<'_, [u8]>, &'static str)> {
     let stored_as_is = |extension| Ok((Cow::Borrowed(image.bytes.as_slice()), extension));
-    match image.format {
-        ImageFormat::Png => stored_as_is("png"),
-        ImageFormat::Jpeg => stored_as_is("jpg"),
-        ImageFormat::Gif => stored_as_is("gif"),
-        ImageFormat::Webp => stored_as_is("webp"),
-        ImageFormat::Bmp => transcoded_to_png(&image.bytes, image::ImageFormat::Bmp),
-        ImageFormat::Tiff => transcoded_to_png(&image.bytes, image::ImageFormat::Tiff),
-        other => Err(io::Error::new(
+    let format = &image.format;
+    if *format == ImageFormat::PNG {
+        stored_as_is("png")
+    } else if *format == ImageFormat::JPEG {
+        stored_as_is("jpg")
+    } else if *format == ImageFormat::GIF {
+        stored_as_is("gif")
+    } else if *format == ImageFormat::WEBP {
+        stored_as_is("webp")
+    } else if *format == ImageFormat::BMP {
+        transcoded_to_png(&image.bytes, image::ImageFormat::Bmp)
+    } else if *format == ImageFormat::TIFF {
+        transcoded_to_png(&image.bytes, image::ImageFormat::Tiff)
+    } else {
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("a {other:?} clipboard image has no form an agent can read"),
-        )),
+            format!(
+                "a {} clipboard image has no form an agent can read",
+                format.mime_type()
+            ),
+        ))
     }
 }
 
@@ -83,7 +93,7 @@ mod tests {
     #[test]
     fn a_bmp_clipboard_image_is_stored_as_a_png_with_the_same_pixels() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let copied = Image::from_bytes(ImageFormat::Bmp, red_square(image::ImageFormat::Bmp));
+        let copied = Image::from_bytes(ImageFormat::BMP, red_square(image::ImageFormat::Bmp));
 
         let path = materialize(&copied, dir.path()).expect("stored");
 
@@ -99,7 +109,7 @@ mod tests {
     fn an_agent_readable_clipboard_image_is_stored_byte_for_byte() {
         let dir = tempfile::tempdir().expect("tempdir");
         let png = red_square(image::ImageFormat::Png);
-        let copied = Image::from_bytes(ImageFormat::Png, png.clone());
+        let copied = Image::from_bytes(ImageFormat::PNG, png.clone());
 
         let path = materialize(&copied, dir.path()).expect("stored");
 
@@ -119,7 +129,7 @@ mod tests {
             .and_then(|file| file.set_modified(SystemTime::now() - RETENTION * 2))
             .expect("age the expired image");
 
-        let copied = Image::from_bytes(ImageFormat::Png, red_square(image::ImageFormat::Png));
+        let copied = Image::from_bytes(ImageFormat::PNG, red_square(image::ImageFormat::Png));
         materialize(&copied, dir.path()).expect("stored");
 
         assert!(!expired.exists(), "an image past the retention is pruned");

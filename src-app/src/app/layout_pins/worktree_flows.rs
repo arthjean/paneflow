@@ -37,11 +37,11 @@ fn managed(repo: &Path, branch: &str, age: Duration) -> ManagedWorktree {
     }
 }
 
-fn project(rig: &mut Rig<'_>, repo: &Path) -> usize {
+fn project(rig: &mut Rig, repo: &Path) -> usize {
     project_titled(rig, "alpha", repo)
 }
 
-fn project_titled(rig: &mut Rig<'_>, title: &str, repo: &Path) -> usize {
+fn project_titled(rig: &mut Rig, title: &str, repo: &Path) -> usize {
     let ws = rig.workspace(title);
     let repo = repo.to_path_buf();
     rig.act(move |app, _, _| {
@@ -53,7 +53,7 @@ fn project_titled(rig: &mut Rig<'_>, title: &str, repo: &Path) -> usize {
     ws
 }
 
-fn mark_agent_working(rig: &mut Rig<'_>, ws: usize) {
+fn mark_agent_working(rig: &mut Rig, ws: usize) {
     rig.act(move |app, _, cx| {
         let surface = app.workspaces[ws].tabs()[0]
             .surface_ids(cx)
@@ -69,11 +69,11 @@ fn mark_agent_working(rig: &mut Rig<'_>, ws: usize) {
     });
 }
 
-fn bound_worktree(rig: &mut Rig<'_>, ws: usize) -> Option<PathBuf> {
+fn bound_worktree(rig: &mut Rig, ws: usize) -> Option<PathBuf> {
     rig.act(move |app, _, _| app.workspaces[ws].tabs()[0].worktree.clone())
 }
 
-fn open_new_branch_tab(rig: &mut Rig<'_>, ws: usize) {
+fn open_new_branch_tab(rig: &mut Rig, ws: usize) {
     rig.act(move |app, window, cx| {
         app.open_tab_through_model(ws, None, None, None, false, cx)
             .expect("an empty tab opens");
@@ -82,7 +82,7 @@ fn open_new_branch_tab(rig: &mut Rig<'_>, ws: usize) {
     });
 }
 
-fn launch_from_palette(rig: &mut Rig<'_>, branch: &str) {
+fn launch_from_palette(rig: &mut Rig, branch: &str) {
     let branch = branch.to_string();
     rig.act(move |app, window, cx| {
         app.pane_palette_open_new_branch(window, cx);
@@ -117,10 +117,10 @@ fn current_branch(worktree: &Path) -> String {
         .to_string()
 }
 
-fn wait_for(rig: &mut Rig<'_>, what: &str, done: impl Fn(&PaneFlowApp) -> bool) {
+fn wait_for(rig: &mut Rig, what: &str, done: impl Fn(&PaneFlowApp) -> bool) {
     let deadline = Instant::now() + OUTCOME_WAIT;
     loop {
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         let app = rig.app.clone();
         if rig.cx.update(|_, cx| done(app.read(cx))) {
             return;
@@ -290,7 +290,10 @@ fn pin_a_worktree_kept_when_the_last_workspace_closes_stays_listed_and_removable
     let ws = rig.workspace("alpha");
     rig.act(|app, _, _| app.workspaces[ws].managed_worktrees = vec![kept.clone()]);
 
-    rig.act(|app, window, cx| app.remove_workspace(ws, 0, Some(window), cx));
+    rig.act(|app, window, cx| {
+        app.session_exit_pending = true;
+        app.remove_workspace(ws, 0, Some(window), cx)
+    });
 
     let path = kept.path.clone();
     wait_for(&mut rig, "the kept worktree to be listed", |app| {
@@ -403,7 +406,7 @@ fn pin_a_new_branch_leaves_its_tab_unnamed_and_keeps_a_user_name(cx: &mut TestAp
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
     let ws = project(&mut rig, &repo);
-    let title = |rig: &mut Rig<'_>, tab: usize| {
+    let title = |rig: &mut Rig, tab: usize| {
         rig.act(move |app, _, _| app.workspaces[ws].tabs()[tab].name().map(str::to_string))
     };
 
@@ -438,7 +441,7 @@ fn pin_the_tab_menu_offers_new_branch_in_a_repository_with_a_single_branch(
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
     let ws = project(&mut rig, &repo);
-    let offers = |rig: &mut Rig<'_>, ws: usize| {
+    let offers = |rig: &mut Rig, ws: usize| {
         rig.act(move |app, _, cx| {
             let key = crate::app::window::TabKey::of(&app.workspaces[ws], 0).expect("a tab");
             let menu = app.tab_menu(key, cx).expect("the tab menu");
@@ -477,7 +480,7 @@ fn pin_the_changes_dock_branch_picker_refuses_to_switch_a_checkout_an_agent_is_w
     let mut rig = Rig::mount(cx);
     let ws = project(&mut rig, &repo);
     let cwd = repo.display().to_string();
-    let pick = |rig: &mut Rig<'_>, branch: &str| {
+    let pick = |rig: &mut Rig, branch: &str| {
         let (cwd, branch) = (cwd.clone(), branch.to_string());
         rig.act(move |app, _, cx| {
             app.dismiss_toast(cx);

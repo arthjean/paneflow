@@ -70,7 +70,7 @@ fn publish_an_unsigned_release() -> Release {
     }
 }
 
-fn check_for_updates(rig: &mut Rig<'_>, found: UpdateStatus) {
+fn check_for_updates(rig: &mut Rig, found: UpdateStatus) {
     rig.act(|app, _, cx| {
         *app.self_update.pending_update.lock().unwrap() = Some(found);
         app.process_update_check(cx);
@@ -207,19 +207,19 @@ fn pin_an_unsigned_release_never_leads_to_the_releases_page(cx: &mut TestAppCont
     });
 }
 
-fn click(rig: &mut Rig<'_>, control: &'static str) {
-    rig.cx.run_until_parked();
+fn click(rig: &mut Rig, control: &'static str) {
+    rig.cx.run_until_parked_with_frame();
     let target = rig
         .cx
         .debug_bounds(control)
         .unwrap_or_else(|| panic!("{control} is painted"))
         .center();
     rig.cx.simulate_click(target, gpui::Modifiers::none());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn paints(rig: &mut Rig<'_>, label: &'static str) -> bool {
-    rig.cx.run_until_parked();
+fn paints(rig: &mut Rig, label: &'static str) -> bool {
+    rig.cx.run_until_parked_with_frame();
     rig.cx.debug_bounds(label).is_some()
 }
 

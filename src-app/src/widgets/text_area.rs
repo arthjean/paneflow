@@ -1031,7 +1031,10 @@ impl Render for TextArea {
                 }
             }))
             .on_action(cx.listener(|this, _: &TextInputPaste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                if let Some(text) = cx
+                    .read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text())
+                {
                     let text = text.replace("\r\n", "\n").replace('\r', "\n");
                     this.replace(this.selection(), &text, cx);
                 }
@@ -1080,16 +1083,16 @@ mod tests {
         }
     }
 
-    fn focused_area(cx: &mut TestAppContext) -> (Entity<TextArea>, &mut VisualTestContext) {
+    fn focused_area(cx: &mut TestAppContext) -> (Entity<TextArea>, VisualTestContext) {
         cx.update(|cx| {
             crate::widgets::text_input::register_keybindings(cx);
             register_keybindings(cx);
         });
         let area = cx.new(|cx| TextArea::new("Comment", "Comment", 4..4, cx));
         let held = area.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Host(held));
+        let (_, mut cx) = cx.add_window_view(move |_, _| Host(held));
         cx.update(|window, cx| area.read(cx).focus_handle.clone().focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (area, cx)
     }
 
@@ -1118,7 +1121,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_adds_a_line_and_typing_lands_on_it(cx: &mut TestAppContext) {
-        let (area, cx) = focused_area(cx);
+        let (area, mut cx) = focused_area(cx);
+        let cx = &mut cx;
         cx.simulate_input("one");
         cx.simulate_keystrokes("enter");
         cx.simulate_input("two");
@@ -1136,7 +1140,8 @@ mod tests {
     #[gpui::test]
     fn an_accessibility_client_sets_the_value_and_replaces_the_selection(cx: &mut TestAppContext) {
         use gpui::accesskit::{Action, ActionData};
-        let (area, cx) = focused_area(cx);
+        let (area, mut cx) = focused_area(cx);
+        let cx = &mut cx;
         let advertised = cx.update(|window, cx| {
             area.update(cx, |area, cx| {
                 let element = area.render(window, cx).into_element();
@@ -1192,7 +1197,8 @@ mod tests {
 
     #[gpui::test]
     fn submit_and_cancel_are_reported_without_changing_the_text(cx: &mut TestAppContext) {
-        let (area, cx) = focused_area(cx);
+        let (area, mut cx) = focused_area(cx);
+        let cx = &mut cx;
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = seen.clone();
         let _subscription = cx.update(|_, cx| {
@@ -1247,9 +1253,10 @@ mod tests {
         });
         let area = cx.new(|cx| TextArea::new("Comment", "Comment", 1..3, cx));
         let held = area.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| NarrowHost(held));
+        let (_, mut cx) = cx.add_window_view(move |_, _| NarrowHost(held));
+        let cx = &mut cx;
         cx.update(|window, cx| area.read(cx).focus_handle.clone().focus(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = seen.clone();
         let _subscription = cx.update(|_, cx| {
@@ -1259,13 +1266,13 @@ mod tests {
         });
         assert_eq!(cx.update(|_, cx| area.read(cx).visible_rows(cx)), 1);
         cx.simulate_input("short words wrap onto a second row");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let rows = cx.update(|_, cx| area.read(cx).layout_rows(cx));
         assert!(rows.len() > 1, "{rows:?}");
         assert!(rows.windows(2).all(|pair| pair[0].end == pair[1].start));
         assert!(cx.update(|_, cx| area.read(cx).visible_rows(cx)) > 1);
         cx.simulate_input(&" and keep going".repeat(20));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.update(|_, cx| area.read(cx).visible_rows(cx)), 3);
         let end = area.read_with(cx, |area, _| area.cursor);
         cx.simulate_keystrokes("up");
@@ -1280,7 +1287,8 @@ mod tests {
 
     #[gpui::test]
     fn undo_restores_the_text_before_the_last_edit(cx: &mut TestAppContext) {
-        let (area, cx) = focused_area(cx);
+        let (area, mut cx) = focused_area(cx);
+        let cx = &mut cx;
         area.update(cx, |area, cx| area.set_value("kept", cx));
         cx.simulate_keystrokes("backspace");
         assert_eq!(area.read_with(cx, |area, _| area.value().to_owned()), "kep");
@@ -1288,7 +1296,7 @@ mod tests {
             window.dispatch_action(Box::new(Undo), cx);
             let _ = area;
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             area.read_with(cx, |area, _| area.value().to_owned()),
             "kept"

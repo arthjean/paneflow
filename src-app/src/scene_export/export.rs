@@ -519,7 +519,13 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
                 "family": font.map(|font| font.family.to_string()),
                 "weight": font.map(|font| font.weight.0),
                 "style": font.map(|font| format!("{:?}", font.style).to_lowercase()),
-                "features": font.map(|font| font.features.tag_value_list().to_vec()),
+                "features": font.map(|font| {
+                    font.features
+                        .tag_value_list()
+                        .iter()
+                        .map(|(tag, value)| (tag.to_string(), *value))
+                        .collect::<Vec<_>>()
+                }),
                 "units_per_em": metrics.units_per_em,
                 "advance": input
                     .text

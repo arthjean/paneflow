@@ -326,7 +326,7 @@ mod tests {
             view.apply_agent_session_signal(AgentSessionSignal::ReturnedToShell, cx);
             assert_eq!(view.agent_session(), None);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             changes.get(),
             2,

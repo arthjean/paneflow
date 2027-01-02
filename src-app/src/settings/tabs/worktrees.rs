@@ -334,6 +334,7 @@ impl PaneFlowApp {
             directories: true,
             multiple: false,
             prompt: None,
+            starting_directory: None,
         });
         cx.spawn(
             async |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {

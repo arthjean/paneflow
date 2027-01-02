@@ -570,14 +570,15 @@ mod tests {
 
     #[gpui::test]
     fn a_shape_that_cannot_be_built_is_skipped_and_the_frame_completes(cx: &mut TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| BrokenThenValid);
+        let (_view, mut cx) = cx.add_window_view(|_, _| BrokenThenValid);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(120.), px(60.)));
         let valid = Bounds::new(point(px(0.), px(0.)), size(px(120.), px(60.)));
         let start = squircle_builds();
         for _ in 0..2 {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
         }
         assert_eq!(squircle_builds_since(start), vec![valid, valid]);
@@ -729,12 +730,13 @@ mod tests {
         width: Pixels,
         border: Hsla,
     ) -> Vec<Bounds<Pixels>> {
-        let (_view, cx) = cx.add_window_view(|_, _| BorderedCard { width, border });
+        let (_view, mut cx) = cx.add_window_view(|_, _| BorderedCard { width, border });
+        let cx = &mut cx;
         cx.simulate_resize(window);
         let start = squircle_builds();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         squircle_builds_since(start)
     }

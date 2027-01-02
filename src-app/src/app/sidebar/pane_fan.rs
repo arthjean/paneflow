@@ -707,9 +707,9 @@ mod tests {
     fn draw_in_view(
         cx: &mut gpui::TestAppContext,
         build: impl Fn() -> AnyElement + 'static,
-    ) -> &mut gpui::VisualTestContext {
-        let (_, cx) = cx.add_window_view(move |_, _| Stage(Box::new(build)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+    ) -> gpui::VisualTestContext {
+        let (_, mut cx) = cx.add_window_view(move |_, _| Stage(Box::new(build)));
+        cx.update(|window, cx| window.draw(cx));
         cx
     }
 
@@ -779,12 +779,13 @@ mod tests {
         bool,
     ) {
         take_hop_drawn();
-        let cx = draw_in_view(cx, move || {
+        let mut cx = draw_in_view(cx, move || {
             div()
                 .pt(px(8.))
                 .child(render_pane_fan(1, &panes, alert, style))
                 .into_any_element()
         });
+        let cx = &mut cx;
         (
             cx.debug_bounds("sidebar-pane-fan"),
             cx.debug_bounds(dot),
@@ -816,7 +817,7 @@ mod tests {
     ) {
         begin_sidebar_frame(true);
         let panes: Vec<_> = (0..7).map(|key| FanPane { key, ..PANE }).collect();
-        let visual = draw_in_view(cx, move || {
+        let mut visual = draw_in_view(cx, move || {
             div()
                 .pt(px(20.))
                 .child(render_pane_fan(
@@ -827,6 +828,7 @@ mod tests {
                 ))
                 .into_any_element()
         });
+        let visual = &mut visual;
         let fan = visual.debug_bounds("sidebar-pane-fan").expect("the fan");
         assert_eq!(fan.size, gpui::size(px(24.), px(20.)));
         let [front, middle, back] = [

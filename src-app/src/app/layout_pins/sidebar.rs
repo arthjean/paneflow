@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
 
 use super::{draw_the_window_controls_in_the_app, forget_the_previous_pin};
@@ -10,6 +11,12 @@ use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 const ROOMY_SIDEBAR_WIDTH: f32 = 360.;
+
+fn draw_until_the_title_row_settles(cx: &gpui::VisualTestContext) {
+    for _ in 0..4 {
+        cx.run_until_parked_with_frame();
+    }
+}
 
 fn open_a_sidebar_wide_enough_for_every_title_action() {
     crate::window_state::record_sidebar(Some(ROOMY_SIDEBAR_WIDTH), false);
@@ -24,7 +31,7 @@ fn pin_star_banner_keeps_its_squircle_in_both_styles(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_star_banner_keeps_its_squircle_in_both_styles) {
         return;
     }
-    let rig = super::Rig::mount_rendered(cx);
+    let mut rig = super::Rig::mount_rendered(cx);
     for style in [Classic, Rounded] {
         rig.cx.update(|window, cx| {
             rig.app.update(cx, |app, cx| {
@@ -34,7 +41,7 @@ fn pin_star_banner_keeps_its_squircle_in_both_styles(cx: &mut TestAppContext) {
             });
             window.refresh();
             take_continuous_fills();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let banner = rig.cx.debug_bounds("sidebar-star-field").unwrap();
         let corners = gpui::Corners::all(crate::ui_primitives::ROW_RADIUS);
@@ -59,8 +66,9 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let ws_id = next_workspace_id_in(None);
@@ -71,7 +79,7 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
             app.begin_tab_rename(idx, 0, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let empty = cx
         .debug_bounds("tab-rename-field")
         .expect("the rename field is painted");
@@ -81,7 +89,7 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
         empty.size.width
     );
     cx.simulate_keystrokes("m y space t a b");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let typed = cx
         .debug_bounds("tab-rename-field")
         .expect("the rename field is painted");
@@ -91,7 +99,7 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
         typed.size.width
     );
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let title = cx.update(|_, cx| {
         app.read(cx).workspaces[0].tabs()[0]
             .name()
@@ -99,7 +107,7 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
     });
     assert_eq!(title.as_deref(), Some("my tab"));
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         cx.window_title().as_deref(),
         Some("my tab - Paneflow"),
@@ -123,8 +131,9 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.cached_config
@@ -139,7 +148,7 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
             cx.notify();
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
@@ -264,7 +273,7 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
     for activity_open in [true, false] {
         let activity = bounds(cx, "sidebar-activity").center();
         cx.simulate_click(activity, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             cx.update(|_, cx| app.read(cx).activity_view_open()),
             activity_open,
@@ -273,7 +282,7 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
     }
     let new_session = bounds(cx, "sidebar-new-session");
     cx.simulate_click(new_session.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let session = cx.update(|_, cx| {
         let app = app.read(cx);
         let idx = app.shown_workspace_idx().expect("the session is shown");
@@ -282,7 +291,7 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
         app.workspaces[idx].id
     });
     cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         let app = app.read(cx);
         let ws = app.active_workspace().expect("the session is still shown");
@@ -309,8 +318,9 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    draw_until_the_title_row_settles(cx);
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             crate::ui_primitives::set_reduce_motion(true, cx);
@@ -324,7 +334,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
             app.select_workspace_through_model(idx, cx);
         });
     });
-    cx.run_until_parked();
+    draw_until_the_title_row_settles(cx);
     let header = cx
         .debug_bounds("pane-tab-bar")
         .expect("the pane header is painted");
@@ -479,7 +489,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         );
     }
     cx.update(|_, cx| app.update(cx, |app, cx| app.toggle_diff_dock(cx)));
-    cx.run_until_parked();
+    draw_until_the_title_row_settles(cx);
     let dock = cx
         .debug_bounds("diff-dock-panel")
         .expect("the dock is painted");
@@ -505,7 +515,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
             cx.notify();
         })
     });
-    cx.run_until_parked();
+    draw_until_the_title_row_settles(cx);
     let centers: Vec<_> = [
         "pane-btn-split-v",
         "pane-btn-split-h",
@@ -544,8 +554,9 @@ fn pin_the_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     for style in [
         paneflow_config::schema::InterfaceStyle::Rounded,
         paneflow_config::schema::InterfaceStyle::Classic,
@@ -557,7 +568,7 @@ fn pin_the_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place
                 app.open_settings_at(crate::SettingsSection::Appearance, window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let content_top =
             cx.update(|window, _| crate::app::constants::title_bar_content_top(window.rem_size()));
         let panel = cx
@@ -595,8 +606,9 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let window_bottom = cx.update(|window, _| window.viewport_size().height);
     let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
         cx.debug_bounds(selector)
@@ -619,7 +631,7 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
                 cx.notify();
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let session = bounds(cx, "sidebar-new-session");
         let filter = bounds(cx, "sidebar-filter");
         assert!(filter.bottom() <= session.top() || filter.right() <= session.left());
@@ -642,7 +654,7 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
             cx.notify();
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("sidebar-settings-trigger").is_none());
     let narrow_session = bounds(cx, "sidebar-new-session");
     assert!(cx.debug_bounds("sidebar-star-banner").is_none());
@@ -710,11 +722,11 @@ fn pin_buttons_share_the_new_session_hover_in_both_styles(cx: &mut TestAppContex
                 };
                 rig.cx
                     .simulate_mouse_move(at, None, gpui::Modifiers::none());
-                rig.cx.run_until_parked();
+                rig.cx.run_until_parked_with_frame();
                 rig.cx.update(|window, cx| {
                     window.refresh();
                     take_continuous_fills();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 });
                 let fill = crate::app::constants::icon_button_background();
                 assert_eq!(
@@ -743,7 +755,7 @@ fn pin_footer_controls_share_the_new_session_hover(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_footer_controls_share_the_new_session_hover) {
         return;
     }
-    let rig = super::Rig::mount_rendered(cx);
+    let mut rig = super::Rig::mount_rendered(cx);
     rig.cx.update(|_, cx| {
         crate::ui_primitives::set_reduce_motion(true, cx);
         rig.app.update(cx, |app, cx| {
@@ -772,7 +784,7 @@ fn pin_footer_controls_share_the_new_session_hover(cx: &mut TestAppContext) {
                 cx.notify();
             });
         });
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         for id in [
             "sidebar-new-session",
             "sidebar-usage-capsule",
@@ -794,11 +806,11 @@ fn pin_footer_controls_share_the_new_session_hover(cx: &mut TestAppContext) {
                 };
                 rig.cx
                     .simulate_mouse_move(position, None, gpui::Modifiers::none());
-                rig.cx.run_until_parked();
+                rig.cx.run_until_parked_with_frame();
                 rig.cx.update(|window, cx| {
                     window.refresh();
                     take_continuous_fills();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 });
                 let fills = take_continuous_fills();
                 let painted = fills.iter().find(|(area, radii, _)| {
@@ -833,8 +845,9 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let (ws_id, tab_id, terminal) = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let ws_id = next_workspace_id_in(None);
@@ -845,7 +858,7 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
             (ws_id, app.workspaces[idx].tabs()[0].id, terminal)
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let heading = cx
         .debug_bounds(Box::leak(format!("ws-heading-{ws_id}").into_boxed_str()))
         .expect("the session heading is painted");
@@ -862,7 +875,7 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
             cx.notify();
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let divider = cx
         .debug_bounds(Box::leak(format!("ws-heading-{ws_id}").into_boxed_str()))
         .expect("the session divider is painted");
@@ -887,7 +900,7 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
                 .update(cx, |input, cx| input.set_value("no tab has this name", cx));
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let filtered_tile = cx.debug_bounds(Box::leak(format!("tab-row-{tab_id}").into_boxed_str()));
     cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
     assert!(
@@ -900,13 +913,13 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
             app.handle_focus_workspaces_sidebar(&FocusWorkspacesSidebar, window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.handle_toggle_workspaces_sidebar(&crate::ToggleWorkspacesSidebar, window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let pane_focused = cx.update(|window, cx| {
         gpui::Focusable::focus_handle(terminal.read(cx), cx).is_focused(window)
     });
@@ -927,8 +940,9 @@ fn workspace_disclosure_is_visible_only_while_hovered(cx: &mut TestAppContext) {
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let (heading, disclosure, tab, empty_heading, empty_disclosure, add) = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             crate::ui_primitives::set_reduce_motion(true, cx);
@@ -959,30 +973,30 @@ fn workspace_disclosure_is_visible_only_while_hovered(cx: &mut TestAppContext) {
             )
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds(disclosure).is_none());
     assert!(cx.debug_bounds(tab).is_none());
 
     let row = cx.debug_bounds(heading).expect("workspace heading");
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let button = cx.debug_bounds(disclosure).expect("hovered disclosure");
     cx.simulate_click(button.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds(tab).is_some());
 
     cx.simulate_click(button.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds(tab).is_none());
     cx.simulate_mouse_move(point(px(0.), px(0.)), None, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds(disclosure).is_none());
 
     let empty_row = cx
         .debug_bounds(empty_heading)
         .expect("empty workspace heading");
     cx.simulate_mouse_move(empty_row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         cx.debug_bounds(empty_disclosure).is_none(),
         "an empty workspace has nothing to expand"
@@ -1002,8 +1016,9 @@ fn workspace_git_counts_make_room_for_actions_on_hover(cx: &mut TestAppContext) 
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let selectors = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             crate::ui_primitives::set_reduce_motion(true, cx);
@@ -1024,13 +1039,13 @@ fn workspace_git_counts_make_room_for_actions_on_hover(cx: &mut TestAppContext) 
             )
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let [heading, diffstat, new_tab, disclosure] = selectors;
     let row = cx.debug_bounds(heading).expect("workspace heading");
     let resting = cx.debug_bounds(diffstat).expect("Git counts");
 
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let hovered = cx.debug_bounds(diffstat).expect("hovered Git counts");
     let add_tab = cx.debug_bounds(new_tab).expect("new tab button");
     let chevron = cx.debug_bounds(disclosure).expect("fold button");
@@ -1047,7 +1062,7 @@ fn workspace_git_counts_make_room_for_actions_on_hover(cx: &mut TestAppContext) 
     assert!(chevron.right() < add_tab.left());
 
     cx.simulate_mouse_move(point(px(0.), px(0.)), None, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(cx.debug_bounds(diffstat), Some(resting));
     cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
 }
@@ -1067,8 +1082,9 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let narrowest = 44.;
     let tabs: Vec<(u64, u64)> = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
@@ -1098,7 +1114,7 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
                 .collect()
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     let menu = cx
         .debug_bounds("title-bar-main-menu-trigger")
@@ -1155,7 +1171,7 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
     let (beta, _) = tabs[1];
     let divider = bounds(cx, format!("ws-heading-{beta}")).center();
     cx.simulate_click(divider, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let (shown, unfolded) = cx.update(|_, cx| {
         let app = app.read(cx);
         (
@@ -1170,7 +1186,7 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
     );
 
     cx.update(|_, cx| app.update(cx, |app, cx| app.toggle_activity_view(cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let (_, beta_tab) = tabs[1];
     bounds(cx, format!("tab-row-{beta_tab}"));
 
@@ -1186,7 +1202,7 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
         gpui::MouseButton::Right,
         gpui::Modifiers::none(),
     );
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         cx.update(|_, cx| app.read(cx).workspace_menu_open.map(|menu| menu.idx)),
         Some(3),
@@ -1206,8 +1222,9 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let classic = paneflow_config::schema::InterfaceStyle::Classic;
@@ -1220,7 +1237,7 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
             app.select_workspace_through_model(idx, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         let app = app.read(cx);
         let pane = &app.active_workspace().unwrap().active_tab().shown_panes()[0];
@@ -1277,13 +1294,14 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let app_icon = cx
         .debug_bounds("title-bar-app-icon")
         .expect("the app icon is painted");
     cx.simulate_click(app_icon.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let dialog = cx
         .debug_bounds("about-dialog")
         .expect("a click on the app icon opens the About dialog");
@@ -1310,7 +1328,7 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
         "the update button is centered under the text: {check:?} {dialog:?}"
     );
     cx.simulate_click(close.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         cx.debug_bounds("about-dialog").is_none(),
         "the close button dismisses the dialog"
@@ -1319,13 +1337,13 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
         .debug_bounds("title-bar-main-menu-trigger")
         .expect("the menu button is painted");
     cx.simulate_click(app_icon.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         cx.debug_bounds("about-dialog").is_some(),
         "the app icon opens the dialog again"
     );
     cx.simulate_click(menu.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         cx.debug_bounds("about-dialog").is_none(),
         "a click outside the dialog dismisses it"
@@ -1349,9 +1367,10 @@ fn pin_a_hidden_sidebar_takes_the_app_icon_with_it_and_leaves_the_menu(cx: &mut 
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
     cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     for visible in [true, false, true] {
         if cx.update(|_, cx| app.read(cx).primary_sidebar_visible()) != visible {
             cx.update(|window, cx| {
@@ -1363,7 +1382,7 @@ fn pin_a_hidden_sidebar_takes_the_app_icon_with_it_and_leaves_the_menu(cx: &mut 
                     );
                 });
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(
             cx.debug_bounds("title-bar-app-icon").is_some(),
@@ -1409,19 +1428,20 @@ fn pin_the_main_menu_takes_the_header_buttons_a_small_sidebar_cannot_show(cx: &m
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
     cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let moved = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| app.read(cx).sidebar_header_actions_out_of_view(cx))
     };
     let pick = |key: &str, cx: &mut VisualTestContext| {
         let trigger = cx.debug_bounds("title-bar-main-menu-trigger").unwrap();
         cx.simulate_click(trigger.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|_, cx| app.read(cx).title_bar_menu_open.is_some()));
         cx.simulate_keystrokes(key);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|_, cx| app.read(cx).title_bar_menu_open.is_none()));
     };
     assert_eq!(moved(cx), [], "a full sidebar shows every button");
@@ -1432,7 +1452,7 @@ fn pin_the_main_menu_takes_the_header_buttons_a_small_sidebar_cannot_show(cx: &m
             cx.notify();
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         moved(cx),
         [Activity, CommandPalette, Customize, NewWorkspace, NewTab]
@@ -1441,13 +1461,13 @@ fn pin_the_main_menu_takes_the_header_buttons_a_small_sidebar_cannot_show(cx: &m
     pick("alt-t", cx);
     assert!(cx.update(|_, cx| app.read(cx).title_bar_customize_menu.is_some()));
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.update(|_, cx| app.read(cx).title_bar_customize_menu.is_none()));
 
     pick("alt-c", cx);
     assert!(cx.update(|_, cx| app.read(cx).command_palette_open));
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     pick("alt-v", cx);
     assert!(
@@ -1475,8 +1495,9 @@ fn pin_a_rule_stands_between_the_menu_and_the_first_tab_once_the_sidebar_hides(
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             crate::ui_primitives::set_reduce_motion(true, cx);
@@ -1487,7 +1508,7 @@ fn pin_a_rule_stands_between_the_menu_and_the_first_tab_once_the_sidebar_hides(
             app.select_workspace_through_model(idx, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         cx.debug_bounds("title-bar-menu-rule").is_none(),
         "the sidebar's edge already parts the menu from the pane"
@@ -1504,10 +1525,10 @@ fn pin_a_rule_stands_between_the_menu_and_the_first_tab_once_the_sidebar_hides(
                 cx.notify();
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for _ in 0..3 {
             cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         let mut bounds = |selector: &'static str| {
             cx.debug_bounds(selector)
@@ -1545,8 +1566,9 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("a scratch folder");
     let file = folder.path().join("main.rs");
     std::fs::write(&file, "fn main() {}\n").expect("the file is written");
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    draw_until_the_title_row_settles(cx);
     let kinds = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             crate::ui_primitives::set_reduce_motion(true, cx);
@@ -1577,7 +1599,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>()
         })
     });
-    cx.run_until_parked();
+    draw_until_the_title_row_settles(cx);
     assert_eq!(kinds, ["changes", "file", "files"]);
     let panel = cx.debug_bounds("diff-dock-panel").unwrap();
     let viewport = cx.debug_bounds("dock-viewport").unwrap();
@@ -1589,7 +1611,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
     let options = cx.debug_bounds("diff-dock-options").unwrap().center();
     for open in [true, false] {
         cx.simulate_click(options, gpui::Modifiers::default());
-        cx.run_until_parked();
+        draw_until_the_title_row_settles(cx);
         assert_eq!(cx.debug_bounds("diff-options-whitespace").is_some(), open);
     }
     let bounds = |cx: &mut VisualTestContext, selector: String| {
@@ -1656,7 +1678,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
                 cx.notify();
             });
         });
-        cx.run_until_parked();
+        draw_until_the_title_row_settles(cx);
         let pane_header = cx
             .debug_bounds("pane-tab-bar")
             .expect("the pane header is painted");
@@ -1718,7 +1740,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
                     cx.notify();
                 })
             });
-            cx.run_until_parked();
+            draw_until_the_title_row_settles(cx);
             let card = cx.debug_bounds("window-controls-card");
             assert_eq!(
                 card.is_some(),
@@ -1744,7 +1766,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
                             cx.notify();
                         })
                     });
-                    cx.run_until_parked();
+                    draw_until_the_title_row_settles(cx);
                     let header = cx
                         .debug_bounds("diff-dock-file-header")
                         .unwrap_or_else(|| panic!("tab {file_tab}: the file header is painted"));
@@ -1797,8 +1819,9 @@ fn pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let (ws_idx, tab) = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let ws_id = next_workspace_id_in(None);
@@ -1810,27 +1833,27 @@ fn pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row
             (idx, tab)
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.handle_focus_workspaces_sidebar(&FocusWorkspacesSidebar, window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     cx.simulate_keystrokes("down");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let tab_row = cx
         .debug_bounds("sidebar-cursor-row")
         .expect("the tab row under the cursor is painted");
     cx.simulate_keystrokes("shift-f10");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(open_menus(&app, cx), (Some(tab), None));
     let anchor = cx.update(|_, cx| app.read(cx).tab_menu_open.map(|menu| menu.position));
     assert_eq!(anchor, Some(point(tab_row.left(), tab_row.bottom())));
 
     cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(open_menus(&app, cx), (None, None));
     let renaming = cx.update(|_, cx| app.read(cx).renaming_tab);
     assert_eq!(
@@ -1840,7 +1863,7 @@ fn pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row
     );
 
     cx.simulate_keystrokes("shift-f10");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         open_menus(&app, cx),
         (None, None),
@@ -1849,27 +1872,27 @@ fn pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row
     let renaming = cx.update(|_, cx| app.read(cx).renaming_tab);
     assert_eq!(renaming, Some(tab));
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.handle_focus_workspaces_sidebar(&FocusWorkspacesSidebar, window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("home");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let folder_row = cx
         .debug_bounds("sidebar-cursor-row")
         .expect("the folder row under the cursor is painted");
     cx.simulate_keystrokes("shift-f10");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(open_menus(&app, cx), (None, Some(ws_idx)));
     let anchor = cx.update(|_, cx| app.read(cx).workspace_menu_open.map(|menu| menu.position));
     assert_eq!(anchor, Some(point(folder_row.left(), folder_row.bottom())));
 
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(open_menus(&app, cx), (None, None));
     let sidebar_focused = cx.update(|window, cx| app.read(cx).sidebar_focus.is_focused(window));
     assert!(sidebar_focused, "Escape returns focus to the sidebar");
@@ -1896,13 +1919,13 @@ fn pin_a_remote_host_without_paneflow_offers_an_install_that_runs_in_a_new_tab(
     ));
     rig.act(|app, _, _| app.workspaces[alpha].cwd = cloned.display().to_string());
     rig.cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(rig.cx.debug_bounds("remote-install").is_none());
     rig.act(|app, _, cx| {
         app.remote_hosts.without_paneflow_for_test("ssh://dev@lab");
         cx.notify();
     });
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     rig.requests();
     let button = rig
         .cx
@@ -1910,7 +1933,7 @@ fn pin_a_remote_host_without_paneflow_offers_an_install_that_runs_in_a_new_tab(
         .expect("an Install button");
     rig.cx
         .simulate_click(button.center(), gpui::Modifiers::none());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert_eq!(rig.requests(), ["create b"]);
     assert_eq!(rig.tabs(0).len(), 2);
     assert!(rig.cx.debug_bounds("remote-install").is_none());
@@ -1994,7 +2017,7 @@ fn toast_surface_follows_interface_style_and_glass(cx: &mut TestAppContext) {
         );
         rig.cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let bounds = frame.scale(scale);
             let quads = window.painted_quads();
@@ -2046,8 +2069,9 @@ fn dock_glass(cx: &mut TestAppContext) {
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    let (app, mut cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let rounded = paneflow_config::schema::InterfaceStyle::Rounded;
@@ -2063,7 +2087,7 @@ fn dock_glass(cx: &mut TestAppContext) {
             app.toggle_diff_dock(cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let dock = cx.debug_bounds("diff-dock-panel").unwrap();
     let glow = gpui::linear_gradient(
         180.,
@@ -2076,7 +2100,7 @@ fn dock_glass(cx: &mut TestAppContext) {
     let painted = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let bounds = dock.scale(window.scale_factor());
             window
                 .painted_quads()

@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 
 const ACCOUNT_WAIT: Duration = Duration::from_secs(20);
 
-fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContext) {
+fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, VisualTestContext) {
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -22,7 +23,7 @@ fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContex
         cx.set_global(FakeHost::default());
     });
     let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     (app, cx)
 }
 
@@ -49,7 +50,7 @@ fn wait_for_account(
 ) -> bool {
     let deadline = Instant::now() + ACCOUNT_WAIT;
     loop {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if has_account(app, cx, agent, dir) {
             return true;
         }
@@ -65,7 +66,8 @@ fn pin_a_space_folder_its_agent_setup_creates_gets_its_account_row(cx: &mut Test
     if super::ran_in_its_own_home(pin_a_space_folder_its_agent_setup_creates_gets_its_account_row) {
         return;
     }
-    let (app, cx) = mount(cx);
+    let (app, mut cx) = mount(cx);
+    let cx = &mut cx;
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let claude = scratch.path().join("claude-work");
     std::fs::create_dir(&claude).expect("the Claude folder");

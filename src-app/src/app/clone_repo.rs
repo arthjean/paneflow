@@ -691,6 +691,7 @@ impl PaneFlowApp {
             directories: true,
             multiple: false,
             prompt: Some("Clone into".into()),
+            starting_directory: None,
         });
         if let Some(clone) = self.clone_repo.as_mut() {
             clone.error = None;

@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 use gpui::{AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
 use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::{Value, json};
@@ -18,21 +19,22 @@ fn record(id: &str, state: &str, updated_at_ms: u64, msg: &str) -> Value {
     json!({"id": id, "state": state, "updated_at_ms": updated_at_ms, "msg": msg})
 }
 
-struct Desk<'a> {
+struct Desk {
     app: Entity<PaneFlowApp>,
-    cx: &'a mut VisualTestContext,
+    cx: VisualTestContext,
 }
 
-impl<'a> Desk<'a> {
-    fn mount(cx: &'a mut TestAppContext, workspaces: &[(&str, usize)]) -> Self {
+impl Desk {
+    fn mount(cx: &mut TestAppContext, workspaces: &[(&str, usize)]) -> Self {
         forget_the_previous_pin();
         cx.executor().allow_parking();
         cx.update(|cx| {
             cx.set_global(DisplayOnlyTerminals);
             cx.set_global(FakeHost::default());
         });
-        let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
-        cx.run_until_parked();
+        let (app, mut cx) =
+            cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+        cx.run_until_parked_with_frame();
         for &(title, tabs) in workspaces {
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
@@ -53,7 +55,7 @@ impl<'a> Desk<'a> {
                     }
                 });
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         cx.deactivate_window();
         let mut desk = Self { app, cx };
@@ -63,7 +65,7 @@ impl<'a> Desk<'a> {
 
     fn draw(&mut self) {
         self.cx.update(|window, _| window.refresh());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn terminal(&mut self, ws: usize, tab: usize) -> Entity<TerminalView> {
@@ -148,7 +150,7 @@ impl<'a> Desk<'a> {
 
     fn see_viewed(&mut self) {
         self.cx.update(|window, _| window.activate_window());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         let app = self.app.clone();
         self.cx.update(|window, cx| {
             let active = window.is_window_active();
@@ -341,7 +343,7 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
                 desk.cx.update(|window, cx| {
                     window.refresh();
                     take_continuous_fills();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     let fills = take_continuous_fills();
                     let scale = window.scale_factor();
                     let bounds = card.scale(scale);
@@ -384,7 +386,7 @@ fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut 
                 desk.cx.update(|window, cx| {
                     window.refresh();
                     take_continuous_fills();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     let fills = take_continuous_fills();
                     let scale = window.scale_factor();
                     let bounds = card.scale(scale);
@@ -443,7 +445,7 @@ fn pin_the_glass_edge_follows_the_focused_activity_row(cx: &mut TestAppContext) 
                 let painted = desk.cx.update(|window, cx| {
                     window.refresh();
                     take_continuous_fills();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     let bounds = card.scale(window.scale_factor());
                     take_continuous_fills()
                         .iter()
@@ -482,7 +484,7 @@ fn pin_the_later_of_two_working_panes_comes_first_with_its_msg(cx: &mut TestAppC
         "Claude Code"
     );
     desk.open_activity();
-    let bounds = |desk: &mut Desk<'_>, part: &str| {
+    let bounds = |desk: &mut Desk, part: &str| {
         desk.painted(format!("activity-{part}-{later}"))
             .unwrap_or_else(|| panic!("missing {part}"))
     };

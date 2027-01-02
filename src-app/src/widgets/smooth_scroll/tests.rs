@@ -9,6 +9,8 @@ const NOTCH: f64 = 60.;
 const TAU_MS: f64 = 60.;
 const SETTLED_PX: f64 = 0.5;
 
+const PAGE: f32 = 240.;
+
 #[derive(Clone, Default)]
 struct Fake(Rc<(Cell<f32>, Cell<f32>)>);
 
@@ -32,7 +34,10 @@ impl Fake {
 
 impl ScrollableHandle for Fake {
     fn viewport(&self) -> Bounds<Pixels> {
-        Bounds::default()
+        Bounds {
+            size: gpui::size(px(PAGE), px(PAGE)),
+            ..Default::default()
+        }
     }
 
     fn max_offset(&self) -> Point<Pixels> {
@@ -391,8 +396,8 @@ impl gpui::Render for Wheeled {
 fn wheeled(
     cx: &mut gpui::TestAppContext,
     scroll: SmoothScroll,
-) -> (gpui::ListState, &mut gpui::VisualTestContext) {
-    let cx = cx.add_empty_window();
+) -> (gpui::ListState, gpui::VisualTestContext) {
+    let mut cx = cx.add_empty_window();
     let list = gpui::ListState::new(10, gpui::ListAlignment::Top, px(0.)).measure_all();
     let state = list.clone();
     cx.draw(
@@ -420,7 +425,8 @@ fn wheel(cx: &mut gpui::VisualTestContext, delta: ScrollDelta) {
 #[gpui::test]
 fn the_layer_takes_the_wheel_from_the_list(cx: &mut gpui::TestAppContext) {
     let scroll = smooth(Platform::LinuxX11);
-    let (list, cx) = wheeled(cx, scroll.clone());
+    let (list, mut cx) = wheeled(cx, scroll.clone());
+    let cx = &mut cx;
     wheel(cx, ScrollDelta::Lines(point(0., -3.)));
     assert!(
         scrolled(&list) < 3. * f32::from(WHEEL_LINE),
@@ -435,7 +441,8 @@ fn the_layer_takes_the_wheel_from_the_list(cx: &mut gpui::TestAppContext) {
 fn reduce_motion_makes_the_layer_jump(cx: &mut gpui::TestAppContext) {
     let scroll = smooth(Platform::LinuxX11);
     scroll.force_reduce_motion(true);
-    let (list, cx) = wheeled(cx, scroll.clone());
+    let (list, mut cx) = wheeled(cx, scroll.clone());
+    let cx = &mut cx;
     wheel(cx, ScrollDelta::Lines(point(0., -3.)));
     assert_eq!(scrolled(&list), 3. * f32::from(WHEEL_LINE));
     assert!(!scroll.is_moving());
@@ -479,9 +486,9 @@ fn restricted(
 ) -> (
     gpui::ScrollHandle,
     Rc<RefCell<Vec<ScrollEvent>>>,
-    &mut gpui::VisualTestContext,
+    gpui::VisualTestContext,
 ) {
-    let cx = cx.add_empty_window();
+    let mut cx = cx.add_empty_window();
     let scroll = gpui::ScrollHandle::new();
     let sideways = Rc::new(RefCell::new(Vec::new()));
     let (handle, seen) = (scroll.clone(), sideways.clone());
@@ -513,7 +520,8 @@ fn gesture(cx: &mut gpui::VisualTestContext, dx: f32, dy: f32, phase: TouchPhase
 fn a_horizontal_or_shifted_wheel_goes_to_the_sideways_handler_untouched(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (scroll, sideways, cx) = restricted(cx);
+    let (scroll, sideways, mut cx) = restricted(cx);
+    let cx = &mut cx;
     let shifted = ScrollEvent {
         position: point(px(100.), px(100.)),
         delta: ScrollDelta::Lines(point(-2., 0.)),
@@ -529,8 +537,8 @@ fn a_horizontal_or_shifted_wheel_goes_to_the_sideways_handler_untouched(
     let seen = sideways.borrow();
     assert_eq!(seen.len(), 1);
     assert_eq!(
-        seen[0].delta.pixel_delta(WHEEL_LINE),
-        shifted.delta.pixel_delta(WHEEL_LINE)
+        seen[0].delta.pixel_delta(WHEEL_LINE, gpui::Size::default()),
+        shifted.delta.pixel_delta(WHEEL_LINE, gpui::Size::default())
     );
     assert!(!seen[0].delta.precise());
     assert_eq!(seen[0].modifiers, shifted.modifiers);
@@ -540,7 +548,8 @@ fn a_horizontal_or_shifted_wheel_goes_to_the_sideways_handler_untouched(
 fn a_vertical_notch_scrolls_once_and_still_reaches_the_sideways_handler(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (scroll, sideways, cx) = restricted(cx);
+    let (scroll, sideways, mut cx) = restricted(cx);
+    let cx = &mut cx;
     cx.simulate_event(ScrollEvent {
         position: point(px(100.), px(100.)),
         delta: ScrollDelta::Lines(point(0., -3.)),
@@ -556,7 +565,8 @@ fn a_vertical_notch_scrolls_once_and_still_reaches_the_sideways_handler(
 
 #[gpui::test]
 fn a_gesture_locked_sideways_does_not_scroll_the_body(cx: &mut gpui::TestAppContext) {
-    let (scroll, sideways, cx) = restricted(cx);
+    let (scroll, sideways, mut cx) = restricted(cx);
+    let cx = &mut cx;
     gesture(cx, -20., -4., TouchPhase::Started);
     gesture(cx, -18., -5., TouchPhase::Moved);
     assert_eq!(
@@ -606,7 +616,8 @@ impl gpui::Render for Styled13 {
 }
 
 fn notch_in_a_13px_view(cx: &mut gpui::TestAppContext, smooth: Option<SmoothScroll>) -> f32 {
-    let cx = cx.add_empty_window();
+    let mut cx = cx.add_empty_window();
+    let cx = &mut cx;
     let scroll = gpui::ScrollHandle::new();
     let handle = scroll.clone();
     cx.draw(
@@ -638,4 +649,17 @@ fn a_layout_line_moves_a_notch_as_far_as_the_view_scrolled_before_the_layer(
     );
     assert_eq!(smooth.line() * 3., px(native));
     assert_eq!(layered, native.round());
+}
+
+#[test]
+fn a_page_of_the_wheel_moves_a_list_by_its_viewport() {
+    let scroll = smooth(Platform::Windows);
+    scroll.force_reduce_motion(true);
+    let list = Fake::new(0., 1000.);
+    let page = ScrollEvent {
+        delta: ScrollDelta::Pages(point(0., -1.)),
+        ..Default::default()
+    };
+    assert!(scroll.wheel_at(&list, &page, Instant::now()));
+    assert_eq!(list.at(), f64::from(PAGE));
 }

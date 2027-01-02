@@ -294,8 +294,22 @@ fn os_description() -> String {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn display_server() -> &'static str {
+    let environment = gpui::GraphicalEnvironment::detect();
+    let names_a_display =
+        |value: Option<std::ffi::OsString>| value.is_some_and(|value| !value.is_empty());
+    if names_a_display(environment.wayland_display) {
+        "Wayland"
+    } else if names_a_display(environment.x11_display) {
+        "X11"
+    } else {
+        "headless"
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn display_server_description() -> Option<String> {
-    let compositor = gpui::guess_compositor();
+    let compositor = display_server();
     Some(match std::env::var("XDG_CURRENT_DESKTOP") {
         Ok(desktop) if !desktop.trim().is_empty() => {
             format!("{compositor} ({})", desktop.trim())

@@ -346,9 +346,9 @@ pub(crate) fn platform_of_this_session() -> Platform {
     {
         return platform;
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let wayland = gpui::guess_compositor() == "Wayland";
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "linux")]
+    let wayland = crate::system_info::display_server() == "Wayland";
+    #[cfg(not(target_os = "linux"))]
     let wayland = false;
     Platform::detect(std::env::consts::OS, wayland)
 }

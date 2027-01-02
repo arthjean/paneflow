@@ -5,6 +5,10 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ## [Unreleased]
 
+### Changed
+
+- **Paneflow runs on GPUI `f0c6aacd`**, taken from GPUI's own repository instead of Zed's.
+
 ### Fixed
 
 - **Canceling the migration during onboarding no longer quits Paneflow.** Without another workspace open, **Cancel Migration** closed the app before your previous `init.lua` was restored.

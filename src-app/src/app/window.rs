@@ -448,7 +448,7 @@ mod tests {
         });
         assert!(crate::agents::notifications::is_window_active(id));
 
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!crate::agents::notifications::is_window_active(id));
         assert!(cx.update(|cx| cx.windows().iter().all(|window| window.window_id() != id)));
     }
@@ -457,7 +457,8 @@ mod tests {
     fn a_dismissed_dialog_returns_focus_to_the_pane_it_came_from(cx: &mut gpui::TestAppContext) {
         use gpui::Focusable as _;
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let pane = |cx: &mut gpui::VisualTestContext| {
             let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
             cx.new(|cx| crate::pane_group::PaneGroup::new(terminal, 1, cx))

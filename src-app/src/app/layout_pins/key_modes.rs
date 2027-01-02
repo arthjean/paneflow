@@ -40,7 +40,7 @@ paneflow.bind('ctrl-b>f', function() end)
 paneflow.bind('jump/x', 'exit_mode')
 ";
     let keys = Keys::open(cx, init_lua);
-    let shown = keys.app.read_with(keys.cx, |app, _| {
+    let shown = keys.app.read_with(&keys.cx, |app, _| {
         let entries = app.lua_config.shortcuts.entries().iter();
         entries
             .map(|entry| {
@@ -90,7 +90,7 @@ fn pin_a_key_taken_only_in_terminals_is_reported_and_works_elsewhere(cx: &mut Te
     .unwrap();
     pump_until(
         &keys.app.clone(),
-        keys.cx,
+        &mut keys.cx,
         "the conflict toast",
         |app, _| {
             let messages = app.toast_messages();
@@ -108,31 +108,31 @@ fn pin_a_key_taken_only_in_terminals_is_reported_and_works_elsewhere(cx: &mut Te
         "the server runs a function bound to one key"
     );
     assert_eq!(keys.badge(), None);
-    open_palette(&keys.app.clone(), keys.cx, "");
+    open_palette(&keys.app.clone(), &mut keys.cx, "");
     keys.type_keys("ctrl-b");
     assert!(keys.badge().is_some(), "the sequence starts in a field");
     keys.type_keys("escape");
-    close_palette(&keys.app.clone(), keys.cx);
+    close_palette(&keys.app.clone(), &mut keys.cx);
     keys.worker.stop();
 }
 
-struct Keys<'a> {
+struct Keys {
     app: Entity<PaneFlowApp>,
     terminal: Entity<TerminalView>,
-    cx: &'a mut VisualTestContext,
+    cx: VisualTestContext,
     read: usize,
     worker: TestServer,
 }
 
-impl<'a> Keys<'a> {
-    fn open(cx: &'a mut TestAppContext, init_lua: &str) -> Self {
+impl Keys {
+    fn open(cx: &mut TestAppContext, init_lua: &str) -> Self {
         let home = paneflow_home::paneflow_home().unwrap();
         std::fs::write(paneflow_home::init_lua_path_in(&home), init_lua).unwrap();
         cx.update(crate::keybindings::register_editing_keys);
-        let (app, cx) = mount(cx);
+        let (app, mut cx) = mount(cx);
         let worker = TestServer::start(&home);
         cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
-        pump_until(&app, cx, "the key modes", |app, _| {
+        pump_until(&app, &mut cx, "the key modes", |app, _| {
             app.lua_config.shortcuts.mode("jump").is_some()
         });
         let terminal = cx.update(|_, cx| app.read(cx).focused_terminal(cx).unwrap());
@@ -163,16 +163,16 @@ impl<'a> Keys<'a> {
         for key in keys.split(' ') {
             self.cx.simulate_keystrokes(key);
             self.terminal
-                .update(self.cx, |view, _| view.commit_the_key_for_test(key));
+                .update(&mut self.cx, |view, _| view.commit_the_key_for_test(key));
             self.up(key);
         }
     }
 
     fn sent(&mut self) -> Vec<String> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         let all = self
             .terminal
-            .read_with(self.cx, |view, _| view.terminal.queued_keys_for_test());
+            .read_with(&self.cx, |view, _| view.terminal.queued_keys_for_test());
         let new = all[self.read..].to_vec();
         self.read = all.len();
         new
@@ -183,9 +183,9 @@ impl<'a> Keys<'a> {
             self.app
                 .update(cx, |app, cx| app.process_lua_config_frames(cx));
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         let drawn = self.cx.debug_bounds("key-mode-badge").is_some();
-        let shown = self.app.read_with(self.cx, |app, _| app.key_modes.shown());
+        let shown = self.app.read_with(&self.cx, |app, _| app.key_modes.shown());
         assert_eq!(drawn, shown.is_some(), "the window draws {shown:?}");
         shown
     }
@@ -251,10 +251,11 @@ fn pin_a_key_sequence_runs_its_action_or_gives_its_keys_back(cx: &mut TestAppCon
     );
 
     keys.type_keys("ctrl-b");
+    keys.terminal.update(&mut keys.cx, |view, cx| {
+        view.set_marked_text("n".into(), cx)
+    });
     keys.terminal
-        .update(keys.cx, |view, cx| view.set_marked_text("n".into(), cx));
-    keys.terminal
-        .update(keys.cx, |view, _| view.commit_text("日"));
+        .update(&mut keys.cx, |view, _| view.commit_text("日"));
     assert_eq!(
         keys.sent(),
         [
@@ -267,7 +268,7 @@ fn pin_a_key_sequence_runs_its_action_or_gives_its_keys_back(cx: &mut TestAppCon
     assert_eq!(keys.badge(), None);
 
     keys.type_keys("ctrl-b");
-    open_palette(&keys.app.clone(), keys.cx, "");
+    open_palette(&keys.app.clone(), &mut keys.cx, "");
     assert_eq!(
         keys.sent(),
         ["press key_b for the program", "release key_b for anyone"],
@@ -275,10 +276,10 @@ fn pin_a_key_sequence_runs_its_action_or_gives_its_keys_back(cx: &mut TestAppCon
     );
     assert_eq!(keys.badge(), None);
     keys.type_keys("ctrl-b a");
-    keys.cx.run_until_parked();
+    keys.cx.run_until_parked_with_frame();
     assert_eq!(
         keys.app
-            .read_with(keys.cx, |app, _| app.command_palette_query_seen.clone()),
+            .read_with(&keys.cx, |app, _| app.command_palette_query_seen.clone()),
         "a",
         "a field gets the key typed after a broken sequence once"
     );
@@ -286,7 +287,7 @@ fn pin_a_key_sequence_runs_its_action_or_gives_its_keys_back(cx: &mut TestAppCon
     keys.type_keys("ctrl-b");
     assert!(keys.badge().is_some());
     keys.type_keys("escape");
-    close_palette(&keys.app.clone(), keys.cx);
+    close_palette(&keys.app.clone(), &mut keys.cx);
     keys.worker.stop();
 }
 
@@ -296,17 +297,19 @@ fn pin_a_key_mode_belongs_to_one_window_which_shows_it(cx: &mut TestAppContext) 
         return;
     }
     let mut keys = Keys::open(cx, INIT_LUA);
+    let window = keys
+        .cx
+        .application_handle()
+        .open_window(
+            gpui::WindowOptions {
+                focus: false,
+                ..crate::frame_policy::paced_window_options()
+            },
+            |_, cx| cx.new(|_| gpui::EmptyView),
+        )
+        .unwrap();
     let second = keys.cx.update(|_, cx| {
         let second = cx.new(|cx| PaneFlowApp::start(Startup::Conformance, cx));
-        let window = cx
-            .open_window(
-                gpui::WindowOptions {
-                    focus: false,
-                    ..crate::frame_policy::paced_window_options()
-                },
-                |_, cx| cx.new(|_| gpui::EmptyView),
-            )
-            .unwrap();
         second.update(cx, |app, _| {
             app.lua_config.window = Some(window.into());
             app.start_lua_config_stream();
@@ -315,18 +318,18 @@ fn pin_a_key_mode_belongs_to_one_window_which_shows_it(cx: &mut TestAppContext) 
     });
     let of_the_second = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| second.update(cx, |app, cx| app.process_lua_config_frames(cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         second.read_with(cx, |app, _| app.key_modes.shown())
     };
 
     keys.type_keys("ctrl-b r");
     assert_eq!(keys.badge().as_deref(), Some("resize"));
-    assert_eq!(of_the_second(keys.cx), None);
+    assert_eq!(of_the_second(&mut keys.cx), None);
     keys.type_keys("a enter ctrl-c");
     let ignores_text = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| crate::app::key_modes::ignores_text(window, cx))
     };
-    assert!(ignores_text(keys.cx), "nor does it take a composition");
+    assert!(ignores_text(&mut keys.cx), "nor does it take a composition");
     assert!(keys.sent().is_empty(), "an exclusive mode ignores the rest");
     keys.down("left", false);
     keys.down("left", true);
@@ -349,7 +352,7 @@ fn pin_a_key_mode_belongs_to_one_window_which_shows_it(cx: &mut TestAppContext) 
     );
     keys.type_keys("escape a");
     assert_eq!(keys.badge(), None);
-    assert!(!ignores_text(keys.cx));
+    assert!(!ignores_text(&mut keys.cx));
     assert_eq!(
         keys.sent(),
         ["press a for anyone", "release key_a for anyone"]
@@ -357,7 +360,7 @@ fn pin_a_key_mode_belongs_to_one_window_which_shows_it(cx: &mut TestAppContext) 
 
     keys.type_keys("ctrl-alt-j");
     assert_eq!(keys.badge().as_deref(), Some("jump"));
-    assert_eq!(of_the_second(keys.cx), None);
+    assert_eq!(of_the_second(&mut keys.cx), None);
     keys.type_keys("a x x");
     assert_eq!(
         keys.sent(),
@@ -380,9 +383,12 @@ fn pin_a_key_mode_belongs_to_one_window_which_shows_it(cx: &mut TestAppContext) 
         "paneflow.bind('ctrl-b>c', 'new_tab')\n",
     )
     .unwrap();
-    pump_until(&keys.app.clone(), keys.cx, "the mode's end", |app, _| {
-        app.key_modes.shown().is_none()
-    });
+    pump_until(
+        &keys.app.clone(),
+        &mut keys.cx,
+        "the mode's end",
+        |app, _| app.key_modes.shown().is_none(),
+    );
     keys.type_keys("a");
     assert_eq!(
         keys.sent(),
@@ -440,7 +446,7 @@ fn pin_a_french_keyboard_types_the_keys_of_a_sequence(cx: &mut TestAppContext) {
     );
     keys.cx.simulate_event(at_sign);
     keys.terminal
-        .update(keys.cx, |view, _| view.commit_text("@"));
+        .update(&mut keys.cx, |view, _| view.commit_text("@"));
     let sent = keys.sent();
     assert_eq!(sent, ["press @ for anyone"], "alone it is a character");
     let altgr = Modifiers {
@@ -452,7 +458,7 @@ fn pin_a_french_keyboard_types_the_keys_of_a_sequence(cx: &mut TestAppContext) {
         .chain(paneflow_api::default_bindings::PLATFORM_DEFAULTS)
         .filter_map(|default| Some((default.key, Chord::parse(default.key)?)))
         .collect();
-    let runs = |keys: &Keys<'_>| {
+    let runs = |keys: &Keys| {
         let sent = keys.terminal.read_with(&*keys.cx, |view, _| {
             view.terminal.queued_key_input_for_test()
         });
@@ -480,7 +486,7 @@ fn pin_a_french_keyboard_types_the_keys_of_a_sequence(cx: &mut TestAppContext) {
             prefer_character_input: true,
         });
         keys.terminal
-            .update(keys.cx, |view, _| view.commit_text(symbol));
+            .update(&mut keys.cx, |view, _| view.commit_text(symbol));
         let sent = keys.sent();
         assert_eq!(sent.len(), 1, "{symbol} on {key}: {sent:?}");
         assert!(
@@ -510,7 +516,7 @@ fn pin_a_french_keyboard_types_the_keys_of_a_sequence(cx: &mut TestAppContext) {
         prefer_character_input: true,
     });
     keys.terminal
-        .update(keys.cx, |view, _| view.commit_text("ê"));
+        .update(&mut keys.cx, |view, _| view.commit_text("ê"));
     let sent = keys.sent();
     assert_eq!(
         sent,

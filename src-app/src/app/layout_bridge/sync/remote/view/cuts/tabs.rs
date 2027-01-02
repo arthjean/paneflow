@@ -2,7 +2,7 @@ use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
 
 use super::*;
 
-impl Lab<'_> {
+impl Lab {
     fn right_click(&mut self, selector: &str) {
         let position = self.painted(selector).expect(selector).center();
         let button = MouseButton::Right;
@@ -18,7 +18,7 @@ impl Lab<'_> {
             click_count: 1,
             ..Default::default()
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     pub(super) fn choose(&mut self, row: &str, entry: &str) {
@@ -31,13 +31,13 @@ impl Lab<'_> {
         let at = target.left() + gpui::px(30.);
         self.cx
             .simulate_click(gpui::point(at, target.center().y), Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn close_from_the_row(&mut self, row: &str) {
         let at = self.painted(row).expect(row).center();
         self.cx.simulate_mouse_move(at, None, Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.click(&row.replace("remote-tab-", "remote-tab-close-"));
     }
 
@@ -51,7 +51,7 @@ impl Lab<'_> {
             });
         });
         self.cx.simulate_keystrokes("enter");
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     pub(super) fn session(&mut self, what: &str, done: impl Fn(&Workspace) -> bool) -> Workspace {
@@ -60,7 +60,7 @@ impl Lab<'_> {
             let host = &app.remote_hosts.hosts[0];
             host.sync.is_settled() && host.layout(id).is_some_and(&done)
         });
-        self.app.read_with(self.cx, |app, _| {
+        self.app.read_with(&self.cx, |app, _| {
             app.remote_hosts.hosts[0].layout(id).unwrap().clone()
         })
     }
@@ -111,7 +111,7 @@ fn the_tabs_of_another_server_are_opened_named_muted_moved_and_closed(cx: &mut T
     );
 
     let app = lab.app.clone();
-    let filter = |lab: &mut Lab<'_>, text: &str| {
+    let filter = |lab: &mut Lab, text: &str| {
         lab.cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 app.sidebar_filter_input
@@ -163,9 +163,9 @@ fn a_session_of_another_server_folds_and_is_renamed_from_the_sidebar(cx: &mut Te
     lab.choose(&heading, "remote-menu-mute");
     lab.session("the muted session", |ws| ws.extras.muted);
 
-    let width = lab.app.read_with(lab.cx, |app, _| app.sidebar_width());
+    let width = lab.app.read_with(&lab.cx, |app, _| app.sidebar_width());
     assert!(width > 120.);
-    lab.app.update(lab.cx, |app, _| {
+    lab.app.update(&mut lab.cx, |app, _| {
         app.sidebar_resize = crate::app::sidebar::SidebarResize::restored(Some(44.), false);
     });
     let tile = lab.painted(&first).expect("a tile for each tab");
@@ -228,7 +228,7 @@ fn a_tab_of_a_server_that_is_cut_off_is_kept_and_says_why(cx: &mut TestAppContex
     let [first, second] = lab.open_a_second_tab();
     lab.cut_the_control_link();
     lab.close_from_the_row(&second);
-    let said = lab.app.read_with(lab.cx, |app, _| {
+    let said = lab.app.read_with(&lab.cx, |app, _| {
         app.toast.as_ref().map(|toast| toast.message.clone())
     });
     assert_eq!(said.as_deref(), Some("That server is not connected."));
@@ -269,7 +269,7 @@ fn the_other_sessions_of_a_computer_close_once_their_question_is_answered(cx: &m
         host.sync.is_settled() && host.rows().len() == 1
     });
     assert_eq!(lab.sessions(), [kept]);
-    let locals = lab.app.read_with(lab.cx, |app, _| app.workspaces.len());
+    let locals = lab.app.read_with(&lab.cx, |app, _| app.workspaces.len());
     assert_eq!(locals, 1, "the workspaces of this computer stay");
     lab.leave();
 }

@@ -1413,10 +1413,11 @@ mod tests {
     #[gpui::test]
     fn the_drawn_check_paints_at_every_stage_of_its_animation(cx: &mut gpui::TestAppContext) {
         for draw in [0., 0.01, 0.2, 0.6, 1.] {
-            let (_view, cx) = cx.add_window_view(|_, _| CheckHarness { draw });
+            let (_view, mut cx) = cx.add_window_view(|_, _| CheckHarness { draw });
+            let cx = &mut cx;
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             });
         }
     }

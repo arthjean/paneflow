@@ -792,10 +792,10 @@ mod tests {
         animate: bool,
     ) -> (
         gpui::Entity<SpinnerHarness>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         std::rc::Rc<std::cell::Cell<usize>>,
     ) {
-        let (view, cx) = cx.add_window_view(move |_, _| SpinnerHarness {
+        let (view, mut cx) = cx.add_window_view(move |_, _| SpinnerHarness {
             spinners,
             animate,
             clock: SpinnerClock::default(),
@@ -805,7 +805,7 @@ mod tests {
         cx.update(|window, cx| {
             cx.observe(&view, move |_, _| counted.set(counted.get() + 1))
                 .detach();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         (view, cx, notifies)
     }
@@ -814,16 +814,17 @@ mod tests {
         let step = Duration::from_millis(30);
         let mut elapsed = Duration::ZERO;
         while elapsed < span {
-            cx.executor().advance_clock(step);
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.advance_clock(step);
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| window.draw(cx));
             elapsed += step;
         }
     }
 
     #[gpui::test]
     fn eight_thinking_agents_share_one_clock(cx: &mut gpui::TestAppContext) {
-        let (view, cx, notifies) = spinner_view(cx, 8, true);
+        let (view, mut cx, notifies) = spinner_view(cx, 8, true);
+        let cx = &mut cx;
         assert!(view.read_with(cx, |view, _| view.clock.running()));
         run_for(cx, Duration::from_secs(1));
         let woken = notifies.get();
@@ -832,7 +833,8 @@ mod tests {
 
     #[gpui::test]
     fn reduce_motion_draws_a_static_spinner_without_a_clock(cx: &mut gpui::TestAppContext) {
-        let (view, cx, notifies) = spinner_view(cx, 3, false);
+        let (view, mut cx, notifies) = spinner_view(cx, 3, false);
+        let cx = &mut cx;
         assert!(!view.read_with(cx, |view, _| view.clock.running()));
         run_for(cx, Duration::from_secs(1));
         assert_eq!(notifies.get(), 0);
@@ -897,7 +899,7 @@ mod tests {
     fn a_cached_sidebar_keeps_its_spinner_moving_and_skips_terminal_frames(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (root, cx) = cx.add_window_view(|_, cx| CachedSidebarRoot {
+        let (root, mut cx) = cx.add_window_view(|_, cx| CachedSidebarRoot {
             sidebar: cx.new(|_| CountedSpinner {
                 renders: 0,
                 clock: SpinnerClock::default(),
@@ -905,7 +907,8 @@ mod tests {
             terminal: cx.new(|_| BusyTerminal),
             renders: 0,
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let cx = &mut cx;
+        cx.update(|window, cx| window.draw(cx));
         let (sidebar, terminal) =
             root.read_with(cx, |root, _| (root.sidebar.clone(), root.terminal.clone()));
         let sidebar_before = sidebar.read_with(cx, |view, _| view.renders);
@@ -913,9 +916,9 @@ mod tests {
         let step = Duration::from_millis(10);
         for _ in 0..100 {
             terminal.update(cx, |_, cx| cx.notify());
-            cx.executor().advance_clock(step);
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.advance_clock(step);
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| window.draw(cx));
         }
         let root_renders = root.read_with(cx, |root, _| root.renders) - root_before;
         let sidebar_renders = sidebar.read_with(cx, |view, _| view.renders) - sidebar_before;
@@ -928,14 +931,15 @@ mod tests {
 
     #[gpui::test]
     fn the_clock_stops_when_the_last_spinner_leaves_the_tree(cx: &mut gpui::TestAppContext) {
-        let (view, cx, notifies) = spinner_view(cx, 2, true);
+        let (view, mut cx, notifies) = spinner_view(cx, 2, true);
+        let cx = &mut cx;
         run_for(cx, Duration::from_millis(300));
         assert!(notifies.get() > 0);
         view.update(cx, |view, cx| {
             view.spinners = 0;
             cx.notify();
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         assert!(!view.read_with(cx, |view, _| view.clock.running()));
         let after_close = notifies.get();
         run_for(cx, Duration::from_secs(1));
@@ -1030,7 +1034,7 @@ mod tests {
             WatchedView::new("TerminalView 1"),
             WatchedView::new("TerminalView 2"),
         ];
-        let (root, cx) = cx.add_window_view({
+        let (root, mut cx) = cx.add_window_view({
             let sidebar_watch = sidebar_watch.clone();
             let terminal_watches = terminal_watches.clone();
             move |_, cx| SidebarMenuRoot {
@@ -1045,7 +1049,8 @@ mod tests {
                 renders: 0,
             }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         run_for(cx, Duration::from_millis(300));
 
         let sidebar_before = sidebar_watch.renders.get();
@@ -1056,8 +1061,8 @@ mod tests {
         let root_before = root.read_with(cx, |root, _| root.renders);
         for _ in 0..100 {
             root.update(cx, |_, cx| cx.notify());
-            cx.executor().advance_clock(Duration::from_millis(10));
-            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(10));
+            cx.run_until_parked_with_frame();
         }
         let root_renders = root.read_with(cx, |root, _| root.renders) - root_before;
         let sidebar_renders = sidebar_watch.renders.get() - sidebar_before;

@@ -1329,7 +1329,7 @@ impl TerminalView {
         if event.button == MouseButton::Middle {
             #[cfg(target_os = "linux")]
             {
-                if let Some(item) = cx.read_from_primary()
+                if let Some(item) = cx.read_clipboard(gpui::ClipboardKind::Primary)
                     && let Some(text) = item.text()
                 {
                     self.paste_with_confirmation(
@@ -1377,7 +1377,10 @@ impl TerminalView {
                         SelectionCopy::Empty => {}
                         SelectionCopy::Text(text) => {
                             #[cfg(target_os = "linux")]
-                            cx.write_to_primary(ClipboardItem::new_string(text.clone()));
+                            crate::user_clipboard::copy_to_primary(
+                                cx,
+                                ClipboardItem::new_string(text.clone()),
+                            );
                             crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
                             view.start_copy_flash();
                             cx.emit(TerminalEvent::SelectionCopied);
@@ -1423,7 +1426,10 @@ impl TerminalView {
                 let _ = this.update(cx, |view, cx| {
                     if let Some(text) = text.filter(|text| !text.is_empty()) {
                         #[cfg(target_os = "linux")]
-                        cx.write_to_primary(ClipboardItem::new_string(text.clone()));
+                        crate::user_clipboard::copy_to_primary(
+                            cx,
+                            ClipboardItem::new_string(text.clone()),
+                        );
                         crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
                         cx.emit(TerminalEvent::SelectionCopied);
                     }
@@ -1447,9 +1453,17 @@ impl TerminalView {
             }
             return;
         }
-        let Some(clipboard) = cx.read_from_clipboard() else {
-            return;
-        };
+        if let Some(clipboard) = cx.read_clipboard(gpui::ClipboardKind::Standard) {
+            self.paste_item(clipboard, window, cx);
+        }
+    }
+
+    pub(super) fn paste_item(
+        &mut self,
+        clipboard: ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if crate::keybindings::a_user_acts() {
             self.terminal.claim_terminal();
         }
@@ -1693,6 +1707,9 @@ impl TerminalView {
             let horizontal = match event.delta {
                 gpui::ScrollDelta::Lines(point) => point.x,
                 gpui::ScrollDelta::Pixels(point) => point.x / self.cell_width,
+                gpui::ScrollDelta::Pages(point) => {
+                    point.x * self.grid_size().width / self.cell_width
+                }
             };
             self.horizontal_scroll_remainder =
                 (self.horizontal_scroll_remainder + horizontal).clamp(-500., 500.);
@@ -1746,7 +1763,7 @@ impl TerminalView {
         #[cfg(debug_assertions)]
         self.arm_scroll_probe();
 
-        let delta = event.delta.pixel_delta(self.line_height);
+        let delta = event.delta.pixel_delta(self.line_height, self.grid_size());
         let delta_y = if event.modifiers.shift && delta.y == gpui::Pixels::ZERO {
             delta.x
         } else {
@@ -1760,7 +1777,9 @@ impl TerminalView {
         }
         self.scroll_overrides_program = event.modifiers.shift;
         let kind = match event.delta {
-            gpui::ScrollDelta::Lines(_) => paneflow_scroll::InputKind::Notch,
+            gpui::ScrollDelta::Lines(_) | gpui::ScrollDelta::Pages(_) => {
+                paneflow_scroll::InputKind::Notch
+            }
             gpui::ScrollDelta::Pixels(_) => paneflow_scroll::InputKind::Precise,
         };
         let phase = match event.touch_phase {
@@ -1866,8 +1885,19 @@ impl TerminalView {
         }
     }
 
+    fn grid_size(&self) -> gpui::Size<gpui::Pixels> {
+        let metrics = self.terminal.session_backend().grid_metrics();
+        gpui::size(
+            self.cell_width * metrics.columns as f32,
+            self.line_height * metrics.screen_lines as f32,
+        )
+    }
+
     fn take_app_scroll_lines(&mut self, event: &ScrollEvent) -> Option<i32> {
-        let delta_y = event.delta.pixel_delta(self.line_height).y;
+        let delta_y = event
+            .delta
+            .pixel_delta(self.line_height, self.grid_size())
+            .y;
         self.app_scroll_remainder =
             (self.app_scroll_remainder + delta_y / self.line_height).clamp(-500.0, 500.0);
         let lines = self.app_scroll_remainder as i32;

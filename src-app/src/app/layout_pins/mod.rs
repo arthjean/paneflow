@@ -1,3 +1,4 @@
+use gpui::TestBackgroundExecutorExt as _;
 mod accounts;
 mod activity;
 mod create_close;
@@ -150,9 +151,9 @@ pub(super) fn perform(
     });
     let deadline = Instant::now() + IPC_WAIT;
     loop {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if let Ok(answer) = answered.try_recv() {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             return answer;
         }
         assert!(
@@ -171,40 +172,40 @@ pub(crate) fn assert_isolated_home() {
     );
 }
 
-pub(crate) struct Rig<'a> {
-    pub(crate) cx: &'a mut VisualTestContext,
+pub(crate) struct Rig {
+    pub(crate) cx: VisualTestContext,
     pub(crate) app: Entity<PaneFlowApp>,
     host: FakeHost,
     names: Vec<(SessionId, String)>,
     log: Vec<HostRequest>,
 }
 
-impl<'a> Rig<'a> {
-    pub(crate) fn mount(cx: &'a mut TestAppContext) -> Self {
+impl Rig {
+    pub(crate) fn mount(cx: &mut TestAppContext) -> Self {
         forget_the_previous_pin();
         let mut rig = Self::mount_with(cx, FakeHost::default(), Startup::Conformance);
         rig.log.clear();
         rig
     }
 
-    pub(super) fn mount_rendered(cx: &'a mut TestAppContext) -> Self {
+    pub(super) fn mount_rendered(cx: &mut TestAppContext) -> Self {
         forget_the_previous_pin();
         Self::mount_window(cx, FakeHost::default(), Startup::Conformance, true)
     }
 
-    pub(super) fn mount_with_the_default_layout(cx: &'a mut TestAppContext) -> Self {
+    pub(super) fn mount_with_the_default_layout(cx: &mut TestAppContext) -> Self {
         forget_the_previous_pin();
         let path = paneflow_config::loader::config_path().expect("a config path");
         std::fs::remove_file(path).expect("the config is removed");
         Self::mount_window(cx, FakeHost::default(), Startup::Conformance, true)
     }
 
-    fn mount_with(cx: &'a mut TestAppContext, host: FakeHost, startup: Startup) -> Self {
+    fn mount_with(cx: &mut TestAppContext, host: FakeHost, startup: Startup) -> Self {
         Self::mount_window(cx, host, startup, false)
     }
 
     fn mount_window(
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         host: FakeHost,
         startup: Startup,
         render: bool,
@@ -218,10 +219,10 @@ impl<'a> Rig<'a> {
         let (app, cx) = if render {
             cx.add_window_view(|_, cx| PaneFlowApp::start(startup, cx))
         } else {
-            let cx = cx.add_empty_window();
+            let mut cx = cx.add_empty_window();
             (cx.new(|cx| PaneFlowApp::start(startup, cx)), cx)
         };
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let mut rig = Self {
             cx,
             app,
@@ -234,7 +235,7 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn mount_restored(
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         state: &SessionState,
         names: Vec<(SessionId, String)>,
     ) -> Self {
@@ -242,7 +243,7 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn mount_restored_with_seen(
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         state: &SessionState,
         names: Vec<(SessionId, String)>,
         seen: &[u8],
@@ -251,7 +252,7 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn mount_restored_on(
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         state: &SessionState,
         names: Vec<(SessionId, String)>,
         host: FakeHost,
@@ -259,15 +260,12 @@ impl<'a> Rig<'a> {
         Self::mount_restored_from(cx, state, names, host, None, false)
     }
 
-    pub(super) fn mount_restored_rendered(
-        cx: &'a mut TestAppContext,
-        state: &SessionState,
-    ) -> Self {
+    pub(super) fn mount_restored_rendered(cx: &mut TestAppContext, state: &SessionState) -> Self {
         Self::mount_restored_from(cx, state, Vec::new(), FakeHost::default(), None, true)
     }
 
     fn mount_restored_from(
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         state: &SessionState,
         names: Vec<(SessionId, String)>,
         host: FakeHost,
@@ -297,7 +295,7 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn mount_restored_beside<S>(
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         state: &SessionState,
         names: Vec<(SessionId, String)>,
         host: FakeHost,
@@ -381,20 +379,33 @@ impl<'a> Rig<'a> {
         let result = self
             .cx
             .update(|window, cx| app.update(cx, |app, cx| f(app, window, cx)));
-        self.cx.run_until_parked();
-        self.sync();
+        self.cx.run_until_parked_with_frame();
+        if !self.has_quit() {
+            self.sync();
+        }
         result
     }
 
+    pub(super) fn on_the_app<R>(
+        &self,
+        f: impl FnOnce(&mut PaneFlowApp, &mut Context<PaneFlowApp>) -> R,
+    ) -> R {
+        TestAppContext::update(&self.cx, |cx| self.app.update(cx, f))
+    }
+
+    pub(super) fn has_quit(&self) -> bool {
+        self.cx.windows().is_empty()
+    }
+
     pub(super) fn shut_the_app_down(&mut self) {
-        TestAppContext::update(self.cx, gpui::App::shutdown);
+        TestAppContext::update(&self.cx, gpui::App::shutdown);
     }
 
     pub(super) fn emit(&mut self, pane: &str, event: PaneEvent) {
         let pane = self.pane(pane);
         self.cx
             .update(|_, cx| pane.update(cx, |_, cx| cx.emit(event)));
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.sync();
     }
 
@@ -411,7 +422,7 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn perform(&mut self, action: &str, args: Value) -> Result<Value, String> {
-        let answer = perform(self.cx, action, args);
+        let answer = perform(&mut self.cx, action, args);
         self.sync();
         answer
     }
@@ -424,7 +435,7 @@ impl<'a> Rig<'a> {
                 pane.read(cx).focus_handle(cx).focus(window, cx);
             }
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn sync(&mut self) {
@@ -504,7 +515,7 @@ impl<'a> Rig<'a> {
             let handle = pane.read(cx).focus_handle(cx);
             handle.focus(window, cx);
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     pub(super) fn focused(&mut self) -> Option<String> {

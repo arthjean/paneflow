@@ -483,7 +483,8 @@ mod tests {
 
     #[gpui::test]
     fn a_shaped_line_maps_carets_through_the_expansion(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _cx| {
             let text = SharedString::from("a\tb".to_string());
             let line = TabExpandedLine::shape(&text, px(14.), &[run(3, 1.)], window.text_system());
@@ -553,7 +554,8 @@ mod tests {
     fn recoloring_a_line_with_new_token_boundaries_reuses_its_glyph_layout(
         cx: &mut TestAppContext,
     ) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _cx| {
             let text = SharedString::from("const answer = 42;".to_string());
             let lexical = [colored(5, 0.1), colored(13, 0.5)];
@@ -574,7 +576,8 @@ mod tests {
 
     #[gpui::test]
     fn every_glyph_of_a_ten_thousand_byte_line_takes_its_run_color(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _cx| {
             let mut text = String::from("const ");
             while text.len() < 10_001 {
@@ -609,7 +612,8 @@ mod tests {
 
     #[gpui::test]
     fn a_glyph_after_a_tab_takes_the_color_of_its_buffer_run(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _cx| {
             let text = SharedString::from("	if x".to_string());
             let runs = [colored(1, 0.0), colored(2, 0.2), colored(2, 0.6)];
@@ -621,7 +625,8 @@ mod tests {
 
     #[gpui::test]
     fn a_run_with_a_background_keeps_gpui_decoration_painting(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
+        let window = &mut window;
         window.update(|window, _cx| {
             let text = SharedString::from("abc".to_string());
             let mut run = colored(3, 0.4);

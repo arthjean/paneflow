@@ -30,11 +30,11 @@ pub(crate) fn frames_rendered(cx: &mut VisualTestContext, watched: &[WatchedView
     let mut frames_with_render = vec![0; watched.len()];
     for _ in 0..GUARD_FRAMES {
         let before: Vec<usize> = watched.iter().map(|view| view.renders.get()).collect();
-        cx.executor().advance_clock(GUARD_FRAME_STEP);
+        cx.advance_clock(GUARD_FRAME_STEP);
         cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for (index, view) in watched.iter().enumerate() {
             if view.renders.get() > before[index] {
                 frames_with_render[index] += 1;
@@ -119,7 +119,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let watched = WatchedView::new("LoopingReader");
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let watched = watched.clone();
             move |_, cx| {
                 let ticker = cx.new(|_| Ticker);
@@ -133,14 +133,15 @@ mod tests {
                 }
             }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert_no_redraw_loop(cx, &[watched]);
     }
 
     #[gpui::test]
     fn a_settled_cached_view_passes_the_guard(cx: &mut TestAppContext) {
         let watched = WatchedView::new("QuietReader");
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let watched = watched.clone();
             move |_, cx| {
                 let ticker = cx.new(|_| Ticker);
@@ -150,7 +151,8 @@ mod tests {
                 }
             }
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert_no_redraw_loop(cx, std::slice::from_ref(&watched));
         assert_eq!(watched.renders.get(), 1);
     }

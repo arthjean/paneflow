@@ -463,7 +463,8 @@ mod tests {
 
     #[gpui::test]
     fn panes_across_covers_inactive_tabs_and_counts_a_zoomed_pane_once(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let (active, zoomed, hidden, other) =
             (test_pane(cx), test_pane(cx), test_pane(cx), test_pane(cx));
         let first = Workspace::restored_with_id(
@@ -495,7 +496,8 @@ mod tests {
         use crate::agent_launcher::TerminalAgent;
         use crate::ai_types::{AgentSession, AgentState};
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut source = test_workspace(cx);
         let mut dest = test_workspace(cx);
         let agent = |surface: u64| {
@@ -529,7 +531,8 @@ mod tests {
 
     #[gpui::test]
     fn workspace_keeps_one_tab_when_the_last_one_is_projected_away(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut ws = test_workspace(cx);
         assert_eq!(ws.tab_count(), 1);
 
@@ -546,7 +549,8 @@ mod tests {
 
     #[gpui::test]
     fn projected_tabs_show_the_given_tab_and_clamp_an_index_past_the_end(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut ws = test_workspace(cx);
         let mut tabs = ws.take_tabs();
         tabs.push(Tab::new("second", None));
@@ -569,7 +573,8 @@ mod tests {
 
     #[gpui::test]
     fn zoom_is_per_tab(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut ws = test_workspace(cx);
         let pane = ws.active_tab().root.as_ref().unwrap().first_leaf().unwrap();
         let first_tab = ws.active_tab_idx();
@@ -588,7 +593,8 @@ mod tests {
 
     #[gpui::test]
     fn can_open_tab_reports_the_cap_before_a_move_detaches_anything(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut ws = test_workspace(cx);
         assert!(ws.can_open_tab());
         let mut tabs = ws.take_tabs();
@@ -629,7 +635,8 @@ mod tests {
 
     #[gpui::test]
     fn a_workspace_holding_a_pane_is_not_an_empty_shell(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let ws = test_workspace(cx);
 
         assert!(!ws.is_empty_shell());
@@ -637,7 +644,8 @@ mod tests {
 
     #[gpui::test]
     fn a_workspace_whose_last_tab_closes_stays_folded_until_a_tab_opens(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut ws = test_workspace(cx);
         assert!(ws.sidebar_open(), "a workspace with a tab starts unfolded");
 

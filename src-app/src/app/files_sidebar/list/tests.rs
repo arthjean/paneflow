@@ -56,10 +56,8 @@ impl Render for FilesListHarness {
     }
 }
 
-fn harness(
-    cx: &mut TestAppContext,
-) -> (gpui::Entity<FilesListHarness>, &mut gpui::VisualTestContext) {
-    let (view, cx) = cx.add_window_view(|_, _| FilesListHarness {
+fn harness(cx: &mut TestAppContext) -> (gpui::Entity<FilesListHarness>, gpui::VisualTestContext) {
+    let (view, mut cx) = cx.add_window_view(|_, _| FilesListHarness {
         row_count: ROW_COUNT,
         scroll: UniformListScrollHandle::new(),
         ranges: Rc::default(),
@@ -67,20 +65,22 @@ fn harness(
     });
     cx.simulate_resize(size(px(300.), ROW_HEIGHT * VIEWPORT_ROWS + px(8.)));
     cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        window.simulate_mouse_move(point(px(350.), px(0.)), cx);
+        window.draw(cx);
+        window.dispatch_mouse_move(point(px(350.), px(0.)), cx);
     });
     (view, cx)
 }
 
 #[gpui::test]
 fn files_list_hover_builds_only_viewport_rows(cx: &mut TestAppContext) {
-    let (view, cx) = harness(cx);
+    let (view, mut cx) = harness(cx);
+    let cx = &mut cx;
     let ranges = view.read_with(cx, |view, _| view.ranges.clone());
     for row in [1, 3, 8, 2, 7] {
         ranges.borrow_mut().clear();
         let position = point(px(150.), px(4.) + ROW_HEIGHT * row + ROW_HEIGHT / 2.);
-        cx.update(|window, cx| window.simulate_mouse_move(position, cx));
+        cx.update(|window, cx| window.dispatch_mouse_move(position, cx));
+        cx.run_frame();
         let requests = ranges.borrow();
         assert!(
             !requests.is_empty(),
@@ -101,7 +101,8 @@ fn files_list_hover_builds_only_viewport_rows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn files_list_scroll_preserves_row_targets_and_clamps_after_shrink(cx: &mut TestAppContext) {
-    let (view, cx) = harness(cx);
+    let (view, mut cx) = harness(cx);
+    let cx = &mut cx;
     let (scroll, ranges, clicked) = view.read_with(cx, |view, _| {
         (
             view.scroll.clone(),
@@ -114,6 +115,7 @@ fn files_list_scroll_preserves_row_targets_and_clamps_after_shrink(cx: &mut Test
         scroll.scroll_to_item(ROW_COUNT - 1, ScrollStrategy::Bottom);
         cx.notify();
     });
+    cx.run_frame();
     assert!(ranges.borrow().iter().any(|range| range.end == ROW_COUNT));
     cx.simulate_click(
         point(
@@ -129,6 +131,7 @@ fn files_list_scroll_preserves_row_targets_and_clamps_after_shrink(cx: &mut Test
         view.row_count = 3;
         cx.notify();
     });
+    cx.run_frame();
     assert!(ranges.borrow().contains(&(0..3)));
     assert!(ranges.borrow().iter().all(|range| range.end <= 3));
     cx.simulate_click(

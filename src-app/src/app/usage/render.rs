@@ -413,5 +413,6 @@ pub(crate) fn focus_ring(radius: gpui::Pixels, ui: ColorPalette) -> AnyElement {
 }
 
 pub(super) fn tabular_numerals() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+    const TABULAR: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"tnum");
+    gpui::FontFeatures::new([(TABULAR, 1)])
 }

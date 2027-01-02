@@ -137,7 +137,8 @@ mod tests {
 
     #[gpui::test]
     fn any_record_goes_to_the_host(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        let (view, mut cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        let cx = &mut cx;
         view.update(cx, |view, cx| {
             view.plan_program_resume(
                 true,

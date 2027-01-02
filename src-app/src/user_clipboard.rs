@@ -44,9 +44,15 @@ impl Record {
 
 #[expect(clippy::disallowed_methods)]
 fn write(cx: &App, item: ClipboardItem) {
-    cx.write_to_clipboard(item);
+    cx.write_clipboard(gpui::ClipboardKind::Standard, item);
     #[cfg(test)]
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+#[cfg(target_os = "linux")]
+#[expect(clippy::disallowed_methods)]
+pub(crate) fn copy_to_primary(cx: &App, item: ClipboardItem) {
+    cx.write_clipboard(gpui::ClipboardKind::Primary, item);
 }
 
 pub(crate) fn copy(cx: &App, item: ClipboardItem) {

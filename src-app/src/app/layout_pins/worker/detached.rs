@@ -4,21 +4,21 @@ use super::*;
 use crate::app::close_policy::CloseTarget;
 use crate::app::sidebar::detached::{DetachedAction, DetachedAt};
 
-fn painted(rig: &mut Rig<'_>, selector: String) -> Option<gpui::Bounds<gpui::Pixels>> {
+fn painted(rig: &mut Rig, selector: String) -> Option<gpui::Bounds<gpui::Pixels>> {
     let selector: &'static str = Box::leak(selector.into_boxed_str());
-    rig.cx.update(|window, cx| window.draw(cx).clear(cx));
+    rig.cx.update(|window, cx| window.draw(cx));
     rig.cx.debug_bounds(selector)
 }
 
-fn click(rig: &mut Rig<'_>, selector: String) {
+fn click(rig: &mut Rig, selector: String) {
     let target = painted(rig, selector.clone())
         .unwrap_or_else(|| panic!("{selector} is painted"))
         .center();
     rig.cx.simulate_click(target, Modifiers::none());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn mount_with_two_panes(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>, Running, u64) {
+fn mount_with_two_panes(cx: &mut TestAppContext) -> (PathBuf, Rig, Running, u64) {
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let server = open_alpha(&home);
@@ -30,14 +30,14 @@ fn mount_with_two_panes(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>, Running, 
     (home, rig, server, b)
 }
 
-fn detach(rig: &mut Rig<'_>, home: &Path, surface: u64) {
+fn detach(rig: &mut Rig, home: &Path, surface: u64) {
     call(home, "surface.detach", json!({"surface_id": surface}));
     pump(rig, "the terminal leaving its tab", |app| {
         settled(app) && shown_panes(app) == 1
     });
 }
 
-fn detached_names(rig: &mut Rig<'_>) -> Vec<String> {
+fn detached_names(rig: &mut Rig) -> Vec<String> {
     rig.cx.update(|_, cx| {
         let detached = rig.app.read(cx).detached_terminals(0, cx);
         detached.into_iter().map(|held| held.name).collect()
@@ -133,11 +133,11 @@ fn pin_a_detached_terminal_whose_program_ends_says_so(cx: &mut TestAppContext) {
             {"op": "bind_session", "surface": surface, "session": session},
         ]}),
     );
-    let ended = |rig: &mut Rig<'_>, wanted: bool| {
+    let ended = |rig: &mut Rig, wanted: bool| {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            rig.cx.executor().advance_clock(Duration::from_millis(250));
-            rig.cx.run_until_parked();
+            rig.cx.advance_clock(Duration::from_millis(250));
+            rig.cx.run_until_parked_with_frame();
             rig.act(|app, _, cx| {
                 app.process_layout_client(cx);
                 app.process_host_agent_frames(cx);
@@ -201,7 +201,7 @@ fn pin_closing_a_workspace_names_its_detached_terminals_first(cx: &mut TestAppCo
     let (home, mut rig, server, b) = mount_with_two_panes(cx);
     call(&home, "workspace.create", json!({"name": "beta"}));
     detach(&mut rig, &home, b);
-    let close_alpha = |rig: &mut Rig<'_>| {
+    let close_alpha = |rig: &mut Rig| {
         rig.act(|app, window, cx| {
             let alpha = app.workspaces.iter().position(|ws| ws.title == "alpha");
             app.request_close(
@@ -225,15 +225,18 @@ fn pin_closing_a_workspace_names_its_detached_terminals_first(cx: &mut TestAppCo
     rig.cx.simulate_keystrokes("enter");
     let deadline = Instant::now() + PATIENCE;
     while server_view(&home).state.workspaces.len() == 2 {
-        rig.cx.executor().advance_clock(Duration::from_millis(250));
-        rig.cx.run_until_parked();
+        rig.cx.advance_clock(Duration::from_millis(250));
+        rig.cx.run_until_parked_with_frame();
         rig.act(|app, _, cx| app.process_layout_client(cx));
         assert!(Instant::now() < deadline, "alpha never closed");
     }
     assert_converged(&mut rig, &home);
     assert_eq!(rig.workspaces(), ["*beta"]);
 
-    rig.act(|app, window, cx| app.request_close(CloseTarget::Workspace(0), Some(window), cx));
+    rig.act(|app, window, cx| {
+        app.session_exit_pending = true;
+        app.request_close(CloseTarget::Workspace(0), Some(window), cx)
+    });
     pump(
         &mut rig,
         "beta, with nothing detached, closing at once",
@@ -280,7 +283,7 @@ fn pin_the_window_names_the_programs_of_a_layout_set_aside(cx: &mut TestAppConte
     );
     let notice = rig
         .app
-        .read_with(rig.cx, |app, _| {
+        .read_with(&rig.cx, |app, _| {
             app.set_aside_dialog
                 .shown()
                 .map(|notice| notice.told.clone())
@@ -293,17 +296,18 @@ fn pin_the_window_names_the_programs_of_a_layout_set_aside(cx: &mut TestAppConte
     assert!(notice.resume.is_some(), "{notice:?}");
     assert!(painted(&mut rig, "set-aside-programs".to_string()).is_some());
     click(&mut rig, "set-aside-copy".to_string());
-    let copied = rig
-        .cx
-        .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    let copied = rig.cx.update(|_, cx| {
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|item| item.text())
+    });
     assert_eq!(copied, Some(kept));
     rig.cx.simulate_keystrokes("escape");
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(painted(&mut rig, "set-aside-dialog".to_string()).is_none());
     finish(&mut rig, server);
 }
 
-fn leave_no_pane_to_stop(rig: &mut Rig<'_>) {
+fn leave_no_pane_to_stop(rig: &mut Rig) {
     rig.act(|app, _, cx| {
         for stand_in in app.attached_terminals(cx) {
             stand_in.update(cx, |view, _| {
@@ -343,10 +347,15 @@ fn pin_quitting_leaves_the_server_and_a_detached_terminal_running(cx: &mut TestA
         assert_eq!(app.cached_config.on_quit, None);
         app.request_quit_checked(cx);
     });
-    pump(&mut rig, "the end of the quit", |app| {
-        assert!(app.quit_dialog.is_none(), "the window asks before it quits");
-        !app.session_exit_pending
-    });
+    let deadline = Instant::now() + PATIENCE;
+    while !rig.has_quit() {
+        rig.on_the_app(|app, _| {
+            assert!(app.quit_dialog.is_none(), "the window asks before it quits");
+        });
+        assert!(Instant::now() < deadline, "the quit never ends");
+        std::thread::sleep(Duration::from_millis(5));
+        rig.cx.run_until_parked_with_frame();
+    }
     let status = call(&home, "server.status", json!({}));
     assert_eq!(status["session_count"], 1, "{status}");
     let kept = server
@@ -376,7 +385,7 @@ fn pin_the_other_workspaces_close_once_their_question_is_answered(cx: &mut TestA
         app.workspaces.len() == 3
     });
     let question = || "close-other-workspaces".to_string();
-    let ask = |rig: &mut Rig<'_>| {
+    let ask = |rig: &mut Rig| {
         rig.act(|app, window, cx| {
             let beta = app.workspaces.iter().position(|ws| ws.title == "beta");
             let action = crate::app::sidebar::context_menu::WorkspaceMenuAction::CloseOthers;
@@ -394,8 +403,8 @@ fn pin_the_other_workspaces_close_once_their_question_is_answered(cx: &mut TestA
     rig.cx.simulate_keystrokes("enter");
     let deadline = Instant::now() + PATIENCE;
     while server_view(&home).state.workspaces.len() > 1 {
-        rig.cx.executor().advance_clock(Duration::from_millis(250));
-        rig.cx.run_until_parked();
+        rig.cx.advance_clock(Duration::from_millis(250));
+        rig.cx.run_until_parked_with_frame();
         rig.act(|app, _, cx| app.process_layout_client(cx));
         assert!(Instant::now() < deadline, "the others never closed");
     }

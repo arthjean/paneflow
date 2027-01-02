@@ -319,9 +319,12 @@ impl CodeView {
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
-            return;
-        };
+        if let Some(item) = cx.read_clipboard(gpui::ClipboardKind::Standard) {
+            self.paste_item(&item, cx);
+        }
+    }
+
+    pub(super) fn paste_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
         let Some(text) = item.text() else {
             return;
         };
@@ -444,6 +447,7 @@ fn shift_offset(offset: usize, deltas: &[(usize, isize)]) -> usize {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use gpui::TestBackgroundExecutorExt as _;
 
     use super::super::tests::*;
     use super::*;
@@ -452,7 +456,8 @@ mod tests {
 
     #[gpui::test]
     fn typing_replaces_the_live_selection(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "hello world\n");
+        let (view, mut cx) = view(cx, "hello world\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection { anchor: 0, head: 5 };
@@ -470,7 +475,8 @@ mod tests {
     async fn shortening_the_longest_line_refreshes_horizontal_extent_off_thread(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = view(cx, "the longest line\nshort\n");
+        let (view, mut cx) = view(cx, "the longest line\nshort\n");
+        let cx = &mut cx;
         cx.executor().allow_parking();
 
         view.update(cx, |view, cx| {
@@ -486,7 +492,7 @@ mod tests {
             );
         });
         for _ in 0..100 {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if view.update(cx, |view, _cx| {
                 view.document().expect("document").longest_line_columns() == 5
             }) {
@@ -503,7 +509,8 @@ mod tests {
     #[gpui::test]
     fn backspace_removes_a_whole_composed_emoji(cx: &mut TestAppContext) {
         let emoji = "\u{1F44D}\u{1F3FD}";
-        let (view, cx) = view(cx, &format!("ok{emoji}\n"));
+        let (view, mut cx) = view(cx, &format!("ok{emoji}\n"));
+        let cx = &mut cx;
         let end = 2 + emoji.len();
 
         view.update_in(cx, |view, window, cx| {
@@ -522,7 +529,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_repeats_the_row_indentation(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "fn main() {\n    let x = 1;\n}\n");
+        let (view, mut cx) = view(cx, "fn main() {\n    let x = 1;\n}\n");
+        let cx = &mut cx;
         let at = "fn main() {\n    let x = 1;".len();
 
         view.update_in(cx, |view, window, cx| {
@@ -551,8 +559,9 @@ mod tests {
             indent: IndentUnit::Spaces(4),
             stamp: None,
         }));
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(move |_window, cx| CodeView::with_state(path, state, None, cx));
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.replace_text_in_range(None, "x", window, cx);
@@ -573,7 +582,8 @@ mod tests {
 
     #[gpui::test]
     fn undo_on_a_read_only_document_is_refused_visibly(cx: &mut TestAppContext) {
-        let (dir, view, cx) = file_view(cx, "one\ntwo\n", false);
+        let (dir, view, mut cx) = file_view(cx, "one\ntwo\n", false);
+        let cx = &mut cx;
         let path = dir.path().join("main.rs");
 
         view.update(cx, |view, _cx| {
@@ -607,14 +617,15 @@ mod tests {
 
     #[gpui::test]
     fn undo_keeps_the_highlighting_a_fresh_parse_would_give(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        let (view, mut cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(16);
             view.replace_text_in_range(None, "xyz", window, cx);
             view.undo(&CeUndo, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         view.update(cx, |view, _cx| {
             let (doc, live) = view.state.editable().expect("document and highlighter");
@@ -640,7 +651,8 @@ mod tests {
 
     #[gpui::test]
     fn keystrokes_group_until_the_caret_moves(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "\n");
+        let (view, mut cx) = view(cx, "\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             for letter in ["a", "b", "c"] {
@@ -671,7 +683,8 @@ mod tests {
 
     #[gpui::test]
     fn undo_restores_the_selection_the_edit_replaced(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "hello world\n");
+        let (view, mut cx) = view(cx, "hello world\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection {
@@ -690,11 +703,15 @@ mod tests {
 
     #[gpui::test]
     fn a_multi_line_paste_is_one_undo_step(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "start\n");
+        let (view, mut cx) = view(cx, "start\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(6);
-            cx.write_to_clipboard(ClipboardItem::new_string("one\r\ntwo\r\nthree".to_string()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("one\r\ntwo\r\nthree".to_string()),
+            );
             view.paste_action(&CePaste, window, cx);
             assert_eq!(text_of(view), "start\none\ntwo\nthree");
             assert_eq!(
@@ -710,12 +727,14 @@ mod tests {
 
     #[gpui::test]
     fn a_paste_is_sanitized_before_insertion(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "\n");
+        let (view, mut cx) = view(cx, "\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                "let x = 1;\u{202E}\u{0007}\u{200B}".to_string(),
-            ));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("let x = 1;\u{202E}\u{0007}\u{200B}".to_string()),
+            );
             view.paste_action(&CePaste, window, cx);
         });
 
@@ -725,14 +744,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_paste_from_the_system_is_sanitized_before_insertion(cx: &mut TestAppContext) {
+        let (view, mut cx) = view(cx, "\n");
+        view.update_in(&mut cx, |view, window, cx| {
+            let pasted = ClipboardItem::new_string("one\r\ntwo\u{202E}\u{0007}".to_string());
+            gpui::EntityInputHandler::paste(view, pasted, window, cx);
+            assert_eq!(text_of(view), "one\ntwo\n");
+        });
+    }
+
+    #[gpui::test]
     fn copy_with_no_selection_takes_the_whole_row(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "first\nsecond\n");
+        let (view, mut cx) = view(cx, "first\nsecond\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(8);
             view.copy(&CeCopy, window, cx);
             let clipped = cx
-                .read_from_clipboard()
+                .read_clipboard(gpui::ClipboardKind::Standard)
                 .and_then(|item| item.text())
                 .unwrap_or_default();
             assert_eq!(clipped, "second\n");
@@ -742,7 +772,8 @@ mod tests {
 
     #[gpui::test]
     fn tab_and_shift_tab_shift_every_touched_row(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "one\ntwo\nthree\n");
+        let (view, mut cx) = view(cx, "one\ntwo\nthree\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection { anchor: 0, head: 8 };
@@ -788,7 +819,8 @@ mod tests {
     fn undo_and_redo_of_grouped_keystrokes_keep_layer_1_equal_to_a_fresh_open(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        let (view, mut cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(16);
@@ -833,7 +865,8 @@ mod tests {
     fn a_keystroke_that_comments_out_the_file_leaves_its_tail_to_the_idle_scan(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = view(cx, &rows_of_code(20_000));
+        let (view, mut cx) = view(cx, &rows_of_code(20_000));
+        let cx = &mut cx;
 
         view.update_in(cx, |view, window, cx| {
             view.selection = CodeSelection::at(0);
@@ -848,7 +881,7 @@ mod tests {
                 "the rows keep their shifted runs"
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         view.update(cx, |view, _cx| {
             let (doc, live) = view.state.editable().expect("document and highlighter");

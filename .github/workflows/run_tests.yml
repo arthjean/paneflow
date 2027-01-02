@@ -427,14 +427,14 @@ jobs:
           echo "macOS SDK path: $SDK_PATH"
 
           if ! xcrun --find metal >/dev/null 2>&1; then
-            echo "::error::Metal compiler (xcrun --find metal) not available - the Metal Developer Tools component is missing from this Xcode install. gpui_macos compiles .metal shaders and will fail without it."
+            echo "::error::Metal compiler (xcrun --find metal) not available - the Metal Developer Tools component is missing from this Xcode install. gpui_renderer_metal compiles .metal shaders and will fail without it."
             exit 1
           fi
           echo "Metal compiler: $(xcrun --find metal)"
 
           METAL_HEADERS="$SDK_PATH/System/Library/Frameworks/Metal.framework/Headers"
           if [ ! -d "$METAL_HEADERS" ]; then
-            echo "::error::Metal framework headers not found at $METAL_HEADERS. gpui_macos Objective-C bridging will fail with header-not-found errors."
+            echo "::error::Metal framework headers not found at $METAL_HEADERS. gpui_renderer_metal will fail with header-not-found errors."
             exit 1
           fi
           echo "Metal framework headers: $METAL_HEADERS"

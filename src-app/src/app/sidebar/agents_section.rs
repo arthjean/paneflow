@@ -2062,8 +2062,8 @@ mod tests {
         rows: Vec<AgentRow>,
         section: AgentsSection,
         height: f32,
-    ) -> (gpui::Entity<ResizeHarness>, &mut gpui::VisualTestContext) {
-        let (view, cx) = cx.add_window_view(move |_, cx| ResizeHarness {
+    ) -> (gpui::Entity<ResizeHarness>, gpui::VisualTestContext) {
+        let (view, mut cx) = cx.add_window_view(move |_, cx| ResizeHarness {
             rows,
             section,
             tree: ScrollHandle::new(),
@@ -2072,13 +2072,13 @@ mod tests {
             persists: 0,
             leaves: 0,
         });
-        redraw(cx);
-        redraw(cx);
+        redraw(&mut cx);
+        redraw(&mut cx);
         (view, cx)
     }
 
     fn redraw(cx: &mut gpui::VisualTestContext) {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
     }
 
     fn section_height(cx: &mut gpui::VisualTestContext) -> gpui::Pixels {
@@ -2090,12 +2090,13 @@ mod tests {
 
     #[gpui::test]
     fn the_handle_is_a_9_px_zone_on_the_section_top_edge_with_a_1_px_rule(cx: &mut TestAppContext) {
-        let (_, cx) = resize_harness(
+        let (_, mut cx) = resize_harness(
             cx,
             ranked_rows(&[AgentRank::Working; 3]),
             AgentsSection::default(),
             800.,
         );
+        let cx = &mut cx;
         let section = cx.debug_bounds("agents-section").expect("section");
         let handle = cx.debug_bounds("agents-resize").expect("handle");
         let rule = cx.debug_bounds("agents-resize-line").expect("rule");
@@ -2112,14 +2113,17 @@ mod tests {
             height: Some(300.),
             collapsed: true,
         });
-        let (_, cx) = resize_harness(cx, ranked_rows(&[AgentRank::Working; 3]), collapsed, 800.);
+        let (_, mut cx) =
+            resize_harness(cx, ranked_rows(&[AgentRank::Working; 3]), collapsed, 800.);
+        let cx = &mut cx;
         assert!(cx.debug_bounds("agents-resize").is_none());
         assert_eq!(section_height(cx), px(30.));
     }
 
     #[gpui::test]
     fn an_empty_section_has_no_handle(cx: &mut TestAppContext) {
-        let (_, cx) = resize_harness(cx, Vec::new(), AgentsSection::default(), 800.);
+        let (_, mut cx) = resize_harness(cx, Vec::new(), AgentsSection::default(), 800.);
+        let cx = &mut cx;
         assert!(cx.debug_bounds("agents-resize").is_none());
         assert!(cx.debug_bounds("agents-section").is_none());
     }
@@ -2128,12 +2132,13 @@ mod tests {
     fn dragging_the_handle_resizes_within_bounds_and_double_click_fits_the_content(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = resize_harness(
+        let (view, mut cx) = resize_harness(
             cx,
             ranked_rows(&[AgentRank::Working; 18]),
             AgentsSection::default(),
             800.,
         );
+        let cx = &mut cx;
         assert_eq!(section_height(cx), px(330.));
         let grip = cx.debug_bounds("agents-resize").expect("handle").center();
 
@@ -2205,12 +2210,13 @@ mod tests {
 
     #[gpui::test]
     fn the_focused_handle_answers_arrows_home_end_and_enter(cx: &mut TestAppContext) {
-        let (view, cx) = resize_harness(
+        let (view, mut cx) = resize_harness(
             cx,
             ranked_rows(&[AgentRank::Working; 18]),
             AgentsSection::default(),
             800.,
         );
+        let cx = &mut cx;
         let grip = cx.debug_bounds("agents-resize").expect("handle").center();
         cx.simulate_click(grip, Modifiers::default());
         redraw(cx);
@@ -2246,7 +2252,9 @@ mod tests {
             collapsed: false,
         });
         let short = 30. + 120. + 55. + 200.;
-        let (view, cx) = resize_harness(cx, ranked_rows(&[AgentRank::Working; 18]), chosen, short);
+        let (view, mut cx) =
+            resize_harness(cx, ranked_rows(&[AgentRank::Working; 18]), chosen, short);
+        let cx = &mut cx;
         assert_eq!(section_height(cx), px(200.));
         assert_eq!(cx.debug_bounds("tree").expect("tree").size.height, px(120.));
         assert_eq!(
@@ -2314,7 +2322,8 @@ mod tests {
 
     #[gpui::test]
     fn rows_carry_the_tab_title_workspace_runtime_and_their_rank_status(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let (mut first, first_surfaces) = workspace_with_agents(
             cx,
             1,
@@ -2414,7 +2423,8 @@ mod tests {
     fn every_space_scope_adds_the_other_spaces_after_the_active_one_and_names_them(
         cx: &mut TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let client_id = "550e8400-e29b-41d4-a716-446655440001";
         let client = paneflow_config::schema::SpaceId::parse(client_id).expect("space id");
         let declared = |all_spaces: bool| -> paneflow_config::schema::PaneFlowConfig {
@@ -2542,7 +2552,8 @@ mod tests {
     fn a_silent_session_shows_no_status_only_after_three_seconds_and_leaves_it_once_capable(
         cx: &mut TestAppContext,
     ) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let (mut workspace, surfaces) = workspace_with_agents(cx, 1, "paneflow", &["Docs nav"]);
         let started = Instant::now();
         let mut session = agent(
@@ -2616,7 +2627,8 @@ mod tests {
 
     #[gpui::test]
     fn the_tree_and_the_section_read_the_same_state_for_every_session(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let states = [
             AgentState::Thinking,
             AgentState::WaitingForInput,
@@ -2725,7 +2737,8 @@ mod tests {
 
     #[gpui::test]
     fn the_click_target_is_the_pane_and_surface_holding_the_session(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let (workspace, surfaces) = workspace_with_agents(cx, 1, "paneflow", &["a", "b"]);
         let second_terminal = cx.new(|cx| TerminalView::display_only_for_test(99, cx));
         let second_surface = second_terminal.read_with(cx, |view, _| view.surface_id());
@@ -2805,8 +2818,8 @@ mod tests {
         }
     }
 
-    type Harness<'a> = (
-        &'a mut gpui::VisualTestContext,
+    type Harness = (
+        gpui::VisualTestContext,
         Rc<RefCell<Vec<u64>>>,
         Rc<Cell<usize>>,
     );
@@ -2816,11 +2829,11 @@ mod tests {
         rows: Vec<AgentRow>,
         collapsed: bool,
         height: f32,
-    ) -> Harness<'_> {
+    ) -> Harness {
         let picks = Rc::new(RefCell::new(Vec::new()));
         let toggles = Rc::new(Cell::new(0));
         let (held_picks, held_toggles) = (picks.clone(), toggles.clone());
-        let (_view, cx) = cx.add_window_view(move |_, _| SectionHarness {
+        let (_view, mut cx) = cx.add_window_view(move |_, _| SectionHarness {
             rows,
             cursor: None,
             scroll: ScrollHandle::new(),
@@ -2831,14 +2844,14 @@ mod tests {
             picks,
             toggles,
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         (cx, held_picks, held_toggles)
     }
 
     fn sized_harness(
         cx: &mut TestAppContext,
         rows: Vec<AgentRow>,
-    ) -> (gpui::Entity<SectionHarness>, &mut gpui::VisualTestContext) {
+    ) -> (gpui::Entity<SectionHarness>, gpui::VisualTestContext) {
         cx.add_window_view(move |_, _| SectionHarness {
             rows,
             cursor: None,
@@ -2861,7 +2874,7 @@ mod tests {
             harness.width = width;
             cx.notify();
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         cx.debug_bounds("agent-title-1").expect("title").size.width
     }
 
@@ -2874,18 +2887,16 @@ mod tests {
 
     #[test]
     fn a_title_measured_by_the_platform_text_system_never_flips_at_its_fitting_edge() {
-        let mut cx = TestAppContext::build_with_text_system(
-            gpui::TestDispatcher::new(0),
-            None,
-            platform_text_system(),
-        );
+        let mut cx = TestAppContext::builder()
+            .with_text_system(platform_text_system())
+            .build();
         assert_a_barely_fitting_title_never_flips(&mut cx);
         cx.quit();
     }
 
     #[cfg(target_os = "macos")]
     fn platform_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new())
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -2898,7 +2909,8 @@ mod tests {
         let mut rows = ranked_rows(&[AgentRank::Idle]);
         rows[0].title = "Attention sidebar".to_string();
         rows[0].details.workspace = false;
-        let (view, cx) = sized_harness(cx, rows);
+        let (view, mut cx) = sized_harness(cx, rows);
+        let cx = &mut cx;
         let natural = title_width_at(&view, cx, WIDE);
         let mut truncating = 40.0f32;
         let mut fitting = WIDE;
@@ -2947,7 +2959,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Errored, AgentRank::Errored]);
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
 
         let section = cx.debug_bounds("agents-section").expect("section");
         let tree = cx.debug_bounds("tree").expect("tree");
@@ -3004,7 +3016,7 @@ mod tests {
     ) {
         let mut rows = ranked_rows(&[AgentRank::Working, AgentRank::Working, AgentRank::Idle]);
         rows[2].details.logo = false;
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
         let section = cx.debug_bounds("agents-section").expect("section");
         let logo_slot_edge =
             cx.debug_bounds("agent-row-1").expect("row 1").left() + px(SIDEBAR_ROW_PADDING_LEFT);
@@ -3074,7 +3086,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Idle]);
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
         let row = cx.debug_bounds("agent-row-1").expect("row 1");
         let logo = cx.debug_bounds("agent-logo-1").expect("logo");
         let title = cx.debug_bounds("agent-title-1").expect("title");
@@ -3116,7 +3128,7 @@ mod tests {
         rows[0].workspace = "a-workspace-name-far-longer-than-the-sidebar-row-can-show".to_string();
         rows[1].title =
             "A tab title far longer than the sidebar row can show on one line".to_string();
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
 
         let row = cx.debug_bounds("agent-row-1").expect("row 1");
         let title = cx.debug_bounds("agent-title-1").expect("title");
@@ -3181,7 +3193,7 @@ mod tests {
             3. * (24. + 32.) + 2. * 8.,
             "the row details never change the height"
         );
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
 
         let bare = cx.debug_bounds("agent-row-1").expect("row 1");
         let title = cx.debug_bounds("agent-title-1").expect("title");
@@ -3231,7 +3243,7 @@ mod tests {
         for row in &mut rows {
             row.details.loader.style = style;
         }
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
         let row = cx.debug_bounds("agent-row-1").expect("row 1");
         let status = cx.debug_bounds("agent-status-1").expect("status");
         assert_eq!(row.size.height, px(32.));
@@ -3259,7 +3271,8 @@ mod tests {
 
     #[gpui::test]
     fn no_field_declared_over_osc_7501_reaches_a_header_or_a_row(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let (mut workspace, surfaces) = workspace_with_agents(cx, 1, "paneflow", &["Docs nav"]);
         let mut session = agent(
             TerminalAgent::ClaudeCode,
@@ -3310,7 +3323,7 @@ mod tests {
         for tool in [TerminalAgent::ClaudeCode, TerminalAgent::Opencode] {
             let mut rows = ranked_rows(&[AgentRank::Blocked]);
             rows[0].tool = tool;
-            let (cx, _, _) = harness(cx, rows, false, 800.);
+            let (mut cx, _, _) = harness(cx, rows, false, 800.);
             let row = cx.debug_bounds("agent-row-1").expect("row 1");
             let logo = cx.debug_bounds("agent-logo-1").expect("badge");
             let title = cx.debug_bounds("agent-title-1").expect("title");
@@ -3333,7 +3346,8 @@ mod tests {
 
     #[gpui::test]
     fn the_sidebar_does_not_render_an_empty_agents_section(cx: &mut TestAppContext) {
-        let (view, cx) = sized_harness(cx, ranked_rows(&[AgentRank::Idle]));
+        let (view, mut cx) = sized_harness(cx, ranked_rows(&[AgentRank::Idle]));
+        let cx = &mut cx;
         redraw(cx);
         assert!(cx.debug_bounds("agents-section").is_some());
         assert!(cx.debug_bounds("agent-row-1").is_some());
@@ -3358,7 +3372,8 @@ mod tests {
 
     #[gpui::test]
     fn agent_presence_grows_and_shrinks_the_section_without_a_jump(cx: &mut TestAppContext) {
-        let (view, cx) = sized_harness(cx, Vec::new());
+        let (view, mut cx) = sized_harness(cx, Vec::new());
+        let cx = &mut cx;
         let mut presence = AgentsPresence::default();
         let start = Instant::now();
         let mut render = |rows, now, reduce_motion| {
@@ -3397,7 +3412,7 @@ mod tests {
     #[gpui::test]
     fn a_short_window_keeps_120_px_of_tree_and_the_header(cx: &mut TestAppContext) {
         let short = 30. + 120. + 55. + 100.;
-        let (cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Working; 10]), false, short);
+        let (mut cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Working; 10]), false, short);
         let tree = cx.debug_bounds("tree").expect("tree");
         let section = cx.debug_bounds("agents-section").expect("section");
         assert_eq!(tree.size.height, px(120.));
@@ -3414,7 +3429,7 @@ mod tests {
     #[gpui::test]
     fn a_collapsed_section_keeps_only_its_header(cx: &mut TestAppContext) {
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Working]);
-        let (cx, _, _) = harness(cx, rows, true, 800.);
+        let (mut cx, _, _) = harness(cx, rows, true, 800.);
         assert_eq!(
             cx.debug_bounds("agents-section")
                 .expect("section")
@@ -3428,7 +3443,7 @@ mod tests {
     #[gpui::test]
     fn clicking_a_row_picks_its_surface_and_the_header_toggles(cx: &mut TestAppContext) {
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Working]);
-        let (cx, picks, toggles) = harness(cx, rows, false, 800.);
+        let (mut cx, picks, toggles) = harness(cx, rows, false, 800.);
 
         let second = cx.debug_bounds("agent-row-2").expect("row 2");
         cx.simulate_click(second.center(), Modifiers::default());
@@ -3442,13 +3457,13 @@ mod tests {
 
     #[gpui::test]
     fn the_agents_disclosure_appears_on_hover_and_toggles_once(cx: &mut TestAppContext) {
-        let (cx, _, toggles) = harness(cx, ranked_rows(&[AgentRank::Working]), true, 800.);
+        let (mut cx, _, toggles) = harness(cx, ranked_rows(&[AgentRank::Working]), true, 800.);
         cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
         let header = cx.debug_bounds("agents-toggle").expect("header");
         assert!(cx.debug_bounds("agents-disclosure").is_none());
         cx.simulate_mouse_move(header.center(), None, Modifiers::default());
         crate::ui_primitives::squircle::take_continuous_fills();
-        redraw(cx);
+        redraw(&mut cx);
         assert!(
             crate::ui_primitives::squircle::take_continuous_fills()
                 .iter()
@@ -3468,7 +3483,7 @@ mod tests {
             row(1, AgentRank::NoStatus, AgentRowStatus::NoStatus),
             row(2, AgentRank::NoStatus, AgentRowStatus::Silent),
         ];
-        let (cx, _, _) = harness(cx, rows, false, 800.);
+        let (mut cx, _, _) = harness(cx, rows, false, 800.);
         let label = cx.debug_bounds("agent-no-status").expect("no status label");
         let first = cx.debug_bounds("agent-row-1").expect("row 1");
         assert!(first.contains(&label.center()));
@@ -3598,7 +3613,7 @@ mod tests {
         let second = a11y_node(&second);
         assert_eq!(
             (second.position_in_set(), second.size_of_set()),
-            (Some(2), Some(2)),
+            (Some(1), Some(2)),
             "a row is announced by its place within its own group"
         );
     }
@@ -3732,7 +3747,7 @@ mod tests {
         assert_eq!(groups.len(), 2);
         let scroll = ScrollHandle::new();
         let held = scroll.clone();
-        let (view, cx) = cx.add_window_view(move |_, _| SectionHarness {
+        let (view, mut cx) = cx.add_window_view(move |_, _| SectionHarness {
             rows,
             cursor: Some(12),
             scroll: held,
@@ -3743,12 +3758,13 @@ mod tests {
             picks: Rc::new(RefCell::new(Vec::new())),
             toggles: Rc::new(Cell::new(0)),
         });
+        let cx = &mut cx;
         let redraw = |cx: &mut gpui::VisualTestContext| {
             view.update(cx, |_, cx| cx.notify());
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx));
+            cx.update(|window, cx| window.draw(cx));
         };
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let section = cx.debug_bounds("agents-section").expect("section");
         let list_top = cx.debug_bounds("agents-header").expect("header").bottom();
         assert!(
@@ -3805,7 +3821,7 @@ mod tests {
     #[gpui::test]
     fn the_cursor_stays_on_its_agent_when_that_agent_changes_group(cx: &mut TestAppContext) {
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Working, AgentRank::Working]);
-        let (view, cx) = cx.add_window_view(move |_, _| SectionHarness {
+        let (view, mut cx) = cx.add_window_view(move |_, _| SectionHarness {
             rows,
             cursor: Some(3),
             scroll: ScrollHandle::new(),
@@ -3816,7 +3832,8 @@ mod tests {
             picks: Rc::new(RefCell::new(Vec::new())),
             toggles: Rc::new(Cell::new(0)),
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let cx = &mut cx;
+        cx.update(|window, cx| window.draw(cx));
         let working = cx.debug_bounds("agent-group-working").expect("Working");
         let row = cx.debug_bounds("agent-row-3").expect("row 3");
         assert!(row.top() > working.bottom());
@@ -3827,7 +3844,7 @@ mod tests {
             harness.rows[2].status = rank_status(AgentRank::Errored);
             cx.notify();
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let error = cx.debug_bounds("agent-group-error").expect("Error");
         let working = cx.debug_bounds("agent-group-working").expect("Working");
         let moved = cx.debug_bounds("agent-row-3").expect("row 3");

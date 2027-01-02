@@ -2057,7 +2057,7 @@ $entry")"
   expect "an advisory against a vendored crate fails" 1 "" env FAKE_DENY_STATUS=1 "${check[@]}" "$dir"
   dir="$(vendored_repo both "[patch.crates-io]
 $entry
-[patch.\"https://github.com/zed-industries/zed\"]
+[patch.\"https://github.com/zed-industries/gpui\"]
 $entry")"
   expect "a copy that replaces both crates.io and a Git source is audited" 0 "$audited" "${check[@]}" "$dir"
   for index in https://github.com/rust-lang/crates.io-index{,/,.git,.git/} https://GitHub.com/rust-lang/crates.io-index; do
@@ -2065,10 +2065,10 @@ $entry")"
 $entry")"
     expect "a crate vendored under $index is audited" 0 "$audited" "${check[@]}" "$dir"
   done
-  dir="$(vendored_repo git "[patch.\"https://github.com/zed-industries/zed\"]
-gpui_linux = { path = \"vendor/copy\" }" gpui_linux)"
-  expect "a known copy from Git is listed as not audited" 0 "vendor/copy: NOT audited, gpui_linux 1\.2\.3 is copied from Git" "${check[@]}" "$dir"
-  dir="$(vendored_repo known-url "[patch.\"https://github.com/zed-industries/zed\"]
+  dir="$(vendored_repo git "[patch.\"https://github.com/zed-industries/gpui\"]
+gpui_platform_linux = { path = \"vendor/copy\" }" gpui_platform_linux)"
+  expect "a known copy from Git is listed as not audited" 0 "vendor/copy: NOT audited, gpui_platform_linux 1\.2\.3 is copied from Git" "${check[@]}" "$dir"
+  dir="$(vendored_repo known-url "[patch.\"https://github.com/zed-industries/gpui\"]
 $entry")"
   expect "an unknown crate under a known Git repository fails" 1 "$refused" "${check[@]}" "$dir"
   dir="$(vendored_repo unknown-git "[patch.\"https://example.com/upstream\"]

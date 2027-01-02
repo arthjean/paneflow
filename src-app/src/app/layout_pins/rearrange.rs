@@ -15,7 +15,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom,
 };
 
-fn split_v(rig: &mut Rig<'_>) {
+fn split_v(rig: &mut Rig) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
@@ -110,7 +110,7 @@ fn rounded_tiles_paint_the_same_corners_as_the_right_dock(cx: &mut TestAppContex
             .map(|name| (name, rig.cx.debug_bounds(name).unwrap()));
         rig.cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let radius = crate::app::constants::PANEL_CORNER_RADIUS.scale(scale);
             let quads = window.painted_quads();
@@ -134,7 +134,7 @@ fn rounded_tiles_paint_the_same_corners_as_the_right_dock(cx: &mut TestAppContex
     }
 }
 
-fn three_panes(rig: &mut Rig<'_>) {
+fn three_panes(rig: &mut Rig) {
     rig.workspace("alpha");
     rig.focus("a");
     split_v(rig);
@@ -143,7 +143,7 @@ fn three_panes(rig: &mut Rig<'_>) {
     rig.requests();
 }
 
-fn open_tab(rig: &mut Rig<'_>, ws: usize) {
+fn open_tab(rig: &mut Rig, ws: usize) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             ws,
@@ -155,7 +155,7 @@ fn open_tab(rig: &mut Rig<'_>, ws: usize) {
     });
 }
 
-fn tab_drag(rig: &mut Rig<'_>, ws: usize, tab: usize) -> TabDrag {
+fn tab_drag(rig: &mut Rig, ws: usize, tab: usize) -> TabDrag {
     rig.act(|app, _, _| TabDrag {
         workspace_id: app.workspaces[ws].id,
         tab_id: app.workspaces[ws].tabs()[tab].id,
@@ -169,7 +169,7 @@ fn grid() -> gpui::Bounds<gpui::Pixels> {
     }
 }
 
-fn drag_pane_over(rig: &mut Rig<'_>, source: &str, x: f32, y: f32) {
+fn drag_pane_over(rig: &mut Rig, source: &str, x: f32, y: f32) {
     let source = rig.pane_id(source);
     let pointer = gpui::point(gpui::px(x), gpui::px(y));
     rig.act(|app, _, cx| {
@@ -177,12 +177,12 @@ fn drag_pane_over(rig: &mut Rig<'_>, source: &str, x: f32, y: f32) {
     });
 }
 
-fn release_pane(rig: &mut Rig<'_>, x: f32, y: f32) {
+fn release_pane(rig: &mut Rig, x: f32, y: f32) {
     let pointer = gpui::point(gpui::px(x), gpui::px(y));
     rig.act(|app, _, cx| app.pane_drag_released(pointer, cx));
 }
 
-fn zoom(rig: &mut Rig<'_>, name: &str) {
+fn zoom(rig: &mut Rig, name: &str) {
     rig.focus(name);
     rig.act(|app, window, cx| app.handle_toggle_zoom(&ToggleZoom, window, cx));
 }
@@ -317,30 +317,31 @@ fn pin_dropping_a_surface_joins_the_target_pane_or_splits_it(cx: &mut TestAppCon
     assert_eq!(rig.requests(), Vec::<String>::new());
 }
 
-fn centre_of(rig: &mut Rig<'_>, drawn: &'static str) -> gpui::Point<gpui::Pixels> {
+fn centre_of(rig: &mut Rig, drawn: &'static str) -> gpui::Point<gpui::Pixels> {
     let bounds = rig.cx.debug_bounds(drawn);
     bounds
         .unwrap_or_else(|| panic!("{drawn} is drawn"))
         .center()
 }
 
-pub(super) fn hold_over(rig: &mut Rig<'_>, from: &'static str, to: &'static str) {
+pub(super) fn hold_over(rig: &mut Rig, from: &'static str, to: &'static str) {
     let (start, end) = (centre_of(rig, from), centre_of(rig, to));
     let (button, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
     rig.cx.simulate_mouse_down(start, button, none);
     let nudged = gpui::point(start.x + gpui::px(6.), start.y);
     rig.cx.simulate_mouse_move(nudged, button, none);
     rig.cx.simulate_mouse_move(end, button, none);
+    rig.cx.run_until_parked_with_frame();
 }
 
-pub(super) fn release_over(rig: &mut Rig<'_>, to: &'static str) {
+pub(super) fn release_over(rig: &mut Rig, to: &'static str) {
     let end = centre_of(rig, to);
     let none = gpui::Modifiers::default();
     rig.cx.simulate_mouse_up(end, gpui::MouseButton::Left, none);
     rig.act(|_, _, _| {});
 }
 
-fn sidebar_drag_rows(rig: &mut Rig<'_>, index: usize) -> (&'static str, &'static str) {
+fn sidebar_drag_rows(rig: &mut Rig, index: usize) -> (&'static str, &'static str) {
     let drag = tab_drag(rig, index, 0);
     (
         Box::leak(format!("ws-heading-{}", drag.workspace_id).into_boxed_str()),
@@ -435,18 +436,18 @@ fn sidebar_tab_drag_opens_a_row_in_the_other_workspace(cx: &mut TestAppContext) 
     assert!(rig.cx.debug_bounds("sidebar-tab-gap").is_none());
 }
 
-fn drag_tab_onto_tab(rig: &mut Rig<'_>, from: &'static str, to: &'static str) {
+fn drag_tab_onto_tab(rig: &mut Rig, from: &'static str, to: &'static str) {
     hold_over(rig, from, to);
     release_over(rig, to);
 }
 
-fn landing_line_is_drawn(rig: &mut Rig<'_>) -> bool {
+fn landing_line_is_drawn(rig: &mut Rig) -> bool {
     rig.act(|_, window, _| window.refresh());
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     rig.cx.debug_bounds("tab-landing-line").is_some()
 }
 
-fn close_tab(rig: &mut Rig<'_>, name: &str) {
+fn close_tab(rig: &mut Rig, name: &str) {
     let closing = rig.terminal(name);
     rig.emit(name, PaneEvent::CloseSurfaceRequested(closing));
 }
@@ -940,7 +941,7 @@ fn pin_zoom_shows_one_pane_keeps_the_saved_tree_and_needs_two_panes(cx: &mut Tes
     assert_eq!(rig.requests(), Vec::<String>::new());
 }
 
-fn wait_for_typed(rig: &mut Rig<'_>, name: &str, expected: &str) {
+fn wait_for_typed(rig: &mut Rig, name: &str, expected: &str) {
     let terminal = rig.terminal(name);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -954,7 +955,7 @@ fn wait_for_typed(rig: &mut Rig<'_>, name: &str, expected: &str) {
             std::time::Instant::now() < deadline,
             "{expected:?} was never typed into {name}: {queued:?}"
         );
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -1085,7 +1086,7 @@ fn pin_a_shell_command_of_the_config_joins_the_palette_and_runs_in_a_new_tab(
     wait_for_typed(&mut rig, "b", "echo qa-command-ran\r");
 }
 
-fn launch_workspace_up(rig: &mut Rig<'_>, params: Value) -> Result<usize, String> {
+fn launch_workspace_up(rig: &mut Rig, params: Value) -> Result<usize, String> {
     let launched = rig.act(|app, _, cx| app.launch_workspace_up_for_user(&params, cx))?;
     let slot: Rc<RefCell<Option<Result<usize, String>>>> = Rc::default();
     let sink = slot.clone();
@@ -1098,10 +1099,10 @@ fn launch_workspace_up(rig: &mut Rig<'_>, params: Value) -> Result<usize, String
             std::time::Instant::now() < deadline,
             "the workspace launch never finished"
         );
-        rig.cx.run_until_parked();
+        rig.cx.run_until_parked_with_frame();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     let outcome = slot.borrow_mut().take().expect("the launch finished");
     rig.act(|_, _, _| ());
     outcome

@@ -96,13 +96,13 @@ mod tests {
         cx.update(|cx| step_blink(true, cx));
         let hits = observe_notifications(&phase, cx);
         cx.update(|cx| step_blink(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(phase.read_with(cx, |phase, _| phase.visible));
         assert_eq!(hits.get(), 1, "the hidden caret is shown once");
         for _ in 0..56 {
             cx.update(|cx| step_blink(false, cx));
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(phase.read_with(cx, |phase, _| phase.visible));
         assert_eq!(
             hits.get(),

@@ -211,7 +211,8 @@ mod tests {
         use crate::workspace::{Tab, Workspace};
         use gpui::AppContext as _;
 
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let mut workspaces: Vec<Workspace> = (1..=2)
             .map(|id| {
                 let terminal = cx.new(|cx| TerminalView::display_only_for_test(id, cx));

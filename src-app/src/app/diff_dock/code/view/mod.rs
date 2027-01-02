@@ -1045,27 +1045,27 @@ mod tests {
     use super::super::load::{LoadedCode, build_document};
     use super::*;
 
-    pub(super) fn view<'a>(
-        cx: &'a mut TestAppContext,
+    pub(super) fn view(
+        cx: &mut TestAppContext,
         text: &str,
-    ) -> (Entity<CodeView>, &'a mut VisualTestContext) {
+    ) -> (Entity<CodeView>, VisualTestContext) {
         view_with_budget(cx, text, HIGHLIGHT_FRAME_BUDGET)
     }
 
-    pub(super) fn view_with_budget<'a>(
-        cx: &'a mut TestAppContext,
+    pub(super) fn view_with_budget(
+        cx: &mut TestAppContext,
         text: &str,
         budget: Duration,
-    ) -> (Entity<CodeView>, &'a mut VisualTestContext) {
+    ) -> (Entity<CodeView>, VisualTestContext) {
         view_named(cx, "/nonexistent/paneflow-code.rs", text, budget)
     }
 
-    pub(super) fn view_named<'a>(
-        cx: &'a mut TestAppContext,
+    pub(super) fn view_named(
+        cx: &mut TestAppContext,
         name: &str,
         text: &str,
         highlight_budget: Duration,
-    ) -> (Entity<CodeView>, &'a mut VisualTestContext) {
+    ) -> (Entity<CodeView>, VisualTestContext) {
         let path = PathBuf::from(name);
         let state = if text.is_empty() {
             CodeLoadState::Loading
@@ -1099,23 +1099,23 @@ mod tests {
         y: px(360.),
     };
 
-    pub(super) fn scrolled<'a>(
-        cx: &'a mut TestAppContext,
+    pub(super) fn scrolled(
+        cx: &mut TestAppContext,
         name: &str,
         text: &str,
-    ) -> (Entity<CodeView>, &'a mut VisualTestContext) {
-        let (view, cx) = view_named(cx, name, text, HIGHLIGHT_FRAME_BUDGET);
+    ) -> (Entity<CodeView>, VisualTestContext) {
+        let (view, mut cx) = view_named(cx, name, text, HIGHLIGHT_FRAME_BUDGET);
         cx.simulate_resize(size(VIEWPORT.x, VIEWPORT.y));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let centre = point(VIEWPORT.x / 2., VIEWPORT.y / 2.);
         cx.simulate_mouse_move(centre, None, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (view, cx)
     }
 
     pub(super) fn frame(view: &Entity<CodeView>, cx: &mut VisualTestContext) {
         view.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
@@ -1134,34 +1134,36 @@ mod tests {
         ));
         let first_view = view.clone();
         let first_window = {
-            let (host, first) = cx.add_window_view(move |_, _| CodeHost(Some(first_view)));
+            let (host, mut first) = cx.add_window_view(move |_, _| CodeHost(Some(first_view)));
+            let first = &mut first;
             first.simulate_resize(gpui::size(px(800.), px(600.)));
-            first.run_until_parked();
+            first.run_until_parked_with_frame();
             let handle = first.update(|window, cx| {
                 view.read(cx).focus.clone().focus(window, cx);
                 window.window_handle()
             });
-            first.run_until_parked();
+            first.run_until_parked_with_frame();
             assert!(view.read_with(first, |view, _| view.focused));
             host.update(first, |host, cx| {
                 host.0 = None;
                 cx.notify();
             });
-            first.run_until_parked();
+            first.run_until_parked_with_frame();
             handle
         };
         let second_view = view.clone();
-        let (_, second) = cx.add_window_view(move |_, _| CodeHost(Some(second_view)));
+        let (_, mut second) = cx.add_window_view(move |_, _| CodeHost(Some(second_view)));
+        let second = &mut second;
         second.simulate_resize(gpui::size(px(800.), px(600.)));
-        second.run_until_parked();
+        second.run_until_parked_with_frame();
         second.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
-        second.run_until_parked();
+        second.run_until_parked_with_frame();
         second.update(|_, cx| {
             first_window
                 .update(cx, |_, window, cx| window.blur(cx))
                 .unwrap();
         });
-        second.run_until_parked();
+        second.run_until_parked_with_frame();
         view.read_with(second, |view, _| {
             assert!(view.focused);
             assert_ne!(
@@ -1171,12 +1173,13 @@ mod tests {
             assert_eq!(text_of(view), "preserved\n");
         });
         second.update(|window, cx| window.blur(cx));
-        second.run_until_parked();
+        second.run_until_parked_with_frame();
         assert!(!view.read_with(second, |view, _| view.focused));
     }
     #[gpui::test]
     fn blink_phase_is_ignored_while_the_view_is_unfocused(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "one\ntwo\n");
+        let (view, mut cx) = view(cx, "one\ntwo\n");
+        let cx = &mut cx;
 
         view.update(cx, |view, _cx| {
             view.focused = false;
@@ -1189,7 +1192,8 @@ mod tests {
 
     #[gpui::test]
     fn blink_phase_is_ignored_while_the_caret_is_outside_the_viewport(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "one\ntwo\n");
+        let (view, mut cx) = view(cx, "one\ntwo\n");
+        let cx = &mut cx;
 
         view.update(cx, |view, _cx| {
             view.focused = true;
@@ -1204,7 +1208,8 @@ mod tests {
 
     #[gpui::test]
     fn blink_phase_notifies_only_when_a_visible_caret_changes(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "one\ntwo\n");
+        let (view, mut cx) = view(cx, "one\ntwo\n");
+        let cx = &mut cx;
 
         view.update(cx, |view, _cx| {
             view.focused = true;
@@ -1220,7 +1225,8 @@ mod tests {
 
     #[gpui::test]
     fn returning_focus_makes_the_caret_visible_immediately(cx: &mut TestAppContext) {
-        let (view, cx) = view(cx, "one\ntwo\n");
+        let (view, mut cx) = view(cx, "one\ntwo\n");
+        let cx = &mut cx;
 
         view.update(cx, |view, _cx| {
             view.focused = false;
@@ -1233,28 +1239,20 @@ mod tests {
         });
     }
 
-    pub(super) fn file_view<'a>(
-        cx: &'a mut TestAppContext,
+    pub(super) fn file_view(
+        cx: &mut TestAppContext,
         text: &str,
         watch: bool,
-    ) -> (
-        tempfile::TempDir,
-        Entity<CodeView>,
-        &'a mut VisualTestContext,
-    ) {
+    ) -> (tempfile::TempDir, Entity<CodeView>, VisualTestContext) {
         file_view_named(cx, "main.rs", text, watch)
     }
 
-    pub(super) fn file_view_named<'a>(
-        cx: &'a mut TestAppContext,
+    pub(super) fn file_view_named(
+        cx: &mut TestAppContext,
         name: &str,
         text: &str,
         watch: bool,
-    ) -> (
-        tempfile::TempDir,
-        Entity<CodeView>,
-        &'a mut VisualTestContext,
-    ) {
+    ) -> (tempfile::TempDir, Entity<CodeView>, VisualTestContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(name);
         std::fs::write(&path, text).expect("seed");
@@ -1322,8 +1320,9 @@ mod tests {
         drop(opened);
 
         let spawn_path = path.clone();
-        let (view, cx) = cx.add_window_view(move |_window, cx| CodeView::new(spawn_path, cx));
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(move |_window, cx| CodeView::new(spawn_path, cx));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
 
         view.update(cx, |view, _cx| {
             let (doc, highlighter) = view.state.editable().expect("the file loaded");
@@ -1366,15 +1365,16 @@ mod tests {
             indent: IndentUnit::Spaces(4),
             stamp: None,
         }));
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(move |_window, cx| CodeView::with_state(path, state, None, cx));
+        let cx = &mut cx;
 
         view.update(cx, |view, cx| {
             view.start_initial_parse(cx);
             assert_eq!(text_of(view), text);
             assert!(!view.highlighter().expect("highlighter").has_tree());
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, _cx| {
             assert_eq!(text_of(view), text);
             assert!(view.highlighter().expect("highlighter").has_tree());
@@ -1386,7 +1386,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         crate::app::diff_dock::code::lexical::set_disabled_for_test(true);
-        let (view, cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        let (view, mut cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        let cx = &mut cx;
         crate::app::diff_dock::code::lexical::set_disabled_for_test(false);
         let ui = crate::theme::active_palette();
 

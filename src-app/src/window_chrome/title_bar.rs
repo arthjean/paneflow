@@ -497,19 +497,22 @@ impl Render for TitleBar {
         .on_mouse_move(cx.listener(|this, _, window, _| {
             if this.should_move {
                 this.should_move = false;
-                window.start_window_move();
+                crate::window_chrome::csd::start_title_bar_move(window);
             }
         }))
         .on_click(|event, window, _| {
             if event.click_count() == 2 {
-                window.zoom_window();
+                crate::window_chrome::csd::zoom_from_title_bar(window);
             }
         })
-        .when(supported.window_menu, |bar| {
-            bar.on_mouse_down(MouseButton::Right, |ev, window, _| {
-                window.show_window_menu(ev.position);
-            })
-        })
+        .when(
+            supported.window_menu && !crate::window_chrome::csd::NATIVE_CAPTION_ACTIONS,
+            |bar| {
+                bar.on_mouse_down(MouseButton::Right, |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                })
+            },
+        )
         .child(left_rail)
         .child(content)
         .children(trailing)
@@ -743,7 +746,8 @@ mod tests {
 
     #[gpui::test]
     fn the_diff_dock_toggle_sits_at_the_right_of_the_bar(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         draw_bar(cx, Some(false));
         let toggle = cx
             .debug_bounds("toggle-diff-dock")
@@ -754,14 +758,16 @@ mod tests {
 
     #[gpui::test]
     fn the_diff_dock_toggle_is_absent_without_a_workspace_view(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         draw_bar(cx, None);
         assert!(cx.debug_bounds("toggle-diff-dock").is_none());
     }
 
     #[gpui::test]
     fn detached_trailing_controls_paint_where_the_host_places_them(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let bar = cx.new(|cx| {
             let mut bar = TitleBar::new(cx);
             bar.cockpit = true;
@@ -871,7 +877,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let files_center = Rc::new(Cell::new(0.));
-        let (host, cx) = cx.add_window_view({
+        let (host, mut cx) = cx.add_window_view({
             let files_center = files_center.clone();
             move |_, cx| MenuHost {
                 bar: cx.new(TitleBar::new),
@@ -879,8 +885,9 @@ mod tests {
                 presses: Rc::default(),
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(1400.), px(40.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let bar = cx.read(|cx| host.read(cx).bar.clone());
         let drawn = cx
             .debug_bounds("files-probe")

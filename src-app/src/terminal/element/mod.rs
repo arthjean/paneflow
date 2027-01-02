@@ -2340,6 +2340,14 @@ impl gpui::InputHandler for TerminalInputHandler {
         });
     }
 
+    fn paste(&mut self, item: gpui::ClipboardItem, window: &mut Window, cx: &mut App) {
+        if crate::app::key_modes::ignores_text(window, cx) {
+            return;
+        }
+        self.terminal_view
+            .update(cx, |view, cx| view.paste_item(item, window, cx));
+    }
+
     fn replace_and_mark_text_in_range(
         &mut self,
         _range_utf16: Option<std::ops::Range<usize>>,

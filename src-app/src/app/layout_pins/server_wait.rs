@@ -30,18 +30,18 @@ const EVERY_WAIT: [&str; 5] = [
     RESTORING,
 ];
 
-fn window(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>) {
+fn window(cx: &mut TestAppContext) -> (PathBuf, Rig) {
     let rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     (home, rig)
 }
 
-fn start_waiting(rig: &mut Rig<'_>) {
+fn start_waiting(rig: &mut Rig) {
     worker_bootstrap::start_in_background();
     rig.act(|_, _, cx| cx.notify());
 }
 
-fn open_a_pane(rig: &mut Rig<'_>, launch: bool) -> Entity<TerminalView> {
+fn open_a_pane(rig: &mut Rig, launch: bool) -> Entity<TerminalView> {
     rig.act(|app, _, cx| {
         if launch {
             cx.remove_global::<DisplayOnlyTerminals>();
@@ -66,9 +66,9 @@ fn publish_a_restore(home: &Path) {
     std::fs::write(path, step.to_string()).expect("the step is published");
 }
 
-fn await_the_end_of_the_quit(rig: &mut Rig<'_>) {
+fn await_the_end_of_the_quit(rig: &mut Rig) {
     let deadline = Instant::now() + PATIENCE;
-    while rig.act(|app, _, _| app.session_exit_pending) {
+    while !rig.has_quit() {
         assert!(Instant::now() < deadline, "the quit never ends");
         next_frame(rig);
     }
@@ -78,17 +78,17 @@ fn server_stops() -> usize {
     crate::tray::SERVER_STOPS_FOR_TEST.load(std::sync::atomic::Ordering::Acquire)
 }
 
-fn on_screen(rig: &mut Rig<'_>, text: &'static str) -> bool {
+fn on_screen(rig: &mut Rig, text: &'static str) -> bool {
     rig.cx.debug_bounds(text).is_some()
 }
 
-fn next_frame(rig: &mut Rig<'_>) {
+fn next_frame(rig: &mut Rig) {
     std::thread::sleep(Duration::from_millis(5));
-    rig.cx.executor().advance_clock(FRAME);
-    rig.cx.run_until_parked();
+    rig.cx.advance_clock(FRAME);
+    rig.cx.run_until_parked_with_frame();
 }
 
-fn await_text(rig: &mut Rig<'_>, text: &'static str) {
+fn await_text(rig: &mut Rig, text: &'static str) {
     let deadline = Instant::now() + PATIENCE;
     while !on_screen(rig, text) {
         assert!(
@@ -100,7 +100,7 @@ fn await_text(rig: &mut Rig<'_>, text: &'static str) {
     }
 }
 
-fn await_the_end_of_the_wait(rig: &mut Rig<'_>) {
+fn await_the_end_of_the_wait(rig: &mut Rig) {
     let deadline = Instant::now() + PATIENCE;
     while matches!(
         worker_bootstrap::state(),
@@ -112,7 +112,7 @@ fn await_the_end_of_the_wait(rig: &mut Rig<'_>) {
     next_frame(rig);
 }
 
-fn shown_waits(rig: &mut Rig<'_>) -> Vec<&'static str> {
+fn shown_waits(rig: &mut Rig) -> Vec<&'static str> {
     EVERY_WAIT
         .into_iter()
         .filter(|text| on_screen(rig, text))
@@ -136,7 +136,7 @@ fn pin_a_window_names_the_stop_it_waits_for_wherever_the_user_goes_until_it_ends
 
     await_text(&mut rig, STOPPING);
     rig.cx.dispatch_action(OpenSettings);
-    rig.cx.run_until_parked();
+    rig.cx.run_until_parked_with_frame();
     assert!(on_screen(&mut rig, STOPPING_WITHOUT_A_SIDEBAR));
     assert!(!on_screen(&mut rig, STOPPING));
 
@@ -191,7 +191,7 @@ fn pin_a_window_waiting_with_a_pane_still_draws_and_quits(cx: &mut TestAppContex
         assert!(app.session_exit_pending, "the quit never starts");
     });
     await_the_end_of_the_quit(&mut rig);
-    rig.act(|app, _, cx| {
+    rig.on_the_app(|app, cx| {
         assert!(app.quit_dialog.is_none(), "the quit was refused");
         assert_eq!(
             pane.read(cx).terminal.host_link,
@@ -237,13 +237,9 @@ fn pin_a_quit_from_the_tray_asks_about_unsaved_files_first(cx: &mut TestAppConte
     await_the_end_of_the_wait(&mut rig);
 }
 
-#[gpui::test]
-fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_a_quit_that_stops_a_working_agent_asks_first) {
-        return;
-    }
+fn beside_a_working_agent(cx: &mut TestAppContext) -> (Running, Entity<TerminalView>, Rig) {
     let (home, mut rig) = window(cx);
-    let mut server = Running::open(&home);
+    let server = Running::open(&home);
     let pane = open_a_pane(&mut rig, false);
     rig.act(|app, _, cx| {
         pane.update(cx, |view, _| {
@@ -257,6 +253,17 @@ fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
                 crate::ai_types::AgentState::Thinking,
             ),
         );
+    });
+    (server, pane, rig)
+}
+
+#[gpui::test]
+fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_quit_that_stops_a_working_agent_asks_first) {
+        return;
+    }
+    let (mut server, _pane, mut rig) = beside_a_working_agent(cx);
+    rig.act(|app, _, cx| {
         app.cached_config.on_quit = Some(OnQuit::Stop);
         for from_the_tray in [false, true] {
             app.quit_dialog = None;
@@ -279,32 +286,61 @@ fn pin_a_quit_that_stops_a_working_agent_asks_first(cx: &mut TestAppContext) {
     ] {
         assert!(on_screen(&mut rig, shown), "{shown}");
     }
-    rig.act(|app, window, cx| {
-        app.close_quit_dialog(window, cx);
-        app.cached_config.on_quit = None;
-    });
-    for from_the_tray in [false, true] {
-        rig.act(|app, _, cx| {
-            if from_the_tray {
-                app.request_quit_from_the_tray(TrayQuit::LeavesTheServer, cx);
-            } else {
-                app.request_quit(cx);
-            }
-            assert!(app.quit_dialog.is_none(), "nothing stops, yet it asks");
-            assert!(app.session_exit_pending, "the quit never starts");
-        });
-        await_the_end_of_the_quit(&mut rig);
-        assert_eq!(server_stops(), 0, "the agent is stopped");
-    }
+    server.shut();
+}
+
+fn a_quit_that_leaves_a_working_agent_asks_nothing(
+    cx: &mut TestAppContext,
+    quit: impl FnOnce(&mut crate::PaneFlowApp, &mut gpui::Context<crate::PaneFlowApp>),
+) {
+    let (mut server, _pane, mut rig) = beside_a_working_agent(cx);
     rig.act(|app, _, cx| {
+        app.cached_config.on_quit = None;
+        quit(app, cx);
+        assert!(app.quit_dialog.is_none(), "nothing stops, yet it asks");
+        assert!(app.session_exit_pending, "the quit never starts");
+    });
+    await_the_end_of_the_quit(&mut rig);
+    assert_eq!(server_stops(), 0, "the agent is stopped");
+    server.shut();
+}
+
+#[gpui::test]
+fn pin_a_quit_from_the_window_leaves_a_working_agent_without_asking(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_quit_from_the_window_leaves_a_working_agent_without_asking)
+    {
+        return;
+    }
+    a_quit_that_leaves_a_working_agent_asks_nothing(cx, |app, cx| app.request_quit(cx));
+}
+
+#[gpui::test]
+fn pin_a_quit_from_the_tray_leaves_a_working_agent_without_asking(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_quit_from_the_tray_leaves_a_working_agent_without_asking) {
+        return;
+    }
+    a_quit_that_leaves_a_working_agent_asks_nothing(cx, |app, cx| {
+        app.request_quit_from_the_tray(TrayQuit::LeavesTheServer, cx)
+    });
+}
+
+#[gpui::test]
+fn pin_a_quit_from_the_tray_stops_the_server_of_an_agent_out_of_reach(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_quit_from_the_tray_stops_the_server_of_an_agent_out_of_reach,
+    ) {
+        return;
+    }
+    let (mut server, pane, mut rig) = beside_a_working_agent(cx);
+    rig.act(|app, _, cx| {
+        app.cached_config.on_quit = None;
         pane.update(cx, |view, _| view.terminal.hosted = None);
         assert_ne!(app.busy_agent_counts(), (0, 0));
         app.request_quit_from_the_tray(TrayQuit::StopsTheServer, cx);
         assert!(app.session_exit_pending, "the quit never starts");
     });
     await_the_end_of_the_quit(&mut rig);
-    rig.act(|app, _, _| assert!(!app.asks_before_it_quits(), "the icon's Quit asks"));
-    rig.shut_the_app_down();
+    rig.on_the_app(|app, _| assert!(!app.asks_before_it_quits(), "the icon's Quit asks"));
     assert_eq!(server_stops(), 1, "the server is never stopped");
     server.shut();
 }
@@ -335,7 +371,7 @@ fn pin_a_waiting_window_with_a_live_session_quits_without_asking_or_stopping_it(
         assert!(app.session_exit_pending, "the quit never starts");
     });
     await_the_end_of_the_quit(&mut rig);
-    rig.act(|app, _, _| {
+    rig.on_the_app(|app, _| {
         assert!(app.quit_dialog.is_none(), "the window asks before it quits");
     });
     server.shut();

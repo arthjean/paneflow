@@ -117,12 +117,13 @@ pub(crate) fn record_frame(record: &FrameRecord) {
     }
 }
 
-pub(crate) fn input_record(event: &ScrollEvent, at: Instant) -> InputRecord {
+pub(crate) fn input_record(event: &ScrollEvent, at: Instant) -> Option<InputRecord> {
     let (kind, dx, dy) = match event.delta {
         ScrollDelta::Lines(lines) => (DeltaKind::Lines, lines.x, lines.y),
         ScrollDelta::Pixels(pixels) => {
             (DeltaKind::Pixels, f32::from(pixels.x), f32::from(pixels.y))
         }
+        ScrollDelta::Pages(_) => return None,
     };
     let phase = match event.touch_phase {
         TouchPhase::Started => Phase::Started,
@@ -135,19 +136,20 @@ pub(crate) fn input_record(event: &ScrollEvent, at: Instant) -> InputRecord {
         (ScrollSource::Pointer, DeltaKind::Lines) => Source::Wheel,
         (ScrollSource::Pointer, DeltaKind::Pixels) => Source::Touchpad,
     };
-    InputRecord {
+    Some(InputRecord {
         t_us: since_epoch_us(at),
         kind,
         dx,
         dy,
         phase,
         source,
-    }
+    })
 }
 
 pub(crate) fn record_input(event: &ScrollEvent) {
     if let Some(sink) = trace_sink()
-        && let Some(line) = paneflow_scroll::jsonl::line_of(&input_record(event, Instant::now()))
+        && let Some(record) = input_record(event, Instant::now())
+        && let Some(line) = paneflow_scroll::jsonl::line_of(&record)
     {
         sink.send(line);
     }
@@ -325,7 +327,7 @@ mod tests {
             delta: ScrollDelta::Lines(point(0.0, 3.0)),
             ..Default::default()
         };
-        let record = input_record(&event, epoch());
+        let record = input_record(&event, epoch()).expect("a line or pixel scroll is recorded");
         assert_eq!(
             (record.kind, record.dy, record.phase, record.source),
             (DeltaKind::Lines, 3.0, Phase::Moved, Source::Wheel)
@@ -344,7 +346,7 @@ mod tests {
             touch_phase: TouchPhase::Ended,
             ..Default::default()
         };
-        let record = input_record(&event, epoch());
+        let record = input_record(&event, epoch()).expect("a line or pixel scroll is recorded");
         assert_eq!(
             (record.kind, record.dy, record.phase, record.source),
             (DeltaKind::Pixels, -12.5, Phase::Ended, Source::Touchpad)

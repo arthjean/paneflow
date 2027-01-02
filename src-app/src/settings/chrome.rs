@@ -855,7 +855,7 @@ mod tests {
             assert_eq!(role, Role::Tab, "{label}");
             assert_eq!(node.label(), Some(label));
             assert_eq!(node.is_selected(), Some(selected), "{label}");
-            assert_eq!(node.position_in_set(), Some(index + 1), "{label}");
+            assert_eq!(node.position_in_set(), Some(index), "{label}");
             assert_eq!(node.size_of_set(), Some(every_item), "{label}");
             assert_eq!(
                 node.supports_action(Action::Click),
@@ -874,7 +874,7 @@ mod tests {
             assert!(groups.iter().all(|group| !group.tabs.is_empty()), "{query}");
             for (index, tab) in tabs.iter().enumerate() {
                 let (_, node) = exposed_tab(tab);
-                assert_eq!(node.position_in_set(), Some(index + 1), "{query}");
+                assert_eq!(node.position_in_set(), Some(index), "{query}");
                 assert_eq!(node.size_of_set(), Some(tabs.len()), "{query}");
                 assert_eq!(
                     node.is_selected(),
@@ -954,16 +954,17 @@ mod tests {
 
     #[gpui::test]
     fn pressing_a_settings_nav_tab_opens_its_page(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| NavHarness {
+        let (view, mut cx) = cx.add_window_view(|_, _| NavHarness {
             open: SettingsSection::General,
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(320.), px(900.)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         let usage = cx
             .debug_bounds("nav-Usage")
             .expect("the Usage tab is painted");
         cx.simulate_click(usage.center(), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             view.read_with(cx, |harness, _| harness.open),
             SettingsSection::Usage

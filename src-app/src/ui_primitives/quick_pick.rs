@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(plain.role(), Role::ListBoxOption);
         assert_eq!(plain.label(), Some("Split right"));
         assert_eq!(plain.is_selected(), Some(false));
-        assert_eq!(plain.position_in_set(), Some(1));
+        assert_eq!(plain.position_in_set(), Some(0));
         assert_eq!(plain.size_of_set(), Some(3));
         assert_eq!(plain.description(), None);
         assert_eq!(plain.keyboard_shortcut(), None);
@@ -132,7 +132,7 @@ mod tests {
                 .checked(Some(false)),
         ));
         assert_eq!(full.is_selected(), Some(true));
-        assert_eq!(full.position_in_set(), Some(3));
+        assert_eq!(full.position_in_set(), Some(2));
         assert_eq!(full.description(), Some("Editor"));
         assert_eq!(full.keyboard_shortcut(), Some("⌥Z"));
         assert_eq!(full.toggled(), Some(Toggled::False));
